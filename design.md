@@ -1,0 +1,667 @@
+# Design & Implementation Plan: HAOS "Radio Program" Stitcher Add-on
+
+> **Target audience:**
+> - **Home Assistant newcomer** (setup, installation, and daily usage)
+> - **Flash coding agent** (concise, unambiguous, battle-tested implementation blueprint)
+
+---
+
+## 1. Overview (For the Home Assistant Newcomer)
+
+In Home Assistant OS (HAOS), plugins that run background services like audio processing are called **Add-ons** (self-contained Docker containers installed from the HA Add-on Store).
+
+This add-on will:
+1. Let you create and switch between multiple **Programs** (e.g., *Standardprogramm*, *Weihnachtsradio*), each with its own default music source, fallback music source, and visual **24-hour daily schedule** of slots.
+2. Read your router NAS music automatically via HAOS's built-in Network Storage (`/media`), alongside live radio streams and podcasts (with episode ordering, date-range filtering, and multi-source queue/random slots).
+3. Stitch everything into **one continuous MP3 stream** (`http://<YOUR-HA-IP>:8000/stream.mp3`) — no Home Assistant automations needed.
+4. Provide a **German-by-default Web GUI (with DE/EN toggle)** right inside your Home Assistant sidebar (via HA Ingress) with a persistent header showing the active program, currently playing song/episode/station, **👍 / 👎 song voting**, contextual **Skip Slot** / **Skip Song** buttons, and a **Cast button** for any Google Cast speaker or Speaker Group on your network.
+5. Persist programs, sources, per-program play history, language preference, and song votes in a local **SQLite database** (`/data/radio.db`).
+6. Stay **completely dormant** (0% streaming CPU/bandwidth) whenever nobody is listening, waking in ~2–4 seconds when a Cast device connects.
+
+### Out of Scope for v1
+- Voice commands ("Hey Google")
+- Home Assistant automations for stitching
+- Using up/downvotes to alter shuffle weights (recorded in SQLite only for now)
+- Streaming multiple different programs simultaneously to different rooms (one active program feeds `/stream.mp3`)
+
+---
+
+## 2. Architecture & Technical Spec (For the Flash Agent)
+
+Build a **local HAOS Add-on** using **Python 3.12 (FastAPI + uvicorn)**, **SQLite (`sqlite3` stdlib)**, and **FFmpeg** (chosen over Liquidsoap for fast ARM64 Raspberry Pi builds, straightforward debugging, and native support for HLS video streams, `.m3u`/`.pls` playlists, RSS podcasts, and local NAS audio files).
+
+### Directory Structure
+
+Place inside `/addons/radio_program/` on HAOS (**one level under `/addons/`**, *not* `/addons/local/`):
+
+```text
+radio_program/
+├── config.yaml          # HAOS add-on manifest (Ingress + Port 8000 + /media + HA API)
+├── Dockerfile           # python:3.12-slim + ffmpeg + tzdata
+├── pyproject.toml       # Ruff, Pylint, Mypy, and Pytest rules (80 chars, max 8/15 stmts)
+├── requirements.txt     # HAOS runtime deps: fastapi, uvicorn, httpx, pydantic
+├── requirements-dev.txt # Local dev/test deps: -r requirements.txt + pychromecast, pytest*, ruff, pylint, mypy
+├── tests/               # Offline unit & API tests (<1 s each, zero network sockets)
+└── app/
+    ├── main.py          # Server wiring & centralized signal handling (zero business logic)
+    ├── routes/          # Thin FastAPI routers split by domain (programs, sources, stream, cast)
+    ├── db.py            # SQLite persistence only (WAL, per-connection FK helper, lock)
+    ├── models.py        # Typed Pydantic / frozen dataclass schemas & validation
+    ├── scheduler.py     # PURE functions: slot matching, repeat_hourly, queue/random, podcast filter
+    ├── pcm.py           # PURE functions: s16le crossfade, silence chunks, frame alignment
+    ├── sources.py       # URL/.m3u/.pls/RSS/NAS resolvers & duration probing
+    ├── cast.py          # Cast adapter (HA Core API in HAOS; optional pychromecast on dev PC)
+    ├── engine.py        # Thin asyncio orchestrator: FFmpeg subprocesses, PCM pump & fan-out
+    └── static/
+        ├── index.html   # Shell with persistent header + view containers
+        ├── styles.css   # Clean responsive styles + 24h timeline layout
+        ├── dom.js       # Safe DOM builder (el() using textContent; no unsafe innerHTML)
+        ├── i18n_de.js   # German (default) translation strings
+        ├── i18n_en.js   # English translation strings
+        ├── i18n.js      # Translation loader + t(key, vars) + API code/preview formatters
+        ├── app.js       # ES module: hash routing, store, header/Cast/votes/skip/lang, modals
+        └── timeline.js  # ES module: 24h daily schedule drag/extend/shrink slot editor
+```
+
+### Docker, Runtime & Environment Variables (`Dockerfile` & `requirements*.txt`)
+- Use **`python:3.12-slim`** (glibc — avoids musl/Rust wheel build failures for `pydantic-core` on ARM64 Raspberry Pi that happen on Alpine).
+- Install runtime packages: `apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata && rm -rf /var/lib/apt/lists/*`.
+- Set `WORKDIR /app`, copy `requirements.txt` and `app/`, install `requirements.txt` only (keep `pychromecast` and test/lint tools out of the HAOS image for fast ARM64 builds — HAOS uses the built-in HA Core API), and finish with `CMD ["python", "-m", "app.main"]`.
+- `requirements.txt`: `fastapi`, `uvicorn` (plain `uvicorn`, **not** `uvicorn[standard]`), `httpx`, `pydantic`.
+- `requirements-dev.txt`: `-r requirements.txt` plus `pychromecast`, `pytest`, `pytest-asyncio`, `pytest-timeout`, `pytest-socket`, `ruff`, `pylint`, `mypy`.
+- Configurable environment variables (enables local dev/testing outside HAOS without root):
+  - `DATA_DIR` (default `/data`, stores `radio.db`)
+  - `MEDIA_DIR` (default `/media`)
+  - `OPTIONS_FILE` (default `/data/options.json`)
+  - `LAN_HOST` (optional override for dev PC LAN IPv4)
+
+### HAOS Manifest (`config.yaml`)
+
+```yaml
+name: "Radio Program Stitcher"
+description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
+version: "0.1.0"
+slug: "radio_program"
+init: true
+arch:
+  - aarch64
+  - amd64
+map:
+  - media:ro
+homeassistant_api: true
+hassio_api: true
+ingress: true
+ingress_port: 8099
+panel_icon: "mdi:radio"
+panel_title: "Radioprogramm"
+ports:
+  8000/tcp: 8000
+ports_description:
+  8000/tcp: "Continuous MP3 stream for Google Nest / Cast"
+options:
+  timezone: ""
+  lan_host: ""
+schema:
+  timezone: str?
+  lan_host: str?
+```
+
+> **PID 1 note:** Keep `init: true` (do **not** set `init: false` on `python:3.12-slim`) so HAOS injects a proper init reaper for any orphaned `ffmpeg`/`ffprobe` child processes.
+
+- **Timezone handling:** HA Supervisor injects the HA system timezone into `TZ`. Resolve timezone as: `options.timezone` (if non-empty) → `os.environ.get("TZ")` → `"Europe/Berlin"`. Always compute schedule times and podcast date filters using `datetime.now(zoneinfo.ZoneInfo(tz))` (fallback safely to `"Europe/Berlin"` if invalid).
+- **Auto-detecting LAN IPv4 for Cast:** Cast devices require a reachable numeric LAN IPv4 (`http://<lan-ip>:8000/stream.mp3`; `.local` hostnames often fail on Cast). Resolve the host in order:
+  1. `options.lan_host` (from `$OPTIONS_FILE`, if non-empty)
+  2. `os.environ.get("LAN_HOST")` (if non-empty)
+  3. In HAOS (`SUPERVISOR_TOKEN` set, `hassio_api: true`): `GET http://supervisor/network/info` with `Authorization: Bearer $SUPERVISOR_TOKEN` → read primary non-loopback IPv4 from `data.interfaces[].ipv4.address[]` and **strip the CIDR suffix** (`addr.split("/")[0]`, e.g., `"192.168.1.50/24"` → `"192.168.1.50"`).
+  4. On a dev PC: local UDP socket probe (`connect(("8.8.8.8", 80))`, no packets sent) to obtain primary LAN IPv4.
+
+---
+
+### Cast Discovery & Control (`cast.py`)
+
+Docker bridge networking in HAOS blocks mDNS multicast (`224.0.0.251:5353`), so `pychromecast` cannot discover speakers inside a standard HAOS add-on container. Implement a two-backend Cast adapter:
+
+1. **HAOS Backend (auto-selected when `SUPERVISOR_TOKEN` env var is set; never import `pychromecast` in this mode):**
+   - Authenticate all requests with `Authorization: Bearer $SUPERVISOR_TOKEN`.
+   - **List devices (`GET ./api/cast/devices`):**
+     - Call `GET http://supervisor/core/api/states`.
+     - Include all non-`unavailable` `media_player.*` entities supporting `PLAY_MEDIA` (`(attributes.get("supported_features", 0) & 512) != 0`).
+     - Optionally call `POST http://supervisor/core/api/template` with `{"template": "{{ integration_entities('cast') | tojson }}"}` (falling back gracefully on any error) to prioritize/filter Cast speakers & Speaker Groups first.
+     - `device_id` is the HA `entity_id` (e.g., `media_player.nest_kitchen`). Compute `is_casting_us` by checking whether `state in ("playing", "buffering")` and our `/stream.mp3` URL appears in `attributes.media_content_id` (or matches our last cast target if HA omits `media_content_id`).
+   - **Play:** `POST http://supervisor/core/api/services/media_player/play_media` with **flat top-level JSON body** (not nested under `data`):
+     ```json
+     {
+       "entity_id": "media_player.nest_kitchen",
+       "media_content_id": "http://<lan-ip>:8000/stream.mp3",
+       "media_content_type": "audio/mpeg",
+       "extra": { "title": "<Active Program>", "stream_type": "LIVE" }
+     }
+     ```
+   - **Stop:** `POST http://supervisor/core/api/services/media_player/media_stop` with `{"entity_id": "media_player.nest_kitchen"}`.
+2. **Direct LAN Backend (auto-selected outside HAOS when `SUPERVISOR_TOKEN` is absent):**
+   - Guard import with `try: import pychromecast except ImportError:` (if absent, return `backend: "unavailable"` and `devices: []` cleanly).
+   - **CRITICAL — Non-blocking:** Run **every** `pychromecast` call (`get_chromecasts`, `cast.wait`, `mc.play_media`, `mc.stop`) inside `asyncio.to_thread(...)` so synchronous mDNS/socket I/O never stalls the 100 ms PCM pump. Always call `pychromecast.discovery.stop_discovery(browser)` after discovery/on shutdown to avoid leaked zeroconf threads.
+   - `device_id` is `str(chromecast.uuid)`.
+
+---
+
+### Dual-Port Server Split (`main.py`)
+
+**SECURITY REQUIREMENT:** Never serve the admin GUI/API on port `8000`. Create **two separate FastAPI apps** sharing the same in-process `db`, `engine`, and `cast_manager`:
+
+1. **`ingress_app` (`0.0.0.0:8099` — HA Ingress authenticated):**
+   - Register all `/api/*` and `GET`/`HEAD /stream.mp3` routes **first**.
+   - Mount `StaticFiles(directory="app/static", html=True)` at `"/"` **last** (so it never shadows `/api/*` or `/stream.mp3`).
+2. **`stream_app` (`0.0.0.0:8000` — unauthenticated LAN port for Google Nest):**
+   - Serves **ONLY** `GET`/`HEAD /stream.mp3` and `GET /health`.
+3. **Startup & Clean Dual-Server Shutdown:**
+   - Create two `uvicorn.Server(uvicorn.Config(...))` instances and disable their per-server signal handlers (`ingress_server.install_signal_handlers = lambda: None`, `stream_server.install_signal_handlers = lambda: None`).
+   - Install **one** shared signal handler (`loop.add_signal_handler` for `SIGINT`/`SIGTERM`, with `signal.signal` fallback) that sets `should_exit = True` on **both** servers, then run `await asyncio.gather(ingress_server.serve(), stream_server.serve())`.
+   - On shutdown, cleanly terminate all FFmpeg subprocesses and flush any active `radio_history.ended_at`.
+
+---
+
+### SQLite Database Schema (`db.py`, stored at `$DATA_DIR/radio.db`)
+
+- **Connection & Concurrency Safety:**
+  - Set `PRAGMA journal_mode=WAL;` on initialization.
+  - Because `PRAGMA foreign_keys=ON;` is **per connection**, open every connection through a single helper that runs `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`.
+  - Serialize DB writes via a `threading.Lock` and execute DB writes off the event loop (`asyncio.to_thread`) so slow Pi SD card writes never stall the 100 ms PCM pump.
+
+```sql
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+-- Keys: 'active_program_id', 'language' ('de' default | 'en')
+
+CREATE TABLE sources (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    type               TEXT NOT NULL CHECK (type IN ('radio', 'file', 'podcast')),
+    url                TEXT,                 -- http(s):// for 'radio'/'podcast' (response model allows "" for unconfigured seeded presets; POST/PUT/test validate http(s)://)
+    path               TEXT,                 -- required for 'file': RELATIVE to $MEDIA_DIR ("" = root)
+    podcast_order      TEXT NOT NULL DEFAULT 'newest_first'
+                           CHECK (podcast_order IN ('oldest_first', 'newest_first')),
+    podcast_age_filter TEXT NOT NULL DEFAULT 'all'
+                           CHECK (podcast_age_filter IN ('all', 'today', 'this_week', 'this_month', 'this_year')),
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE TABLE programs (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    default_source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    fallback_source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    crossfade_ms       INTEGER NOT NULL DEFAULT 500,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE TABLE program_slots (
+    id                      TEXT PRIMARY KEY,
+    program_id              TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    name                    TEXT NOT NULL,
+    enabled                 INTEGER NOT NULL DEFAULT 1,
+    selection_mode          TEXT NOT NULL DEFAULT 'queue'
+                                CHECK (selection_mode IN ('queue', 'random')),
+    start_minute            INTEGER NOT NULL CHECK (start_minute >= 0 AND start_minute < 1440),
+    end_minute              INTEGER NOT NULL CHECK (end_minute > start_minute AND end_minute <= 1440),
+    repeat_hourly           INTEGER NOT NULL DEFAULT 0,   -- if 1, requires duration 1..59 & (start_minute % 60) + duration <= 60
+    weekdays                TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]', -- JSON array of 0=Mon..6=Sun
+    end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,   -- podcasts: 1=play 1 episode to completion (early end OR overrun allowed); 0=keep picking eligible items until end_minute
+    sort_order              INTEGER NOT NULL DEFAULT 0
+);
+
+-- Ordered, deduplicated collection of sources belonging to a slot (≥1 source required per slot)
+CREATE TABLE program_slot_sources (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id    TEXT NOT NULL REFERENCES program_slots(id) ON DELETE CASCADE,
+    source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    position   INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (slot_id, source_id)
+);
+
+-- Play history: Radio time frames per program (ended_at updated every 30 s + on switch/skip/stop)
+CREATE TABLE radio_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    program_id  TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    source_id   TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    started_at  TEXT NOT NULL,
+    ended_at    TEXT NOT NULL
+);
+
+-- Play history: Local music file play counter per program
+CREATE TABLE music_play_counts (
+    program_id     TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    source_id      TEXT REFERENCES sources(id) ON DELETE SET NULL,
+    file_path      TEXT NOT NULL,              -- relative to $MEDIA_DIR
+    play_count     INTEGER NOT NULL DEFAULT 0,
+    last_played_at TEXT NOT NULL,
+    PRIMARY KEY (program_id, file_path)
+);
+
+-- Play history: Podcast/news episodes played per program
+CREATE TABLE podcast_played_episodes (
+    program_id    TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    source_id     TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    episode_guid  TEXT NOT NULL,               -- RSS <guid>, falling back to <enclosure url>
+    episode_title TEXT,
+    episode_url   TEXT,
+    published_at  TEXT,
+    played_at     TEXT NOT NULL,
+    PRIMARY KEY (program_id, source_id, episode_guid)
+);
+
+-- Song up/downvotes: local music files only, per program (recorded only; no playback influence in v1)
+CREATE TABLE song_votes (
+    program_id  TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    file_path   TEXT NOT NULL,                 -- relative to $MEDIA_DIR
+    source_id   TEXT REFERENCES sources(id) ON DELETE SET NULL,
+    vote        INTEGER NOT NULL CHECK (vote IN (-1, 0, 1)), -- 1=thumbs up, -1=thumbs down, 0=neutral
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (program_id, file_path)
+);
+```
+
+#### Initial Seed Data (First Launch When `sources` Is Empty)
+Seed these editable presets plus one active starter program **`"Standardprogramm"`** (`default_source_id = "nas_default"`, `fallback_source_id = "br3_live"` — so audio plays immediately via Bayern 3 even before a newcomer mounts their NAS):
+
+| Preset ID | Name | Type | Default `url` / `path` (Editable in GUI) |
+| :--- | :--- | :--- | :--- |
+| `nas_default` | `Router-NAS Musik` | `file` | `path: ""` (root of `$MEDIA_DIR`) |
+| `antenne_bayern` | `Antenne Bayern` | `radio` | `https://stream.antenne.de/antenne-bayern/stream/mp3` |
+| `br3_live` | `Bayern 3 (BR3)` | `radio` | `https://streams.br.de/bayern3_2.m3u` |
+| `br24_live` | `BR24` | `radio` | `https://streams.br.de/br24_2.m3u` |
+| `tagesschau24` | `Tagesschau24` | `radio` | `https://tagesschau.akamaized.net/hls/live/2020115/tagesschau/tagesschau_1/master.m3u8` |
+| `ard_0630` | `0630 (ARD Audiothek)` | `podcast` | `url: ""` *(verify/paste current WDR/ARD RSS feed URL in GUI & click `Quelle testen`)*, `oldest_first`, `today` |
+
+---
+
+### Supported Source Types & Resolution (`sources.py`)
+
+Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)"` constant across both `httpx` and `ffmpeg`.
+
+- **`radio`:**
+  - Validate `url.startswith(("http://", "https://"))`.
+  - **`.m3u` vs `.m3u8` vs `.pls` (never call `httpx.get()` on an infinite live stream!):** Inspect the URL path suffix (ignoring query string) **first**:
+    - If `.m3u8`: pass URL **directly to FFmpeg**.
+    - If `.pls`: fetch via `httpx` (`follow_redirects=True`, `timeout=10`), parse lines matching `(?i)^File\d+=(https?://.+)` and pick the first valid HTTP(S) URL.
+    - If `.m3u` (and **not** `.m3u8`): fetch the small text playlist via `httpx`; if the text contains `#EXT-X-` (HLS manifest served under `.m3u`), pass the original URL directly to FFmpeg—otherwise strip UTF-8 BOM/whitespace, skip blank/`#` lines, and pick the first `http://`/`https://` URL. *(Note: do **not** trust `Content-Type: application/x-mpegurl` to skip `.m3u` parsing—plain BR `.m3u` radio playlists return that MIME type.)*
+    - All other URLs (e.g., direct MP3/AAC like `antenne_bayern`): pass **directly to FFmpeg** without `httpx.get()`.
+- **`file` (NAS folder):**
+  - `path` is stored **relative to `$MEDIA_DIR`** (`""` = root of `$MEDIA_DIR`). Reject absolute paths (`Path(rel_path).is_absolute()`) and assert `(Path(MEDIA_DIR).resolve() / rel_path).resolve().is_relative_to(Path(MEDIA_DIR).resolve())`.
+  - Recursively scan via `asyncio.to_thread` for `.mp3/.flac/.m4a/.ogg/.wav` (case-insensitive, skip hidden `.*` and macOS `._*`). Play shuffled without repeating the last track on reshuffle.
+- **`podcast` (RSS):**
+  1. Guard `url` before fetching: if `not url or not url.startswith(("http://", "https://"))`, fail cleanly with `code = "invalid_url"` (so unconfigured seeded presets like `ard_0630` never crash the server).
+  2. Fetch RSS XML via `httpx` (`follow_redirects=True`, `timeout=10`, `User-Agent`), backed by an **in-memory 120 s TTL cache** keyed by URL (bypassed when `POST ./api/sources/test` is called).
+  3. Parse with `xml.etree.ElementTree`. Extract `<guid>` (fallback `<enclosure url>`), `<title>`, `<enclosure url="...">` (validated `http://`/`https://`), `<pubDate>`, and `<itunes:duration>` (XML namespace `http://www.itunes.com/dtds/podcast-1.0.dtd`).
+  4. **Date parsing & Source-level calendar filter (in local `TZ`):**
+     - Parse `<pubDate>` with `email.utils.parsedate_to_datetime`; if the parsed datetime is naive (`tzinfo is None`), attach `timezone.utc` before converting with `.astimezone(local_tz)`.
+     - Filter by `source.podcast_age_filter`: `today` (`>= 00:00` today), `this_week` (`>= Mon 00:00` of current ISO week), `this_month` (`>= 1st of month 00:00`), `this_year` (`>= Jan 1 00:00`), `all` (no date filter).
+  5. Exclude episodes already in `podcast_played_episodes` for `(active_program_id, source_id)`.
+  6. Sort remaining episodes by `published_at` ascending (`oldest_first`) or descending (`newest_first`).
+- **Duration probing (non-blocking for podcasts):**
+  - For **`podcast`**: parse `<itunes:duration>` first (0 ms, supporting `SS`, `MM:SS`, and `HH:MM:SS`). If missing/unparseable, spawn an **async** `ffprobe` task (5 s timeout via `kill_proc`) **alongside** playback rather than blocking audio start.
+  - For **`file`**: run `ffprobe` locally (fast local/LAN I/O, 3 s timeout via `kill_proc`).
+  - Fallback threshold if duration remains unknown: `30 s`.
+
+---
+
+### Core Audio Stitching & History Engine (`engine.py`)
+
+#### 1. Cast-Compatible HTTP Endpoint (`GET` / `HEAD /stream.mp3`)
+- Support **both `GET` and `HEAD`**: `HEAD` returns `200 OK` with headers **without** waking FFmpeg or incrementing listeners.
+- Headers (no `Content-Length`): `Content-Type: audio/mpeg`, `Cache-Control: no-cache, no-store`, `Accept-Ranges: none`, `Access-Control-Allow-Origin: *`, `X-Accel-Buffering: no`.
+- On `GET`: register bounded `asyncio.Queue(maxsize=64)`, cancel idle timer, start engine on `0 → 1`, and clean up in `try ... except asyncio.CancelledError ... finally:` triggering a 15-second idle shutdown at `0` listeners.
+
+#### 2. Persistent Output Encoder & Master Monotonic PCM Pump
+- Output FFmpeg command:
+  ```text
+  ffmpeg -nostdin -loglevel error -fflags +nobuffer \
+    -f s16le -ar 44100 -ac 2 -i pipe:0 \
+    -c:a libmp3lame -b:a 128k -ar 44100 -ac 2 \
+    -write_xing 0 -id3v2_version 0 -flush_packets 1 \
+    -f mp3 pipe:1
+  ```
+- Single monotonic clock (`next_tick += 0.1` via `time.monotonic()`; **clamp `next_tick = now` whenever `now - next_tick > 0.5`** to prevent burst catch-up) feeding `17,640 bytes` (`100 ms` of `s16le 44.1kHz stereo`) every tick—emitting silence on cold start until the first input yields PCM so Cast receives valid MP3 bytes in ~200 ms.
+- Fan-out encoder stdout chunks using **`queue.put_nowait(chunk)`**: if a client's queue is full, drop its oldest queued chunk (`get_nowait()` then `put_nowait()`) so one slow client never stalls other listeners or the encoder.
+- Auto-restart output encoder on `BrokenPipeError`/`ConnectionResetError` if listeners remain connected.
+
+#### 3. Swappable Input Workers, Slot Scheduling, Skip & Fallback
+- **Input FFmpeg flags:**
+  - For **HTTP(S) inputs (`radio` & `podcast`)**, place network flags **before `-i`**:
+    ```text
+    ffmpeg -nostdin -loglevel error \
+      -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 \
+      -reconnect_on_network_error 1 -reconnect_delay_max 5 \
+      -user_agent "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)" \
+      -i <url> -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
+    ```
+  - For **local files (`file`)**, omit all HTTP flags:
+    ```text
+    ffmpeg -nostdin -loglevel error -i <file_path> \
+      -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
+    ```
+  - Always set `stdin=DEVNULL`, drain `stderr` in a background task (keeping last ~20 lines for diagnostics), and terminate processes via `kill_proc` (`terminate()` → 2 s wait → `kill()` + `wait()`).
+  - **No-PCM startup/stall watchdog:** Because `-reconnect 1` keeps FFmpeg alive while retrying a dead endpoint, if an input worker produces **0 PCM bytes for 12 seconds** (either at startup or mid-stream), terminate it via `kill_proc` and treat it as a source failure so multi-source slot retry / `fallback_source_id` triggers promptly.
+  - Read stdout into a per-worker bounded PCM buffer (OS pipe backpressure naturally paces files/podcasts; live streams drop oldest whole 4-byte frames if buffer exceeds ~2 s).
+  - Crossfade over `crossfade_ms` using stdlib `array.array('h')` clamped to `[-32768, 32767]`.
+
+- **Slot Window Matching & Precedence:**
+  - For regular slots (`repeat_hourly = 0`): active on matching weekday when `start_minute <= current_minute_of_day < end_minute`.
+  - For hourly slots (`repeat_hourly = 1`): validated `duration = end_minute - start_minute` in `1..59` with `(start_minute % 60) + duration <= 60`; active on matching weekday when `(start_minute % 60) <= current_minute_in_hour < (start_minute % 60) + duration`.
+  - **Overlap precedence:** Non-repeating daily slots (`repeat_hourly = 0`) take precedence over `repeat_hourly = 1` slots; ties within the same type are broken by `sort_order`.
+  - **Preserving slot state on edit:** `PUT ./api/programs/{id}` preserves client-submitted `slot.id`s (generating UUIDs only for newly added slots) so saving unrelated edits does not reset currently active or skipped slots.
+
+- **Multi-Source Slot Resolution (`selection_mode: 'queue' | 'random'`):**
+  - **`queue` mode:** Walk `program_slot_sources` in `position` order and pick the first source with a playable entry (podcast with ≥1 unplayed episode matching its date filter, non-empty NAS folder, or any live radio station).
+  - **`random` mode:** Gather all sources in the slot that currently have a playable entry and pick one randomly.
+  - **Startup failure within a multi-source slot:** If a chosen source fails to connect/decode on startup (or an RSS feed fails with a network/XML error), record `last_error_code` and try the remaining eligible sources in the slot before falling back to `fallback_source_id`.
+  - **Clean 0-match vs. error:** Only mark `(program_id, slot_id, slot_start_datetime)` completed with `status_note_code = "no_eligible_episodes"` when all podcast feeds in the slot fetched cleanly with 0 matching unplayed episodes (staying on default music without triggering fallback). On temporary RSS network/XML errors, do **not** mark completed—retry later.
+  - **Source behavior inside a slot:**
+    - Once a **`file`** or **`radio`** source is selected for a slot, it plays until `end_minute` (NAS files advance track-to-track internally without re-rolling slot sources).
+    - For a **`podcast`** source with **`end_on_episode_conclude = 1`**: plays **one** episode to completion—ends early if shorter (marking the slot window completed), or **overruns cleanly past `end_minute`** without cutting off. An active overrun is never preempted by another scheduled slot (only by the 60-minute safety cap, `skip-slot`, or program switch); upon conclusion, immediately re-evaluate the schedule (entering any now-active slot for its remaining window, otherwise returning to default music).
+    - For a **`podcast`** source with **`end_on_episode_conclude = 0`**: when an episode finishes before `end_minute`, re-run the slot's `queue` or `random` selection to play the next eligible unplayed episode back-to-back until `end_minute` (or until all sources in the slot are exhausted).
+
+- **Skip Actions:**
+  - **Skip Slot (`POST ./api/stream/skip-slot`):**
+    - Returns `409 { "code": "no_active_slot" }` if no slot is currently active (`active_slot_id is None`).
+    - Marks the active slot instance **and any overlapping lower-priority slot instances currently active at this timestamp** skipped so playback genuinely returns to default music until the next slot starts.
+    - Applies the **first-third rule** below, then crossfades immediately to the program's default music source.
+  - **Skip Song (`POST ./api/stream/skip-song`):**
+    - Returns `409 { "code": "no_active_song" }` if not currently playing a `file` (NAS music) source (`not can_skip_song`).
+    - Applies the **first-third rule** below, terminates the current track's FFmpeg worker, and immediately crossfades to the next shuffled track in the active `file` source.
+
+- **Fallback & Recovery:** On source failure (or 0 files / 3 consecutive NAS decode failures), switch to `fallback_source_id` (`on_fallback = true`) and retry primary every 45 s (and immediately on schedule transition or program switch). If both fail, emit silent PCM while retrying every 5 s.
+
+#### 4. Play History Recording Rules (Per Program — Unified First-Third Rule)
+- Track an in-memory `recorded_played: bool = False` flag per playing track/episode so play counts never double-increment and podcast inserts use `INSERT OR IGNORE`.
+- **Radio (`radio_history`):** Insert row with `started_at = ended_at = now` when a radio source begins playing; update `ended_at = now` every 30 s and immediately on source switch, skip, program switch, idle shutdown, or server exit.
+- **Music (`music_play_counts`):** Once `not recorded_played` and (`elapsed_sec >= duration_sec / 3` or clean EOF; fallback `30 s` if duration unknown), set `recorded_played = True` and increment `play_count` + update `last_played_at`. Skipping via `skip-song`/`skip-slot` or stopping before `duration_sec / 3` leaves `play_count` unchanged.
+- **Podcast (`podcast_played_episodes`):** Once `not recorded_played` and (`elapsed_sec >= duration_sec / 3` or clean EOF; fallback `30 s` if duration unknown), set `recorded_played = True` and `INSERT OR IGNORE` into `podcast_played_episodes`. Skipping via `skip-slot` or stopping within the first third leaves the episode **unplayed**.
+
+---
+
+### REST API Contract (`ingress_app` on `:8099`)
+
+- **Uniform Error Envelope (all 4xx/5xx responses):** Return `{"code": "<i18n_key>", "detail": "<optional debug info>"}` via custom exception handlers (never raw English prose for UI display).
+
+| Method & Path | Purpose & Key Payload Shape |
+| :--- | :--- |
+| `GET ./api/status` | Live header state (see exact field semantics below) |
+| `POST ./api/stream/skip-slot` | Skips active slot → default music (`409 { code: "no_active_slot" }` if none active) |
+| `POST ./api/stream/skip-song` | Skips active NAS song → next shuffled track (`409 { code: "no_active_song" }` if not playing `file`) |
+| `PUT ./api/settings/language` | Body `{ language: "de" \| "en" }` → persists in SQLite `settings` |
+| `GET ./api/programs` | `{ active_program_id, programs: [{ id, name, default_source_id, fallback_source_id, crossfade_ms, slot_count }] }` |
+| `POST ./api/programs` | Create program → returns created program + `slots: []` |
+| `GET ./api/programs/{id}` | Program object + `slots: [{ id, name, enabled, selection_mode, start_minute, end_minute, repeat_hourly, weekdays, end_on_episode_conclude, sort_order, source_ids }]` |
+| `PUT ./api/programs/{id}` | Updates program & slots atomically (preserves existing `slot.id`s; generates UUIDs only when `id` omitted; validates ≥1 unique `source_ids` per slot & `repeat_hourly` constraints; reloads engine if active) |
+| `DELETE ./api/programs/{id}` | Delete program (`400 { code: "cannot_delete_last_program" }` if only 1 left; if deleting active, auto-switches to another program and notifies the engine to crossfade/reload immediately) |
+| `POST ./api/programs/{id}/activate` | Set active program (immediately crossfades live stream if active) |
+| `GET ./api/sources` | `{ sources: [...] }` (response schema allows `url: ""` for unconfigured seeded presets) |
+| `POST ./api/sources` / `PUT ./api/sources/{id}` | Create / update source (`radio`, `file`, `podcast`; validates `http(s)://` URL for `radio`/`podcast`) |
+| `DELETE ./api/sources/{id}` | Delete source (`400 { code: "source_in_use" }` if referenced by `programs` or `program_slot_sources`) |
+| `POST ./api/sources/test` | Body `{ type, url?, path?, podcast_order?, podcast_age_filter? }` (bypasses RSS cache; 6–8 s `ffprobe` timeout for HLS); returns `{ ok, code, detail, preview: { file_count?, matched_episodes?, next_episode?: { title, published_at } } }` |
+| `GET ./api/media-folders` | `{ folders: string[] }` — subdirectories relative to `$MEDIA_DIR` (starting with `""` for root, max depth 3, skipping hidden dirs) |
+| `POST ./api/votes` | Body `{ program_id, file_path, source_id?, vote: -1\|0\|1 }` — upserts toggleable per-program music vote |
+| `GET ./api/programs/{id}/history` | Recent radio timeframes, top music play counts, and played podcast episodes |
+| `GET ./api/cast/devices` | `{ backend: "ha" \| "pychromecast" \| "unavailable", stream_url, devices: [{ device_id, name, state, is_casting_us }] }` |
+| `POST ./api/cast/discover` | Trigger fresh discovery (for `pychromecast` backend) |
+| `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — start/stop Cast playback on selected receiver |
+| `GET`/`HEAD ./stream.mp3` | In-browser preview stream over Ingress |
+
+#### Exact `GET ./api/status` Semantics
+- Always present (even when dormant): `state` (`"dormant" | "starting" | "playing" | "error"`), `listeners` (`int`), `language` (`"de" | "en"` from SQLite `settings`), `active_program_id`, `active_program_name`, `local_time`, `timezone`, `stream_url` (`"http://<lan-ip>:8000/stream.mp3"`), `status_note_code`, `last_error_code`, `last_error_detail`.
+- When `"dormant"`: `active_source_id`, `active_source_name`, `active_source_type`, `active_slot_id`, `active_slot_name`, `current_title`, `current_file_path` = `null`; `can_vote = false`, `current_vote = 0`, `can_skip_slot = false`, `can_skip_song = false`, `on_fallback = false`.
+- `current_title`:
+  - `file` → filename stem (or optional ID3 `Artist - Title` if probed, fallback to stem)
+  - `podcast` → RSS episode `<title>`
+  - `radio` → source `name` (no ICY parsing required in v1)
+- `can_vote`: `true` iff `state == "playing"` and `active_source_type == "file"` and `current_file_path` is non-null (includes fallback NAS music). `current_vote` is always `-1 | 0 | 1` (`0` when unvoted or `can_vote == false`).
+- `can_skip_slot`: `true` iff `state == "playing"` and `active_slot_id` is non-null.
+- `can_skip_song`: `true` iff `state == "playing"` and `active_source_type == "file"`.
+- `status_note_code` clears on the next source/slot transition or after 60 s; `last_error_code`/`last_error_detail` clear once audio recovers.
+
+---
+
+### Web GUI Requirements (`app/static/*` on Ingress `:8099`)
+
+- **CRITICAL — HA Ingress Path & Routing Rule:** Every `fetch()`, `<script type="module" src="./app.js">`, `<link href="./styles.css">`, and `<audio>` URL **must be relative** (`./...`), never root-relative (`/...`). Use **in-memory state or `#hash` routing only** (never `history.pushState` pathname changes, which break relative `./api/...` URLs under HA Ingress).
+- **CRITICAL — German by Default + DE/EN Translation (`i18n.js`):**
+  - **All user-visible strings must be German (`de`) by default** — zero hardcoded English labels anywhere in HTML or JS.
+  - Centralize every label, button, tooltip, placeholder, status badge, weekday pill (`Mo–So` / `Mon–Sun`), podcast filter/order label, confirmation prompt, and API `code` / `preview` formatter inside `app/static/i18n.js` (`TRANSLATIONS = { de: {...}, en: {...} }` + `t(key, vars)`).
+  - Persist language in SQLite `settings.language` (`PUT ./api/settings/language`, default `'de'`), load authoritative value from `GET ./api/status` (`language`), and mirror in `localStorage` to prevent flicker on load; switching updates `document.documentElement.lang` and re-renders immediately.
+- **Live polling:** Poll `GET ./api/status` every `2–3 s` (and refresh immediately after user actions).
+
+#### 1. Persistent Header (Visible on ALL Screens)
+- **Left:** App brand + clickable **Active Program** pill (navigates to Program List or opens Active Program).
+- **Center:** **Now Playing** readout — shows `Ruhezustand` / `Dormant` or active **Song / Episode / Station** title (+ slot/fallback indicator) alongside contextual action controls:
+  - **👍 / 👎 toggle buttons:** Shown **only when `can_vote == true`** (local NAS music file, scoped to active program; clicking active thumb toggles back to `0`).
+  - **Skip Song (`Titel überspringen` / `Skip song`):** Shown **only when `can_skip_song == true`** (local NAS music active); calls `POST ./api/stream/skip-song`.
+  - **Skip Slot (`Slot überspringen` / `Skip slot`):** Shown **only when `can_skip_slot == true`** (hidden completely when no slot is active); calls `POST ./api/stream/skip-slot`.
+- **Right:**
+  - **Listen / Stop** (`Anhören` / `Stopp`) browser preview button: Listen sets `audio.src = './stream.mp3?t=' + Date.now()` and plays; Stop MUST run `audio.pause(); audio.removeAttribute('src'); audio.load();`.
+  - **Cast button** (opens popover listing Cast receivers & Speaker Groups from `./api/cast/devices`, showing active `is_casting_us` indicator, one-click **Cast** / **Stop**, and a Refresh button).
+  - **Language toggle (`DE | EN`)** — switches all UI text immediately and saves to SQLite.
+
+#### 2. Main Screen: Program Selection
+- Displays all saved programs as cards, highlighting the **currently active program**.
+- Actions on each card: **Activate / Select**, **Edit** (opens Program Editor), **Delete**.
+- Top actions: **+ New Program** and **Manage / + Add Source** (opens the shared Sources Drawer/Modal).
+
+#### 3. Program Editor Screen (Create / Edit Program + Visual 24h Schedule)
+- **Program Settings:** Name, **Preferred (Default) Music Source** dropdown, **Fallback Music Source** dropdown, Crossfade ms, plus an inline **+ Add Source** button right next to the dropdowns.
+- **Interactive 24-Hour Daily Schedule (`timeline.js`):**
+  - Scrollable vertical 24-hour calendar timeline (`00:00`–`24:00`) with a **Zoom toggle** (`Kompakt` / `Detail` | `Compact` / `Detailed`, e.g., `60px/hr` vs `180px/hr`) and a minimum visual chip height (~`24px`).
+  - Background lane shows the program's **Default Music Source**.
+  - **Overlaps & `repeat_hourly` rendering:** Allow overlapping slots (e.g., weekday vs. weekend, or a daily slot crossing an hourly news slot)—render concurrent daily blocks side-by-side in sub-columns like Google Calendar, and render `repeat_hourly` slots across all 24 hours in a distinct muted/striped style with a repeat icon.
+  - **Interactions (Pointer Events — mouse & touch):**
+    - Click empty timeline space (or **+ Add Slot** button) → creates a new slot at that time and opens the Slot Inspector.
+    - **Drag slot body** vertically → moves start/end time (snapped to 5-min or 1-min intervals when zoomed; clamps within `00:00–24:00`). For a `repeat_hourly` slot, dragging any instance updates `start_minute % 60` and shifts all 24 instances together (keeping `duration` in `1..59` min within one clock hour).
+    - **Drag top/bottom resize handles** → extends or shrinks slot length.
+    - **Click slot** (any instance for `repeat_hourly`) → opens **Slot Inspector modal/side-panel**:
+      - Exact `HH:MM` start & end inputs — use validated `HH:MM` text/select inputs (supporting `00:00`–`23:59` for start and `00:01`–`24:00` for end, because native HTML `<input type="time">` rejects `"24:00"`)
+      - Slot Name, Enabled toggle
+      - **Source Collection & Mode:**
+        - **Selection Mode** toggle: **Warteschlange / Queue** (`queue`) vs. **Zufällige Auswahl / Random set** (`random`)
+        - Multi-source list: add any number of unique Radio / File / Podcast sources (≥1 required, duplicates disabled), remove items, and **↑ / ↓ reorder buttons** (priority order in `queue` mode), plus inline **+ Quelle hinzufügen / + Add Source** shortcut
+      - **Repeat every hour** (`Stündlich wiederholen`) checkbox (enforces duration `1..59` min inside one clock hour)
+      - Weekday pills (`Mo`–`So` / `Mon`–`Sun`)
+      - Shown whenever the slot includes at least one **Podcast** source:
+        - **End slot when episode concludes** (`Slot beenden, wenn Folge endet`, `end_on_episode_conclude`)
+      - Delete Slot button.
+
+#### 4. Shared Add / Edit Source Modal (Accessible from Main Page & Program Editor)
+- Source Type selector: **Radio** (`url`), **Datei / NAS-Ordner** / **File / NAS Folder** (relative folder dropdown from `./api/media-folders`), or **Podcast** (`url`, **Reihenfolge / Order**: `Älteste zuerst` / `Neueste zuerst`, **Zeitraum / Date Filter**: `Heute` / `Diese Woche` / `Dieser Monat` / `Dieses Jahr` / `Alle`).
+- **Test Source** (`Quelle testen`) button (`POST ./api/sources/test`) formatting the structured `preview` object via `i18n.js` (file count, matched episode count, and next episode title & publish date).
+
+---
+
+## 3. Engineering & Code Quality Guidelines (Mandatory for the Flash Agent)
+
+Every file, class, and function must follow these mechanically enforced maintainability rules:
+
+### Size, Complexity & Single-Purpose Rules
+- **Single purpose:** Every class and method has **one clear responsibility** — split instead of adding flags or multi-stage blocks.
+- **Line width:** **≤ 80 characters** across all Python and JS files.
+- **Statements per function/method:**
+  - Production code (`app/`): **≤ 8 executable statements** (mechanically enforced via Ruff `PLR0915` & Pylint `--max-statements=8`).
+  - Tests (`tests/`): **≤ 15 executable statements** (enforced via Pylint `--max-statements=15`).
+- **File size:** **≤ 250 lines** per `.py` and `.js` file (enforced by `tests/test_code_limits.py`; keep translations split in `i18n_de.js` / `i18n_en.js` so strings are never truncated).
+- **Complexity & signatures:** Cyclomatic complexity **≤ 6** (`C901`), max **5 arguments** per function (`PLR0913` — group related parameters into a frozen dataclass), max nesting depth **≤ 3** (prefer early returns / guard clauses).
+- **Typed contracts everywhere:** Pass typed Pydantic models or frozen `dataclass`es between modules — **no untyped `dict[str, Any]`** across module boundaries; must pass `mypy app/`.
+- **Error handling & logging:** **Never** write `except Exception: pass`. Catch specific exceptions and log via `logging.getLogger(__name__)` (never `print()`).
+
+### Module Boundaries (Pure Core / Imperative Shell)
+Keep pure business logic isolated from I/O so it is trivial to read and test in milliseconds:
+- `scheduler.py` — **pure functions only** (no DB, HTTP, or FFmpeg): slot matching, `repeat_hourly`, overlap precedence, queue/random selection, podcast date/order filtering.
+- `pcm.py` — **pure functions only**: `s16le` crossfade, silence generation, 4-byte frame alignment.
+- `db.py` — SQLite persistence only (no HTTP, no FFmpeg).
+- `sources.py` — URL/`.m3u`/`.pls`/RSS/NAS resolution and duration probing only.
+- `cast.py` — HA Core API & optional `pychromecast` adapters only.
+- `engine.py` — thin `asyncio` orchestrator for FFmpeg lifecycles, PCM pump, and client fan-out.
+- `routes/` & `main.py` — thin FastAPI routers (validate → call service → return; **zero** SQL or FFmpeg logic in routes).
+
+### Frontend Maintainability & Safety (`app/static/*.js`)
+- Follow the same **≤ 250 lines/file**, **≤ 80 chars/line**, and **single-purpose function** rules.
+- **No unsafe `innerHTML`:** Never interpolate dynamic strings (NAS filenames, podcast titles, station names, errors) into `innerHTML`. Build nodes via `dom.js` (`el(tag, attrs, children)` using `textContent`).
+- Keep client state in one small state object with clean render functions rather than scattered DOM mutations inside event handlers.
+
+### Offline, Sub-Second Testing & Dependency Injection
+- Every module (`scheduler`, `pcm`, `db`, `sources`, `cast`, `engine`, `routes`) must have unit/API tests in `tests/`.
+- **100% offline & < 1 s per test (mechanically enforced):**
+  - Inject external boundaries: `now_fn` (clock), `http_client` (mocked via `httpx.MockTransport`), `subprocess_factory` (fake in-memory PCM/EOF/stall streams), `cast_backend`, and configurable watchdog/idle timeouts (e.g., `0.05 s` in tests instead of `12 s`/`15 s`).
+  - Use fresh `tmp_path` SQLite DBs per test and `httpx.AsyncClient(transport=httpx.ASGITransport(app=...))` for FastAPI route tests (no TCP sockets needed).
+  - Include `tests/test_code_limits.py` asserting every `app/**/*.py` and `app/static/*.js` file is ≤ 250 lines.
+
+### Tooling Config (`pyproject.toml`) & Mandatory "Definition of Done" Gate
+
+```toml
+[tool.ruff]
+line-length = 80
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "C90", "PLR"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 6
+
+[tool.ruff.lint.pylint]
+max-statements = 8
+max-args = 5
+max-branches = 6
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["PLR0915"]
+
+[tool.pylint.main]
+disable = ["missing-module-docstring", "too-few-public-methods"]
+
+[tool.pylint.format]
+max-line-length = 80
+
+[tool.pylint.design]
+max-args = 5
+max-branches = 6
+
+[tool.mypy]
+python_version = "3.12"
+disallow_untyped_defs = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+```
+
+**Before declaring work complete, the agent MUST run and pass this gate with 0 errors:**
+
+```bash
+ruff format --check . \
+  && ruff check . \
+  && pylint --max-statements=8 app/ \
+  && pylint --max-statements=15 tests/ \
+  && mypy app/ \
+  && pytest --timeout=1 --disable-socket --allow-unix-socket
+```
+
+---
+
+## 4. Build & Verification Checklist (For the Flash Agent)
+
+1. **Scaffold add-on** (`config.yaml` with `init: true`, `Dockerfile` on `python:3.12-slim` with `WORKDIR /app` + `CMD`, `pyproject.toml`, `requirements.txt` + `requirements-dev.txt`) with `DATA_DIR`/`MEDIA_DIR`/`OPTIONS_FILE`/`LAN_HOST` env support, dual FastAPI servers with centralized signal handler, modular `app/routes/`, and `StaticFiles` mounted last.
+2. **Implement `models.py` & `db.py`**: typed Pydantic/frozen dataclass contracts, per-connection FK/busy_timeout helper, WAL mode, `program_slot_sources` (`UNIQUE`), `CHECK (end_minute > start_minute)`, `repeat_hourly` duration validation, relative `sources.path`, German-labeled presets (allowing `url: ""` in response schema) + `"Standardprogramm"` (`default=nas_default`, `fallback=br3_live`), `settings.language` (`'de'`), preserving `slot.id`s on `PUT`, `music_play_counts`/`song_votes` `ON DELETE SET NULL`.
+3. **Implement pure core (`scheduler.py`, `pcm.py`)**: pure slot matching, `repeat_hourly`, daily precedence, multi-source `queue`/`random` selection, podcast date/order filtering, clamped `s16le` crossfade & silence chunks — plus offline unit tests.
+4. **Implement `sources.py` & `cast.py`**: shared `USER_AGENT`, path-suffix `.m3u8`/`.pls`/`.m3u` (`#EXT-X-` check) without `httpx.get()` on live streams, `podcast.url` guard, relative `$MEDIA_DIR` validation, 120 s RSS cache, naive `<pubDate>` UTC handling, `<itunes:duration>` + async `ffprobe`, structured `preview` in `POST ./api/sources/test`, HA Core API Cast backend (Bearer token, CIDR strip, `supported_features & 512`, flat `play_media` JSON) + optional `asyncio.to_thread` `pychromecast` dev backend.
+5. **Implement `engine.py`**: DI-friendly orchestrator with monotonic 100 ms PCM pump + drift clamp, non-blocking `put_nowait` fan-out, persistent MP3 encoder with Cast flags, HTTP `-rw_timeout`/`-reconnect*` before `-i`, `-map 0:a:0?`, 12 s no-PCM startup/stall watchdog, overrun non-preemption + schedule re-evaluation, `skip-slot` + `skip-song` + unified `1/3` duration threshold with `recorded_played` flag & `INSERT OR IGNORE`, fallback + 45 s recovery, `DELETE` active-program reload, `kill_proc`, and 15 s idle shutdown.
+6. **Build `app/static/*`**: `dom.js` (`el()` with `textContent`, zero unsafe `innerHTML`), `i18n_de.js` + `i18n_en.js` + `i18n.js` (German default + EN toggle + structured error/preview formatters), hash/in-memory routing (no `pushState` paths), persistent header (active program, now playing, conditional 👍/👎, conditional Skip Song, conditional Skip Slot, cache-busted Listen/Stop, Cast popover, `DE | EN` toggle), Program Selection screen, Program Editor with overlapping/hourly-mirrored 24h timeline (`timeline.js`) + `24:00`-capable `HH:MM` inputs, and shared Source modal.
+7. **Verify before finishing:**
+   - **Automated Quality & Test Gate:** Run the full Section 3 gate command (`ruff`, `pylint` 8/15 stmts, `mypy`, `pytest --timeout=1 --disable-socket --allow-unix-socket`, plus `test_code_limits.py`) with 0 failures.
+   - **Security & Shutdown:** `GET http://localhost:8000/api/programs` returns `404`; `HEAD http://localhost:8000/stream.mp3` returns `200` with Cast headers and spawns **0 `ffmpeg` processes**; `SIGTERM`/`Ctrl+C` exits cleanly within 3 s with 0 zombie processes.
+   - **Dormancy:** 0 listeners → 0 `ffmpeg` processes; connect client → MP3 bytes in <1 s; disconnect → all `ffmpeg` processes exit after 15 s.
+   - **i18n (DE default + EN toggle):** Fresh load renders 100% in German (including test previews & errors); clicking `EN` switches immediately and persists across reload.
+   - **Program switching, history & votes:** Switch active program while streaming → seamless crossfade; verify `radio_history`, `music_play_counts`, `podcast_played_episodes`, and per-program music-only `song_votes` toggle (`+1`/`-1`/`0`) in `radio.db`.
+   - **Multi-source slots (`queue` vs `random`) & podcast modes:** Queue skips empty podcast to next source; random picks only from eligible sources; `end_on_episode_conclude=1` allows clean overrun past `end_minute` and re-evaluates schedule on finish; `0` chains eligible episodes until `end_minute`.
+   - **Skip Slot & Skip Song + first-third rule:**
+     - When no slot is active, Skip Slot button is hidden and `POST ./api/stream/skip-slot` returns `409`.
+     - When playing NAS music, Skip Song button is shown; clicking `< 1/3` advances track without incrementing `music_play_counts`; clicking `≥ 1/3` keeps it counted.
+     - When a slot is active, clicking Skip Slot `< 1/3` returns to default music until next slot without marking podcast played; `≥ 1/3` records it played.
+   - **Timeline GUI:** Add, drag, extend, shrink, overlap, mirror `repeat_hourly`, reorder slot sources, and save; reload page and confirm exact persistence and preserved `slot.id`s.
+
+---
+
+## 5. Local Testing on a Developer PC (Outside Home Assistant)
+
+Because the app has no hard Home Assistant dependencies and parameterizes `DATA_DIR`, `MEDIA_DIR`, `OPTIONS_FILE`, and `LAN_HOST`, you can develop and test everything—including casting to a real Nest Home—on a regular PC before deploying to HAOS.
+
+### Option A: Fastest Dev Loop (Direct Python)
+With Python 3.12+ and `ffmpeg` installed, place a couple of sample audio files into `./dev_media` and run from `radio_program/`:
+
+```bash
+mkdir -p dev_data dev_media
+pip install -r requirements-dev.txt
+DATA_DIR=./dev_data MEDIA_DIR=./dev_media TZ=Europe/Berlin python -m app.main
+```
+
+- **GUI:** Open `http://localhost:8099` in your browser (relative `./api/...` and `./stream.mp3` paths work identically at `/` as they do under HA Ingress).
+- **Stream:** Open `http://localhost:8000/stream.mp3` in VLC, `ffplay`, or a browser tab.
+- **Cast Button:** Automatically uses the `pychromecast` LAN backend on your PC (ensure inbound TCP port `8000` is allowed by your PC firewall so the Nest can connect back; set `LAN_HOST=<your-pc-ip>` if auto-detection picks a VPN/virtual adapter).
+
+### Option B: Closest to HAOS (Docker)
+Tests the exact `Dockerfile` and FFmpeg/Python container environment that HAOS will build:
+
+```bash
+docker build -t radio-program ./radio_program
+docker run --rm -p 8099:8099 -p 8000:8000 \
+  -e TZ=Europe/Berlin \
+  -v "$PWD/dev_data:/data" \
+  -v "$PWD/dev_media:/media:ro" \
+  radio-program
+```
+
+*(Note: the HAOS Docker image intentionally omits `pychromecast` since HAOS uses HA's built-in Cast integration. To test direct Cast from your PC, use Option A or Option C.)*
+
+### Option C: Manual Cast Test via CLI or HA
+- **Using [`catt`](https://github.com/skorokithakis/catt):**
+  ```bash
+  pip install catt
+  catt -d "Your Nest Name" cast "http://<YOUR-PC-LAN-IP>:8000/stream.mp3"
+  ```
+- **Or using your existing Home Assistant:** Call `media_player.play_media` (under **Developer Tools → Actions**) targeting your Nest entity with `media_content_id: "http://<YOUR-PC-LAN-IP>:8000/stream.mp3"` and `media_content_type: "audio/mpeg"`.
+
+### What Is Unique to HAOS (Not Exercised Locally)
+1. **HA Ingress subpath prefix** (`/api/hassio_ingress/<token>/`) — works automatically as long as all frontend URLs stay strictly relative (`./...`).
+2. **HA Core API Cast backend & Supervisor `/network/info`** — exercised once deployed to HAOS with `homeassistant_api: true` and `hassio_api: true`.
+3. **`config.yaml` manifest parsing** by HA Supervisor — verified once you copy `radio_program/` into `/addons/radio_program/` and refresh the Add-on Store.
+
+---
+
+## 6. How the Newcomer Installs & Uses It in Home Assistant
+
+1. **Prerequisite — Google Cast Integration:** Make sure your Nest Home (and any Google Home Speaker Groups) appear in HA under **Settings → Devices & services → Google Cast**.
+2. **Mount Router NAS:** Go to **Settings → System → Storage → Add network storage**, add your router NAS (SMB/NFS), set usage to **Media**, and name it (e.g., `router_nas`).
+3. **Install the Local Add-on:**
+   - Using the **Samba share** (or **Advanced SSH & Web Terminal**) add-on, copy the `radio_program` folder to **`/addons/radio_program/`** (in Samba: `\\homeassistant\addons\radio_program\`).
+   - Go to **Settings → Add-ons → Add-on Store → ⋮ (top right) → Check for updates**, refresh the browser if needed, scroll to **Local add-ons**, click **Radio Program Stitcher**, and click **Install** *(takes ~1–2 minutes to build on a Raspberry Pi)*.
+   - *(Note: If you add or change Network Storage shares later, restart this add-on once so it sees the updated `/media` mount.)*
+4. **Configure & Cast:** Start the add-on, enable **Show in sidebar**, open **Radioprogramm** in the sidebar (use the `DE | EN` toggle in the top header anytime to switch between German and English), select or create a program, arrange your daily schedule slots, and click the **Cast button** in the top header to send the stream to your Nest Home or Speaker Group!
+5. **Optional — 1-Tap HA Dashboard Button:** If you also want a button directly on your HA Dashboard (in addition to the add-on's Cast button), add a Manual Card with:
+
+   ```yaml
+   type: button
+   name: Radioprogramm starten
+   icon: mdi:radio
+   tap_action:
+     action: perform-action
+     perform_action: media_player.play_media
+     target:
+       entity_id: media_player.your_nest_or_speaker_group
+     data:
+       media_content_id: "http://<YOUR-HA-IP>:8000/stream.mp3"
+       media_content_type: "audio/mpeg"
+       extra:
+         title: "Radioprogramm"
+         stream_type: "LIVE"
+   ```
