@@ -1,0 +1,96 @@
+import { formatError } from "./i18n.js";
+
+export class ApiClientError extends Error {
+  constructor(code, detail, status) {
+    super(formatError(code, detail || ""));
+    this.code = code;
+    this.detail = detail || "";
+    this.status = status;
+  }
+}
+
+async function request(path, options = {}) {
+  const init = {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  };
+  const resp = await fetch(path, init);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new ApiClientError(
+      data.code || "http_error",
+      data.detail || "",
+      resp.status
+    );
+  }
+  return data;
+}
+
+export const api = {
+  getStatus: () => request("./api/status"),
+  skipSlot: () => request("./api/stream/skip-slot", { method: "POST" }),
+  skipSong: () => request("./api/stream/skip-song", { method: "POST" }),
+  setLanguage: (language) =>
+    request("./api/settings/language", {
+      method: "PUT",
+      body: JSON.stringify({ language }),
+    }),
+  vote: (payload) =>
+    request("./api/votes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listPrograms: () => request("./api/programs"),
+  getProgram: (id) => request(`./api/programs/${encodeURIComponent(id)}`),
+  createProgram: (payload) =>
+    request("./api/programs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateProgram: (id, payload) =>
+    request(`./api/programs/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteProgram: (id) =>
+    request(`./api/programs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  activateProgram: (id) =>
+    request(`./api/programs/${encodeURIComponent(id)}/activate`, {
+      method: "POST",
+    }),
+  listSources: () => request("./api/sources"),
+  createSource: (payload) =>
+    request("./api/sources", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateSource: (id, payload) =>
+    request(`./api/sources/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteSource: (id) =>
+    request(`./api/sources/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  testSource: (payload) =>
+    request("./api/sources/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listMediaFolders: () => request("./api/media-folders"),
+  listCastDevices: () => request("./api/cast/devices"),
+  discoverCast: () => request("./api/cast/discover", { method: "POST" }),
+  castPlay: (device_id) =>
+    request("./api/cast/play", {
+      method: "POST",
+      body: JSON.stringify({ device_id }),
+    }),
+  castStop: (device_id) =>
+    request("./api/cast/stop", {
+      method: "POST",
+      body: JSON.stringify({ device_id }),
+    }),
+};

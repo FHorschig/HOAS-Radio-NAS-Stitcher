@@ -1,0 +1,9 @@
+-r requirements.txt
+pychromecast
+pytest
+pytest-asyncio
+pytest-timeout
+pytest-socket
+ruff
+pylint
+mypy

@@ -1,0 +1,195 @@
+import asyncio
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from app.models import Source, SourceTestRequest
+from app.models_api import (
+    NextEpisodePreview,
+    SourceTestPreview,
+    SourceTestResponse,
+)
+from app.proc_utils import USER_AGENT
+from app.scheduler import EpisodeInfo, filter_podcast_episodes
+from app.sources_media import (
+    ProbeFn,
+    SourceResolveError,
+    ffprobe_media,
+    list_media_folders,
+    parse_m3u_text,
+    parse_pls_text,
+    scan_audio_files,
+    validate_media_subpath,
+)
+from app.sources_rss import RssFeedClient, RssFetchError
+
+
+def _podcast_test_response(matched: list[EpisodeInfo]) -> SourceTestResponse:
+    """Build SourceTestResponse preview for matched podcast episodes."""
+    if not matched:
+        return SourceTestResponse(
+            ok=True,
+            code="test_ok_podcast_empty",
+            preview=SourceTestPreview(matched_episodes=0),
+        )
+    nxt = matched[0]
+    pub_iso = nxt.published_at.isoformat() if nxt.published_at else None
+    preview = SourceTestPreview(
+        matched_episodes=len(matched),
+        next_episode=NextEpisodePreview(title=nxt.title, published_at=pub_iso),
+    )
+    return SourceTestResponse(ok=True, code="test_ok_podcast", preview=preview)
+
+
+class SourceResolver:
+    """Resolves radio playlists, NAS folders, RSS feeds, and source tests."""
+
+    def __init__(
+        self,
+        media_dir: Path,
+        local_tz: ZoneInfo,
+        http_client: httpx.AsyncClient,
+        probe_fn: ProbeFn = ffprobe_media,
+    ) -> None:
+        """Initialize resolver with injectable media dir, HTTP, and ffprobe."""
+        self.media_dir = media_dir
+        self.local_tz = local_tz
+        self._http = http_client
+        self._probe = probe_fn
+        self.rss = RssFeedClient(http_client, local_tz)
+
+    async def resolve_radio_url(self, url: str | None) -> str:
+        """Resolve .pls/.m3u URLs while passing .m3u8/direct straight."""
+        if not url or not url.startswith(("http://", "https://")):
+            raise SourceResolveError("invalid_url", "Invalid radio URL")
+        suffix = Path(urlparse(url).path).suffix.lower()
+        if suffix == ".pls":
+            return await self._resolve_playlist(url, is_pls=True)
+        if suffix == ".m3u":
+            return await self._resolve_playlist(url, is_pls=False)
+        return url
+
+    async def _resolve_playlist(self, url: str, is_pls: bool) -> str:
+        """Fetch and parse a .pls or .m3u text playlist via httpx."""
+        text = await self._fetch_text(url)
+        resolved = parse_pls_text(text) if is_pls else parse_m3u_text(text, url)
+        if not resolved:
+            raise SourceResolveError("playlist_empty", f"No stream in {url}")
+        return resolved
+
+    async def _fetch_text(self, url: str) -> str:
+        """Download a small playlist file using shared USER_AGENT."""
+        try:
+            resp = await self._http.get(
+                url,
+                headers={"User-Agent": USER_AGENT},
+                follow_redirects=True,
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            return resp.text
+        except httpx.HTTPError as exc:
+            raise SourceResolveError("stream_unreachable", str(exc)) from exc
+
+    async def list_nas_files(self, rel_path: str) -> list[str]:
+        """Scan a relative NAS folder off the asyncio event loop."""
+        return await asyncio.to_thread(
+            scan_audio_files,
+            self.media_dir,
+            rel_path,
+        )
+
+    async def list_folders(self) -> list[str]:
+        """List relative subdirectories under media_dir off the event loop."""
+        return await asyncio.to_thread(list_media_folders, self.media_dir)
+
+    async def probe_file_duration(self, rel_path: str) -> float | None:
+        """Probe duration of a local NAS audio file (3 s timeout)."""
+        target = validate_media_subpath(self.media_dir, rel_path)
+        result = await self._probe(str(target), 3.0, False)
+        return result.duration_sec
+
+    async def probe_http_duration(
+        self,
+        url: str,
+        timeout_sec: float = 5.0,
+    ) -> float | None:
+        """Probe duration of an HTTP(S) audio stream."""
+        result = await self._probe(url, timeout_sec, True)
+        return result.duration_sec
+
+    async def get_eligible_episodes(
+        self,
+        source: Source,
+        played_guids: set[str],
+        now: datetime,
+        bypass_cache: bool = False,
+    ) -> list[EpisodeInfo]:
+        """Fetch RSS episodes and apply source age filter and ordering."""
+        episodes = await self.rss.fetch(source.url, bypass_cache=bypass_cache)
+        return filter_podcast_episodes(
+            episodes,
+            source.podcast_age_filter,
+            source.podcast_order,
+            played_guids,
+            now,
+        )
+
+    async def test_source(
+        self,
+        req: SourceTestRequest,
+        now: datetime,
+    ) -> SourceTestResponse:
+        """Validate and preview a radio, file, or podcast source."""
+        if req.type == "file":
+            return await self._test_file(req.path)
+        if req.type == "podcast":
+            return await self._test_podcast(req, now)
+        return await self._test_radio(req.url)
+
+    async def _test_file(self, rel_path: str | None) -> SourceTestResponse:
+        """Test a local NAS folder and return its audio file count."""
+        try:
+            files = await self.list_nas_files(rel_path or "")
+        except SourceResolveError as exc:
+            return SourceTestResponse(
+                ok=False, code=exc.code, detail=exc.detail
+            )
+        code = "test_ok_files" if files else "folder_empty"
+        return SourceTestResponse(
+            ok=bool(files),
+            code=code,
+            preview=SourceTestPreview(file_count=len(files)),
+        )
+
+    async def _test_radio(self, url: str | None) -> SourceTestResponse:
+        """Test radio URL resolution and reachability via ffprobe (7 s)."""
+        try:
+            resolved = await self.resolve_radio_url(url)
+        except SourceResolveError as exc:
+            return SourceTestResponse(
+                ok=False, code=exc.code, detail=exc.detail
+            )
+        result = await self._probe(resolved, 7.0, True)
+        code = "test_ok_radio" if result.ok else "stream_unreachable"
+        return SourceTestResponse(ok=result.ok, code=code)
+
+    async def _test_podcast(
+        self,
+        req: SourceTestRequest,
+        now: datetime,
+    ) -> SourceTestResponse:
+        """Test an RSS feed bypassing cache and return episode preview."""
+        try:
+            episodes = await self.rss.fetch(req.url, bypass_cache=True)
+        except RssFetchError as exc:
+            return SourceTestResponse(
+                ok=False, code=exc.code, detail=exc.detail
+            )
+        matched = filter_podcast_episodes(
+            episodes, req.podcast_age_filter, req.podcast_order, set(), now
+        )
+        return _podcast_test_response(matched)

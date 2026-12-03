@@ -1,0 +1,287 @@
+import asyncio
+import time
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.db import Database
+from app.engine import EngineDeps, EngineOptions, StreamEngine
+from app.engine_state import EngineConfig, RetryConfig
+from app.errors import ApiError
+from app.models import ProgramSlotInput, ProgramUpdate, SourcePayload
+from app.pcm import CHUNK_BYTES
+from app.sources import SourceResolver
+from app.sources_media import ProbeResult
+from tests.helpers import BERLIN_TZ, HTTP_CONFLICT, FakeProcess, berlin_dt
+
+RSS_EMPTY = "<rss><channel></channel></rss>"
+RSS_TWO_EPS = """<rss version="2.0"
+ xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+ <channel>
+  <item><guid>e1</guid><title>Ep One</title>
+   <pubDate>Mon, 02 Mar 2026 07:00:00 +0100</pubDate>
+   <itunes:duration>01:00</itunes:duration>
+   <enclosure url="https://cdn.example.com/e1.mp3" /></item>
+  <item><guid>e2</guid><title>Ep Two</title>
+   <pubDate>Mon, 02 Mar 2026 07:30:00 +0100</pubDate>
+   <itunes:duration>01:00</itunes:duration>
+   <enclosure url="https://cdn.example.com/e2.mp3" /></item>
+ </channel></rss>"""
+
+PCM_BLOCK = b"\x01\x00\x02\x00" * (CHUNK_BYTES // 4)
+FAST_CFG = EngineConfig(
+    tick_sec=0.01,
+    watchdog_sec=0.15,
+    idle_shutdown_sec=0.05,
+    retries=RetryConfig(fallback_retry_sec=0.2, silent_retry_sec=0.04),
+)
+SLOT_START = 8 * 60
+SLOT_END = 8 * 60 + 15
+
+
+class _Clock:
+    """Mutable test wall-clock and monotonic offset clock."""
+
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+        self.offset = 0.0
+
+    def get_now(self) -> datetime:
+        """Return current test wall-clock datetime."""
+        return self.now
+
+    def get_mono(self) -> float:
+        """Return real monotonic time plus test jump offset."""
+        return time.monotonic() + self.offset
+
+
+async def _probe_60s(_t: str, _to: float, _h: bool) -> ProbeResult:
+    """Fake ffprobe returning a 60-second duration."""
+    return ProbeResult(ok=True, duration_sec=60.0)
+
+
+def _make_pcm_factory(
+    spawned: list[FakeProcess],
+    stall_first_input: bool = False,
+) -> object:
+    """Build fake subprocess factory emitting PCM on inputs."""
+    input_seen: list[int] = []
+
+    async def factory(_cmd: list[str], need_stdin: bool) -> FakeProcess:
+        proc = FakeProcess(stall=True, is_encoder=need_stdin)
+        if not need_stdin:
+            if not (stall_first_input and not input_seen):
+                proc.push_pcm(PCM_BLOCK)
+            input_seen.append(1)
+        spawned.append(proc)
+        return proc
+
+    return factory
+
+
+def _make_engine(
+    tmp_path: Path,
+    client: httpx.AsyncClient,
+    factory: object,
+    clock: _Clock,
+) -> tuple[Database, StreamEngine]:
+    """Build Database + StreamEngine wired to fake subprocesses and clock."""
+    db = Database(tmp_path / "radio.db")
+    media_dir = tmp_path / "media"
+    media_dir.mkdir(exist_ok=True)
+    resolver = SourceResolver(media_dir, BERLIN_TZ, client, probe_fn=_probe_60s)
+    opts = EngineOptions(
+        config=FAST_CFG,
+        subprocess_factory=factory,  # type: ignore[arg-type]
+        now_fn=clock.get_now,
+        mono_fn=clock.get_mono,
+    )
+    deps = EngineDeps(
+        db,
+        resolver,
+        BERLIN_TZ,
+        "Europe/Berlin",
+        "http://10.0.0.2:8000/stream.mp3",
+        opts,
+    )
+    return db, StreamEngine(deps)
+
+
+def _seed_nas(tmp_path: Path, names: list[str]) -> None:
+    """Create dummy audio files under tmp_path/media."""
+    media = tmp_path / "media"
+    media.mkdir(exist_ok=True)
+    for name in names:
+        (media / name).write_bytes(b"mp3")
+
+
+def _configure_podcast_slot(db: Database) -> str:
+    """Create empty + active podcast sources and attach queue slot."""
+    pod = db.create_source(
+        SourcePayload(
+            name="Pod",
+            type="podcast",
+            url="https://feeds.example.com/news",
+            podcast_order="oldest_first",
+            podcast_age_filter="today",
+        )
+    )
+    empty = db.create_source(
+        SourcePayload(
+            name="Empty",
+            type="podcast",
+            url="https://feeds.example.com/empty",
+        )
+    )
+    prog = db.get_active_program()
+    slot = ProgramSlotInput(
+        id="slot-pod",
+        name="News",
+        start_minute=SLOT_START,
+        end_minute=SLOT_END,
+        source_ids=[empty.id, pod.id],
+        end_on_episode_conclude=True,
+    )
+    db.update_program(
+        prog.id,
+        ProgramUpdate(
+            name=prog.name,
+            default_source_id="nas_default",
+            fallback_source_id="br3_live",
+            slots=[slot],
+        ),
+    )
+    return pod.id
+
+
+async def test_dormancy_startup_and_idle_shutdown(tmp_path: Path) -> None:
+    """0 listeners spawns nothing; 0->1 streams MP3; 1->0 shuts down cleanly."""
+    spawned: list[FakeProcess] = []
+    _seed_nas(tmp_path, ["track1.mp3"])
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, text=""))
+    async with httpx.AsyncClient(transport=transport) as client:
+        _, engine = _make_engine(
+            tmp_path, client, _make_pcm_factory(spawned), clock
+        )
+        assert not spawned and (await engine.get_status()).state == "dormant"
+        gen = engine.subscribe()
+        assert await anext(gen) == b"ID3_FAKE_MP3"
+        await gen.aclose()
+        await asyncio.sleep(0.09)
+        assert (await engine.get_status()).state == "dormant"
+        assert all(p.terminated for p in spawned)
+
+
+async def _start_stream(engine: StreamEngine) -> object:
+    """Subscribe one listener, wait for first MP3 chunk + worker boot."""
+    gen = engine.subscribe()
+    assert await anext(gen) == b"ID3_FAKE_MP3"
+    await asyncio.sleep(0.03)
+    return gen
+
+
+async def _close_stream(engine: StreamEngine, gen: object) -> None:
+    """Close listener generator and shut down engine."""
+    await gen.aclose()  # type: ignore[attr-defined]
+    await engine.shutdown()
+
+
+async def test_skip_song_first_third_rule_and_conflict(tmp_path: Path) -> None:
+    """Skip song < 1/3 does not count; >= 1/3 counts; skip_slot raises 409."""
+    _seed_nas(tmp_path, ["a.mp3", "b.mp3"])
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, text=""))
+    async with httpx.AsyncClient(transport=transport) as client:
+        db, engine = _make_engine(
+            tmp_path, client, _make_pcm_factory([]), clock
+        )
+        gen = await _start_stream(engine)
+        with pytest.raises(ApiError) as exc_info:
+            await engine.skip_slot()
+        assert exc_info.value.status_code == HTTP_CONFLICT
+        await _verify_skip_song_thresholds(db, engine, clock)
+        await _close_stream(engine, gen)
+
+
+async def _verify_skip_song_thresholds(
+    db: Database,
+    engine: StreamEngine,
+    clock: _Clock,
+) -> None:
+    """Verify skip_song respects 1/3 duration threshold for play_count."""
+    prog_id = db.get_active_program().id
+    clock.offset += 5.0
+    await engine.skip_song()
+    assert db.history.get_program_history(prog_id).music == []
+    clock.offset += 25.0
+    await engine.skip_song()
+    assert len(db.history.get_program_history(prog_id).music) == 1
+
+
+async def test_stall_watchdog_triggers_fallback(tmp_path: Path) -> None:
+    """No-PCM stall on primary switches to fallback_source_id."""
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+    transport = httpx.MockTransport(
+        lambda _r: httpx.Response(200, text="https://br.de/live.mp3\n")
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        db, engine = _make_engine(
+            tmp_path, client, _make_pcm_factory([], True), clock
+        )
+        prog = db.get_active_program()
+        db.update_program(
+            prog.id,
+            ProgramUpdate(
+                name=prog.name,
+                default_source_id="antenne_bayern",
+                fallback_source_id="br3_live",
+            ),
+        )
+        gen = await _start_stream(engine)
+        clock.offset += 0.2
+        await asyncio.sleep(0.05)
+        st = await engine.get_status()
+        assert st.on_fallback is True and st.active_source_id == "br3_live"
+        await _close_stream(engine, gen)
+
+
+async def test_podcast_queue_overrun_and_completion(tmp_path: Path) -> None:
+    """Queue skips empty podcast; end_on_episode_conclude=1 overruns cleanly."""
+    spawned: list[FakeProcess] = []
+    _seed_nas(tmp_path, ["bg.mp3"])
+    clock = _Clock(berlin_dt(2026, 3, 2, 8, 5))
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            200, text=RSS_EMPTY if "empty" in str(req.url) else RSS_TWO_EPS
+        )
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        db, engine = _make_engine(
+            tmp_path, client, _make_pcm_factory(spawned), clock
+        )
+        pod_id = _configure_podcast_slot(db)
+        gen = await _start_stream(engine)
+        await _verify_overrun_then_eof(db, engine, clock, spawned, pod_id)
+        await _close_stream(engine, gen)
+
+
+async def _verify_overrun_then_eof(
+    db: Database,
+    engine: StreamEngine,
+    clock: _Clock,
+    spawned: list[FakeProcess],
+    pod_id: str,
+) -> None:
+    """Assert podcast overruns end_minute and returns to NAS on clean EOF."""
+    assert (await engine.get_status()).current_title == "Ep One"
+    clock.now = berlin_dt(2026, 3, 2, 8, 20)
+    await asyncio.sleep(0.04)
+    assert (await engine.get_status()).current_title == "Ep One"
+    spawned[-1].finish(0)
+    await asyncio.sleep(0.05)
+    assert (await engine.get_status()).active_source_id == "nas_default"
+    prog_id = db.get_active_program().id
+    assert db.history.get_played_guids(prog_id, pod_id) == {"e1"}

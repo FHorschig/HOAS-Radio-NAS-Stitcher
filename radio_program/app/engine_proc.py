@@ -1,0 +1,180 @@
+import asyncio
+import logging
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+
+from app.pcm import CHUNK_BYTES, FRAME_BYTES
+from app.proc_utils import AsyncProcess, cancel_task, drain_stderr, kill_proc
+
+LOGGER = logging.getLogger(__name__)
+LIVE_MAX_BUFFER_BYTES = CHUNK_BYTES * 20
+FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 8
+READ_SIZE = 4096
+
+SubprocessFactory = Callable[[list[str], bool], Awaitable[AsyncProcess]]
+
+
+async def default_subprocess_factory(
+    cmd: list[str],
+    need_stdin: bool,
+) -> AsyncProcess:
+    """Spawn a real FFmpeg subprocess with DEVNULL or PIPE stdin."""
+    stdin_arg = (
+        asyncio.subprocess.PIPE if need_stdin else asyncio.subprocess.DEVNULL
+    )
+    return await asyncio.create_subprocess_exec(
+        *cmd,
+        stdin=stdin_arg,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+
+@dataclass
+class WorkerStatus:
+    """Health, watchdog, and EOF status for one InputWorker."""
+
+    last_pcm_at: float
+    has_pcm: bool = False
+    eof: bool = False
+    clean_eof: bool = False
+    stderr_lines: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+
+
+def _ready_event() -> asyncio.Event:
+    """Return an asyncio.Event initialized in the set state."""
+    evt = asyncio.Event()
+    evt.set()
+    return evt
+
+
+class InputWorker:
+    """Manages one input FFmpeg decoder, its PCM buffer, and stderr drain."""
+
+    def __init__(
+        self,
+        proc: AsyncProcess,
+        is_live: bool,
+        mono_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Start background stdout reader and stderr drain tasks."""
+        self.proc = proc
+        self.is_live = is_live
+        self._mono = mono_fn
+        self.status = WorkerStatus(last_pcm_at=mono_fn())
+        self._buf = bytearray()
+        self._space_event = _ready_event()
+        self._tasks = (
+            asyncio.create_task(self._read_stdout()),
+            asyncio.create_task(self._drain_stderr()),
+        )
+
+    @property
+    def has_pcm(self) -> bool:
+        """Return True once at least one PCM byte has been decoded."""
+        return self.status.has_pcm
+
+    @property
+    def eof(self) -> bool:
+        """Return True after decoder stdout reached EOF."""
+        return self.status.eof
+
+    @property
+    def clean_eof(self) -> bool:
+        """Return True if decoder exited cleanly after producing PCM."""
+        return self.status.clean_eof
+
+    def pop_pcm(self, num_bytes: int = CHUNK_BYTES) -> bytes:
+        """Pop up to num_bytes of frame-aligned PCM from the worker buffer."""
+        avail = len(self._buf) - (len(self._buf) % FRAME_BYTES)
+        take = min(avail, num_bytes)
+        if take <= 0:
+            return b""
+        chunk = bytes(self._buf[:take])
+        del self._buf[:take]
+        self._update_backpressure()
+        return chunk
+
+    def is_stalled(self, watchdog_sec: float) -> bool:
+        """Return True if no PCM arrived within watchdog_sec."""
+        if self.status.eof:
+            return False
+        return (self._mono() - self.status.last_pcm_at) >= watchdog_sec
+
+    async def stop(self) -> None:
+        """Terminate subprocess and cancel reader tasks cleanly."""
+        self._space_event.set()
+        await kill_proc(self.proc)
+        for task in self._tasks:
+            await cancel_task(task)
+
+    async def _read_stdout(self) -> None:
+        """Read PCM bytes from subprocess stdout into bounded buffer."""
+        try:
+            await self._pump_stdout(self.proc.stdout)
+        except OSError as exc:
+            LOGGER.debug("Input stdout error: %s", exc)
+        finally:
+            await self._finalize_eof()
+
+    async def _pump_stdout(
+        self,
+        reader: asyncio.StreamReader | None,
+    ) -> None:
+        """Loop reading stdout chunks while honoring live/file buffer caps."""
+        if reader is None:
+            return
+        while data := await self._next_chunk(reader):
+            self._append_pcm(data)
+
+    async def _next_chunk(self, reader: asyncio.StreamReader) -> bytes:
+        """Wait for buffer space if non-live, then read next stdout chunk."""
+        if not self.is_live:
+            await self._space_event.wait()
+        return await reader.read(READ_SIZE)
+
+    def _append_pcm(self, data: bytes) -> None:
+        """Append PCM data, dropping oldest whole frames for live overflow."""
+        self._buf.extend(data)
+        self.status.has_pcm = True
+        self.status.last_pcm_at = self._mono()
+        if self.is_live and len(self._buf) > LIVE_MAX_BUFFER_BYTES:
+            self._trim_live_overflow()
+        self._update_backpressure()
+
+    def _trim_live_overflow(self) -> None:
+        """Drop oldest whole 4-byte PCM frames beyond live buffer limit."""
+        excess = len(self._buf) - LIVE_MAX_BUFFER_BYTES
+        rem = excess % FRAME_BYTES
+        drop = excess + ((FRAME_BYTES - rem) % FRAME_BYTES)
+        del self._buf[:drop]
+
+    def _update_backpressure(self) -> None:
+        """Pause/resume non-live reads so OS pipe backpressure paces files."""
+        if self.is_live:
+            return
+        if len(self._buf) >= FILE_MAX_BUFFER_BYTES:
+            self._space_event.clear()
+        else:
+            self._space_event.set()
+
+    async def _finalize_eof(self) -> None:
+        """Mark EOF and clean_eof once subprocess exits."""
+        code = await self._wait_exit_code()
+        self.status.eof = True
+        self.status.clean_eof = self.status.has_pcm and (code == 0)
+
+    async def _wait_exit_code(self) -> int | None:
+        """Wait briefly for process return code after stdout EOF."""
+        if self.proc.returncode is not None:
+            return self.proc.returncode
+        try:
+            return await asyncio.wait_for(self.proc.wait(), timeout=0.5)
+        except asyncio.TimeoutError:
+            return None
+
+    async def _drain_stderr(self) -> None:
+        """Drain subprocess stderr into bounded diagnostics ring buffer."""
+        await drain_stderr(self.proc.stderr, self.status.stderr_lines.append)

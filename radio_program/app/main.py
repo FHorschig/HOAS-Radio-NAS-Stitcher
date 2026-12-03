@@ -1,0 +1,143 @@
+import asyncio
+import logging
+import signal
+from pathlib import Path
+
+import httpx
+import uvicorn
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from app.cast import CastManager, create_cast_backend
+from app.config import AppConfig, get_zoneinfo, load_config
+from app.db import Database
+from app.engine import EngineDeps, StreamEngine
+from app.errors import register_error_handlers
+from app.routes import cast as cast_routes
+from app.routes import programs as program_routes
+from app.routes import sources as source_routes
+from app.routes import stream as stream_routes
+from app.routes.deps import AppServices
+from app.sources import SourceResolver
+
+LOGGER = logging.getLogger(__name__)
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def build_services(
+    config: AppConfig,
+    http_client: httpx.AsyncClient,
+) -> AppServices:
+    """Wire shared Database, SourceResolver, StreamEngine, and CastManager."""
+    local_tz = get_zoneinfo(config.timezone)
+    db = Database(config.db_path)
+    resolver = SourceResolver(config.media_dir, local_tz, http_client)
+    engine = StreamEngine(
+        EngineDeps(db, resolver, local_tz, config.timezone, config.stream_url)
+    )
+    backend = create_cast_backend(config.supervisor_token, http_client)
+    cast_manager = CastManager(config.stream_url, backend)
+    return AppServices(config, local_tz, db, resolver, engine, cast_manager)
+
+
+def _mount_ingress_routes(app: FastAPI) -> None:
+    """Register API routers before mounting static assets on Ingress app."""
+    for router in (
+        program_routes.router,
+        source_routes.router,
+        stream_routes.api_router,
+        stream_routes.public_router,
+        cast_routes.router,
+    ):
+        app.include_router(router)
+    if STATIC_DIR.is_dir():
+        app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True))
+
+
+def create_ingress_app(services: AppServices) -> FastAPI:
+    """Build authenticated HA Ingress app (:8099) with API + static GUI."""
+    app = FastAPI(title="Radio Program Stitcher (Ingress)")
+    app.state.services = services
+    register_error_handlers(app)
+    _mount_ingress_routes(app)
+    return app
+
+
+def create_stream_app(services: AppServices) -> FastAPI:
+    """Build LAN stream app (:8000) serving ONLY /stream.mp3 and /health."""
+    app = FastAPI(title="Radio Program Stitcher (Stream)")
+    app.state.services = services
+    register_error_handlers(app)
+    app.include_router(stream_routes.public_router)
+    return app
+
+
+def _make_server(app: FastAPI, port: int) -> uvicorn.Server:
+    """Create a uvicorn Server with per-server signal handlers disabled."""
+    cfg = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
+    server = uvicorn.Server(cfg)
+    server.install_signal_handlers = lambda: None  # type: ignore[attr-defined,method-assign]
+    return server
+
+
+def _install_signal_handlers(servers: list[uvicorn.Server]) -> None:
+    """Install one centralized SIGINT/SIGTERM handler stopping all servers."""
+    loop = asyncio.get_running_loop()
+
+    def _request_exit() -> None:
+        for srv in servers:
+            srv.should_exit = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        _register_signal(loop, sig, _request_exit)
+
+
+def _register_signal(
+    loop: asyncio.AbstractEventLoop,
+    sig: signal.Signals,
+    callback: object,
+) -> None:
+    """Attach signal callback via asyncio loop with signal.signal fallback."""
+    try:
+        loop.add_signal_handler(sig, callback)  # type: ignore[arg-type]
+    except NotImplementedError:
+        signal.signal(sig, lambda *_args: callback())  # type: ignore[operator]
+
+
+async def serve_all() -> None:
+    """Run Ingress (:8099) and Stream (:8000) servers with clean shutdown."""
+    logging.basicConfig(level=logging.INFO)
+    config = load_config()
+    async with httpx.AsyncClient() as http_client:
+        services = build_services(config, http_client)
+        await _run_dual_servers(services)
+
+
+def _build_servers(services: AppServices) -> list[uvicorn.Server]:
+    """Create both Ingress and Stream uvicorn Server instances."""
+    return [
+        _make_server(
+            create_ingress_app(services), services.config.ports.ingress
+        ),
+        _make_server(create_stream_app(services), services.config.ports.stream),
+    ]
+
+
+async def _shutdown_services(services: AppServices) -> None:
+    """Shut down StreamEngine and CastManager cleanly."""
+    await services.engine.shutdown()
+    await services.cast_manager.shutdown()
+
+
+async def _run_dual_servers(services: AppServices) -> None:
+    """Start both uvicorn servers and cleanly shut down engine on exit."""
+    servers = _build_servers(services)
+    _install_signal_handlers(servers)
+    try:
+        await asyncio.gather(*(srv.serve() for srv in servers))
+    finally:
+        await _shutdown_services(services)
+
+
+if __name__ == "__main__":
+    asyncio.run(serve_all())
