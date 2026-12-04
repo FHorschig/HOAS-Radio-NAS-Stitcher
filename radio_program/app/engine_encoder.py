@@ -88,13 +88,12 @@ class OutputEncoder:
             await self.ensure_started()
 
     async def stop(self) -> None:
-        """Terminate encoder process and stop fan-out/stderr tasks."""
-        proc = self._proc
-        self._proc = None
-        await kill_proc(proc)
-        for task in self._tasks:
+        """Stop fan-out/stderr tasks and terminate encoder process."""
+        proc, self._proc = self._proc, None
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
             await cancel_task(task)
-        self._tasks = []
+        await kill_proc(proc)
 
     async def _fanout_loop(self) -> None:
         """Read encoded MP3 chunks from stdout and distribute non-blockingly."""

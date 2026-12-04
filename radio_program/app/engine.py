@@ -117,22 +117,23 @@ class StreamEngine:
     def _release_client(self, queue: asyncio.Queue[bytes]) -> None:
         """Unregister listener queue and arm idle timer when at 0."""
         self._encoder.unregister_client(queue)
-        self._on_listener_removed()
+        if self._encoder.listener_count == 0 and self._tasks.idle is None:
+            self._tasks.idle = asyncio.create_task(self._idle_shutdown())
 
     async def _on_listener_added(self) -> None:
         """Cancel idle shutdown and start the PCM pump on 0 -> 1 listeners."""
         if self._tasks.idle is not None:
             self._tasks.idle.cancel()
             self._tasks.idle = None
+        async with self._tasks.lock:
+            await self._ensure_pump_started()
+
+    async def _ensure_pump_started(self) -> None:
+        """Start MP3 encoder and PCM pump if not already running."""
         if self._tasks.pump is None or self._tasks.pump.done():
             self._ctrl.state = "starting"
             await self._encoder.ensure_started()
             self._tasks.pump = asyncio.create_task(self._pump_loop())
-
-    def _on_listener_removed(self) -> None:
-        """Start idle shutdown timer when last listener disconnects."""
-        if self._encoder.listener_count == 0 and self._tasks.idle is None:
-            self._tasks.idle = asyncio.create_task(self._idle_shutdown())
 
     async def _idle_shutdown(self) -> None:
         """Wait idle_shutdown_sec and stop all FFmpeg processes if still 0."""
@@ -140,18 +141,25 @@ class StreamEngine:
             await asyncio.sleep(self._deps.options.config.idle_shutdown_sec)
         except asyncio.CancelledError:
             return
+        self._tasks.idle = None
         if self._encoder.listener_count == 0:
-            await self._stop_streaming()
+            await self._stop_streaming(require_idle=True)
 
-    async def _stop_streaming(self) -> None:
+    async def _stop_streaming(self, require_idle: bool = False) -> None:
         """Stop pump, active worker, crossfade worker, and MP3 encoder."""
         pump, self._tasks.pump = self._tasks.pump, None
         await cancel_task(pump)
         async with self._tasks.lock:
-            await self._ctrl.teardown(clean_eof=False)
-            await self._mixer.clear()
-            await self._encoder.stop()
-            self._ctrl.state = "dormant"
+            if require_idle and self._encoder.listener_count:
+                return
+            await self._teardown_locked()
+
+    async def _teardown_locked(self) -> None:
+        """Stop controller, mixer, and encoder under engine lock."""
+        await self._ctrl.teardown(clean_eof=False)
+        await self._mixer.clear()
+        await self._encoder.stop()
+        self._ctrl.state = "dormant"
 
     async def shutdown(self) -> None:
         """Cleanly shut down idle timer, workers, encoder, and flush history."""

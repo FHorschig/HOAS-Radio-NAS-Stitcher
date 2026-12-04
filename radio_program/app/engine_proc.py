@@ -104,11 +104,12 @@ class InputWorker:
         return (self._mono() - self.status.last_pcm_at) >= watchdog_sec
 
     async def stop(self) -> None:
-        """Terminate subprocess and cancel reader tasks cleanly."""
+        """Cancel reader tasks and terminate subprocess cleanly."""
         self._space_event.set()
-        await kill_proc(self.proc)
+        self.status.eof = True
         for task in self._tasks:
             await cancel_task(task)
+        await kill_proc(self.proc)
 
     async def _read_stdout(self) -> None:
         """Read PCM bytes from subprocess stdout into bounded buffer."""
@@ -116,8 +117,7 @@ class InputWorker:
             await self._pump_stdout(self.proc.stdout)
         except OSError as exc:
             LOGGER.debug("Input stdout error: %s", exc)
-        finally:
-            await self._finalize_eof()
+        await self._finalize_eof()
 
     async def _pump_stdout(
         self,

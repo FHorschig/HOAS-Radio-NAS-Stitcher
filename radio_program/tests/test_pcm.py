@@ -1,5 +1,7 @@
+import asyncio
 from array import array
 
+from app.engine_proc import FILE_MAX_BUFFER_BYTES, InputWorker
 from app.pcm import (
     CHUNK_BYTES,
     MAX_S16,
@@ -11,6 +13,7 @@ from app.pcm import (
     pad_or_trim,
     silence_chunk,
 )
+from tests.helpers import FakeProcess
 
 UNALIGNED_LEN = 11
 ALIGNED_LEN = 8
@@ -57,3 +60,37 @@ def test_crossfade_chunks_linear_blend_and_clamping() -> None:
     assert samples[0] == SAMPLE_HIGH
     assert samples[4] == SAMPLE_MID
     assert samples[6] < SAMPLE_MID
+
+
+class _BackpressuredProc(FakeProcess):
+    """Fake process whose wait() blocks until stdout is drained to EOF."""
+
+    def terminate(self) -> None:
+        """Close pipes on SIGTERM without resolving wait() before drain."""
+        self.terminated = True
+        self.stdout.feed_eof()
+        self.stderr.feed_eof()
+
+    def kill(self) -> None:
+        """Close pipes on SIGKILL without resolving wait() before drain."""
+        self.terminate()
+
+    async def wait(self) -> int:
+        """Resolve only after terminated and stdout is fully drained."""
+        while not (self.terminated and self.stdout.at_eof()):
+            await asyncio.sleep(0.005)
+        self.returncode = 0
+        return 0
+
+
+async def test_input_worker_stop_drains_backpressured_stdout() -> None:
+    """Verify InputWorker.stop() drains paused stdout so wait() finishes."""
+    proc = _BackpressuredProc(stall=True)
+    proc.push_pcm(b"\x01\x00" * (FILE_MAX_BUFFER_BYTES + CHUNK_BYTES))
+    worker = InputWorker(proc, is_live=False)
+    await asyncio.sleep(0.02)
+    assert not worker.eof
+    await asyncio.wait_for(worker.stop(), timeout=0.5)
+    assert proc.terminated
+    assert proc.stdout.at_eof()
+    assert worker.eof

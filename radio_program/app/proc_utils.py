@@ -4,6 +4,8 @@ from typing import Protocol
 
 LOGGER = logging.getLogger(__name__)
 USER_AGENT = "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)"
+DRAIN_CHUNK_BYTES = 65536
+KILL_WAIT_SEC = 2.0
 
 
 class AsyncProcess(Protocol):
@@ -38,16 +40,42 @@ class AsyncProcess(Protocol):
         """Read stdout/stderr until EOF and wait for exit."""
 
 
-async def kill_proc(proc: AsyncProcess | None, wait_sec: float = 2.0) -> None:
+async def kill_proc(
+    proc: AsyncProcess | None,
+    wait_sec: float = KILL_WAIT_SEC,
+) -> None:
     """Terminate a subprocess gracefully, escalating to kill after timeout."""
     if proc is None or proc.returncode is not None:
         return
     if not _send_terminate(proc):
         return
     try:
-        await asyncio.wait_for(proc.wait(), timeout=wait_sec)
+        await _wait_and_drain(proc, wait_sec)
     except asyncio.TimeoutError:
         await _force_kill(proc)
+
+
+async def _discard_stream(reader: asyncio.StreamReader | None) -> None:
+    """Drain remaining bytes from a paused pipe so wait() can resolve."""
+    if reader is None:
+        return
+    try:
+        while await reader.read(DRAIN_CHUNK_BYTES):
+            pass
+    except OSError:
+        pass
+
+
+async def _wait_and_drain(proc: AsyncProcess, timeout_sec: float) -> None:
+    """Wait for process exit while draining stdout/stderr to EOF."""
+    await asyncio.wait_for(
+        asyncio.gather(
+            proc.wait(),
+            _discard_stream(proc.stdout),
+            _discard_stream(proc.stderr),
+        ),
+        timeout=timeout_sec,
+    )
 
 
 def _send_terminate(proc: AsyncProcess) -> bool:
@@ -60,12 +88,12 @@ def _send_terminate(proc: AsyncProcess) -> bool:
 
 
 async def _force_kill(proc: AsyncProcess) -> None:
-    """Send SIGKILL and reap the subprocess."""
+    """Send SIGKILL and drain/reap the subprocess."""
     try:
         proc.kill()
-        await proc.wait()
-    except ProcessLookupError:
-        LOGGER.debug("Process already exited before kill")
+        await _wait_and_drain(proc, KILL_WAIT_SEC)
+    except (ProcessLookupError, asyncio.TimeoutError):
+        LOGGER.debug("Process already exited or pipe stuck after kill")
 
 
 async def cancel_task(task: asyncio.Task[None] | None) -> None:
