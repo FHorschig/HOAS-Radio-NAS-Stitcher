@@ -123,17 +123,33 @@ def _build_servers(services: AppServices) -> list[uvicorn.Server]:
     ]
 
 
+def _warm_file_sources(services: AppServices) -> None:
+    """Start non-blocking background NAS scans for configured file sources."""
+    paths = sorted(
+        {s.path or "" for s in services.db.list_sources() if s.type == "file"}
+    )
+    services.resolver.warm_nas_cache(paths)
+
+
 async def _shutdown_services(services: AppServices) -> None:
-    """Shut down StreamEngine and CastManager cleanly."""
+    """Shut down StreamEngine, resolver cache, and CastManager cleanly."""
     await services.engine.shutdown()
+    await services.resolver.shutdown()
     await services.cast_manager.shutdown()
+
+
+def _prepare_servers(services: AppServices) -> list[uvicorn.Server]:
+    """Build both uvicorn servers and install shared signal handlers."""
+    servers = _build_servers(services)
+    _install_signal_handlers(servers)
+    return servers
 
 
 async def _run_dual_servers(services: AppServices) -> None:
     """Start both uvicorn servers and cleanly shut down engine on exit."""
-    servers = _build_servers(services)
-    _install_signal_handlers(servers)
+    servers = _prepare_servers(services)
     try:
+        _warm_file_sources(services)
         await asyncio.gather(*(srv.serve() for srv in servers))
     finally:
         await _shutdown_services(services)

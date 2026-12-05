@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import httpx
@@ -6,6 +7,7 @@ import pytest
 from app.models import SourceTestRequest
 from app.proc_utils import USER_AGENT
 from app.sources import SourceResolver
+from app.sources_cache import NasScanCache
 from app.sources_media import ProbeResult, SourceResolveError
 from app.sources_rss import parse_itunes_duration, parse_pub_date
 from tests.helpers import BERLIN_TZ, berlin_dt, make_source
@@ -28,6 +30,9 @@ EXPECTED_DUR_HHMMSS = 3665.0
 EXPECTED_DUR_SS = 45.0
 EXPECTED_HOUR_BERLIN = 6
 EXPECTED_ONE = 1
+EXPECTED_TWO = 2
+CACHE_TTL_SEC = 10.0
+CACHE_ADVANCE_SEC = 15.0
 
 
 async def _ok_probe(
@@ -157,3 +162,50 @@ def test_itunes_duration_and_naive_pubdate_utc_conversion() -> None:
     assert parse_itunes_duration("bad") is None
     dt = parse_pub_date("Mon, 02 Mar 2026 05:30:00", BERLIN_TZ)
     assert dt is not None and dt.hour == EXPECTED_HOUR_BERLIN
+
+
+async def test_nas_cache_hit_bypass_and_stale_refresh(tmp_path: Path) -> None:
+    """NAS cache returns hits, bypasses on test_source, refreshes stale."""
+    clock = [0.0]
+    (tmp_path / "a.mp3").write_bytes(b"1")
+    now = berlin_dt(2026, 3, 2, 8, 0)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(404))
+    ) as client:
+        res = SourceResolver(tmp_path, BERLIN_TZ, client, probe_fn=_ok_probe)
+        res.nas_cache = NasScanCache(tmp_path, lambda: clock[0], CACHE_TTL_SEC)
+        assert await res.list_nas_files("") == ["a.mp3"]
+        (tmp_path / "b.mp3").write_bytes(b"2")
+        assert await res.list_nas_files("") == ["a.mp3"]
+        tested = await res.test_source(
+            SourceTestRequest(type="file", path=""), now
+        )
+        assert tested.ok and tested.preview.file_count == EXPECTED_TWO
+        assert await res.list_nas_files("") == ["a.mp3", "b.mp3"]
+        await _verify_stale_refresh(res, tmp_path, clock)
+
+
+async def _verify_stale_refresh(
+    res: SourceResolver,
+    tmp_path: Path,
+    clock: list[float],
+) -> None:
+    """Verify expired cache returns stale immediately and refreshes async."""
+    (tmp_path / "c.mp3").write_bytes(b"3")
+    clock[0] += CACHE_ADVANCE_SEC
+    assert await res.list_nas_files("") == ["a.mp3", "b.mp3"]
+    await asyncio.sleep(0.05)
+    assert await res.list_nas_files("") == ["a.mp3", "b.mp3", "c.mp3"]
+
+
+async def test_nas_cache_warmup_dedup_and_shutdown(tmp_path: Path) -> None:
+    """warm_nas_cache preloads files in background and shutdown cleans up."""
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "song.mp3").write_bytes(b"1")
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(404))
+    ) as client:
+        res = SourceResolver(tmp_path, BERLIN_TZ, client, probe_fn=_ok_probe)
+        res.warm_nas_cache(["", ""])
+        assert await res.list_nas_files("") == ["nested/song.mp3"]
+        await res.shutdown()

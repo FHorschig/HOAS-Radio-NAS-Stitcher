@@ -65,15 +65,23 @@ def scan_audio_files(media_dir: Path, rel_path: str) -> list[str]:
     return _walk_audio(media_dir.resolve(), target)
 
 
+def _rel_dir_prefix(root: Path, cur_root: str) -> str:
+    """Return POSIX relative directory prefix with trailing slash or ''."""
+    rel = Path(cur_root).relative_to(root).as_posix()
+    return "" if rel == "." else f"{rel}/"
+
+
 def _walk_audio(root: Path, target: Path) -> list[str]:
     """Walk target directory collecting sorted relative audio paths."""
     found: list[str] = []
     for cur_root, dirs, files in os.walk(target):
         dirs[:] = sorted(d for d in dirs if not _is_hidden(d))
-        for fname in sorted(files):
-            if _is_audio_file(fname):
-                rel = (Path(cur_root) / fname).resolve().relative_to(root)
-                found.append(rel.as_posix())
+        prefix = _rel_dir_prefix(root, cur_root)
+        found.extend(
+            f"{prefix}{fname}"
+            for fname in sorted(files)
+            if _is_audio_file(fname)
+        )
     return found
 
 

@@ -14,6 +14,7 @@ from app.models_api import (
 )
 from app.proc_utils import USER_AGENT
 from app.scheduler import EpisodeInfo, filter_podcast_episodes
+from app.sources_cache import NasScanCache
 from app.sources_media import (
     ProbeFn,
     SourceResolveError,
@@ -21,7 +22,6 @@ from app.sources_media import (
     list_media_folders,
     parse_m3u_text,
     parse_pls_text,
-    scan_audio_files,
     validate_media_subpath,
 )
 from app.sources_rss import RssFeedClient, RssFetchError
@@ -60,6 +60,7 @@ class SourceResolver:
         self._http = http_client
         self._probe = probe_fn
         self.rss = RssFeedClient(http_client, local_tz)
+        self.nas_cache = NasScanCache(media_dir)
 
     async def resolve_radio_url(self, url: str | None) -> str:
         """Resolve .pls/.m3u URLs while passing .m3u8/direct straight."""
@@ -94,13 +95,24 @@ class SourceResolver:
         except httpx.HTTPError as exc:
             raise SourceResolveError("stream_unreachable", str(exc)) from exc
 
-    async def list_nas_files(self, rel_path: str) -> list[str]:
+    async def list_nas_files(
+        self,
+        rel_path: str,
+        bypass_cache: bool = False,
+    ) -> list[str]:
         """Scan a relative NAS folder off the asyncio event loop."""
-        return await asyncio.to_thread(
-            scan_audio_files,
-            self.media_dir,
+        return await self.nas_cache.get_files(
             rel_path,
+            bypass_cache=bypass_cache,
         )
+
+    def warm_nas_cache(self, rel_paths: list[str]) -> None:
+        """Warm NAS scan cache in the background without blocking startup."""
+        self.nas_cache.warm_paths(rel_paths)
+
+    async def shutdown(self) -> None:
+        """Cancel any in-flight background NAS scans cleanly."""
+        await self.nas_cache.shutdown()
 
     async def list_folders(self) -> list[str]:
         """List relative subdirectories under media_dir off the event loop."""
@@ -153,7 +165,7 @@ class SourceResolver:
     async def _test_file(self, rel_path: str | None) -> SourceTestResponse:
         """Test a local NAS folder and return its audio file count."""
         try:
-            files = await self.list_nas_files(rel_path or "")
+            files = await self.list_nas_files(rel_path or "", bypass_cache=True)
         except SourceResolveError as exc:
             return SourceTestResponse(
                 ok=False, code=exc.code, detail=exc.detail
