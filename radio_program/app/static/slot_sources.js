@@ -1,5 +1,10 @@
-import { el } from "./dom.js";
+import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import {
+  buildSourceFilterBar,
+  filterAndSortSources,
+  sourceTypeLabel,
+} from "./source_filter.js";
 
 export function buildSourcesSection(draft, sources, actions, rerender) {
   const byId = new Map(sources.map((s) => [s.id, s]));
@@ -10,8 +15,8 @@ export function buildSourcesSection(draft, sources, actions, rerender) {
   return el("div", { className: "field" }, [
     el("label", { text: t("slot_sources") }),
     ...rows,
+    picker,
     el("div", { className: "row" }, [
-      picker,
       el("button", {
         text: t("add_source"),
         onClick: () => actions.openSourceForm(null),
@@ -54,23 +59,52 @@ function moveSource(draft, pos, delta, rerender) {
 }
 
 function buildAddSourcePicker(draft, sources, rerender) {
+  const filter = draft._picker || { query: "", type: "all", sort: "name_asc" };
+  draft._picker = filter;
+  const listEl = el("div", { className: "picker-list" });
+  const renderCandidates = () =>
+    fillPickerList(listEl, draft, sources, filter, rerender);
+  renderCandidates();
+  return el("div", { className: "field" }, [
+    el("label", { text: t("slot_add_source_pick") }),
+    buildSourceFilterBar(filter, renderCandidates),
+    listEl,
+  ]);
+}
+
+function fillPickerList(listEl, draft, sources, filter, rerender) {
+  clearEl(listEl);
   const used = new Set(draft.source_ids);
-  const options = [
-    el("option", { value: "", text: t("slot_add_source_pick") }),
-    ...sources.map((s) =>
-      el("option", { value: s.id, text: s.name, disabled: used.has(s.id) })
-    ),
-  ];
-  return el(
-    "select",
-    {
-      onChange: (e) => {
-        if (e.target.value && !used.has(e.target.value)) {
-          draft.source_ids.push(e.target.value);
-          rerender();
-        }
-      },
+  const shown = filterAndSortSources(sources, filter);
+  if (!shown.length) {
+    listEl.appendChild(
+      el("div", { className: "muted", text: t("no_matching_sources") })
+    );
+    return;
+  }
+  for (const src of shown) {
+    const row = buildCandidateRow(src, used.has(src.id), draft, rerender);
+    listEl.appendChild(row);
+  }
+}
+
+function buildCandidateRow(src, isAdded, draft, rerender) {
+  const btn = el("button", {
+    disabled: isAdded,
+    text: isAdded ? t("added_badge") : t("add_short"),
+    onClick: () => {
+      draft.source_ids.push(src.id);
+      rerender();
     },
-    options
-  );
+  });
+  return el("div", { className: "list-item" }, [
+    el("div", { className: "list-item-main" }, [
+      el("strong", { text: src.name }),
+      el("span", {
+        className: "muted",
+        text: ` · ${sourceTypeLabel(src.type)}`,
+      }),
+    ]),
+    btn,
+  ]);
 }

@@ -1,28 +1,22 @@
 import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
+import { buildSearchableFolderField } from "./folder_picker.js";
 import { formatTestPreview, t } from "./i18n.js";
+import {
+  buildSourceFilterBar,
+  defaultSourceFilter,
+  filterAndSortSources,
+  makeSelect,
+  sourceTypeLabel,
+} from "./source_filter.js";
 
 export function renderSourcesListModal(root, state, actions) {
   clearEl(root);
-  const rows = state.sources.map((src) =>
-    el("div", { className: "list-item" }, [
-      el("div", {}, [
-        el("strong", { text: src.name }),
-        el("div", { className: "muted", text: typeLabel(src.type) }),
-      ]),
-      el("div", { className: "row" }, [
-        el("button", {
-          text: t("edit"),
-          onClick: () => actions.openSourceForm(src),
-        }),
-        el("button", {
-          className: "btn-danger",
-          text: t("delete"),
-          onClick: () => actions.deleteSource(src),
-        }),
-      ]),
-    ])
-  );
+  const filter = state.modal.filter || defaultSourceFilter();
+  state.modal.filter = filter;
+  const listEl = el("div", { className: "list-scroll" });
+  const renderRows = () => populateSourceList(listEl, state, filter, actions);
+  renderRows();
   root.appendChild(
     el("div", { className: "modal-box" }, [
       el("div", { className: "toolbar" }, [
@@ -33,7 +27,8 @@ export function renderSourcesListModal(root, state, actions) {
           onClick: () => actions.openSourceForm(null),
         }),
       ]),
-      ...rows,
+      buildSourceFilterBar(filter, renderRows),
+      listEl,
       el("div", { className: "row" }, [
         el("button", { text: t("close"), onClick: actions.closeModal }),
       ]),
@@ -41,10 +36,50 @@ export function renderSourcesListModal(root, state, actions) {
   );
 }
 
+function populateSourceList(listEl, state, filter, actions) {
+  clearEl(listEl);
+  const shown = filterAndSortSources(state.sources, filter);
+  if (!shown.length) {
+    listEl.appendChild(
+      el("div", { className: "muted", text: t("no_matching_sources") })
+    );
+    return;
+  }
+  for (const src of shown) {
+    listEl.appendChild(buildSourceListRow(src, actions));
+  }
+}
+
+function buildSourceListRow(src, actions) {
+  const detail = src.type === "file" ? src.path || "/" : src.url || "";
+  const sub = detail
+    ? `${sourceTypeLabel(src.type)} · ${detail}`
+    : sourceTypeLabel(src.type);
+  return el("div", { className: "list-item" }, [
+    el("div", { className: "list-item-main" }, [
+      el("strong", { text: src.name }),
+      el("div", { className: "muted list-sub", text: sub }),
+    ]),
+    el("div", { className: "row" }, [
+      el("button", {
+        text: t("edit"),
+        onClick: () => actions.openSourceForm(src),
+      }),
+      el("button", {
+        className: "btn-danger",
+        text: t("delete"),
+        onClick: () => actions.deleteSource(src),
+      }),
+    ]),
+  ]);
+}
+
 export function renderSourceFormModal(root, state, actions) {
   const editing = state.modal.source;
   const draft = state.modal.draft || initSourceDraft(editing);
+  const folderFilter = state.modal.folderFilter || defaultSourceFilter();
   state.modal.draft = draft;
+  state.modal.folderFilter = folderFilter;
   let testState = { busy: false, ok: null, text: "" };
 
   function rerender() {
@@ -52,25 +87,26 @@ export function renderSourceFormModal(root, state, actions) {
     const title = editing ? t("source_edit_title") : t("source_new_title");
     const onSave = () =>
       actions.saveSource(editing?.id || null, toPayload(draft));
-    const box = el("div", { className: "modal-box" }, [
-      el("h3", { text: title }),
-      buildNameField(draft),
-      buildTypeField(draft, rerender),
-      buildTypeSpecificFields(draft, state.mediaFolders),
-      buildTestRow(draft, testState, (next) => {
-        testState = next;
-        rerender();
-      }),
-      el("div", { className: "row" }, [
-        el("button", {
-          className: "btn-primary",
-          text: t("save"),
-          onClick: onSave,
+    root.appendChild(
+      el("div", { className: "modal-box" }, [
+        el("h3", { text: title }),
+        buildNameField(draft),
+        buildTypeField(draft, rerender),
+        buildTypeSpecificFields(draft, state.mediaFolders, folderFilter),
+        buildTestRow(draft, testState, (next) => {
+          testState = next;
+          rerender();
         }),
-        el("button", { text: t("cancel"), onClick: actions.closeModal }),
-      ]),
-    ]);
-    root.appendChild(box);
+        el("div", { className: "row" }, [
+          el("button", {
+            className: "btn-primary",
+            text: t("save"),
+            onClick: onSave,
+          }),
+          el("button", { text: t("cancel"), onClick: actions.closeModal }),
+        ]),
+      ])
+    );
   }
   rerender();
 }
@@ -116,7 +152,7 @@ function buildTypeField(draft, rerender) {
     ["file", t("type_file")],
     ["podcast", t("type_podcast")],
   ];
-  const sel = buildSelect(pairs, draft.type, (v) => {
+  const sel = makeSelect(pairs, draft.type, (v) => {
     draft.type = v;
     rerender();
   });
@@ -126,9 +162,9 @@ function buildTypeField(draft, rerender) {
   ]);
 }
 
-function buildTypeSpecificFields(draft, folders) {
+function buildTypeSpecificFields(draft, folders, folderFilter) {
   if (draft.type === "file") {
-    return buildFolderSelect(draft, folders);
+    return buildSearchableFolderField(draft, folders, folderFilter);
   }
   const urlField = el("div", { className: "field" }, [
     el("label", { text: t("source_url") }),
@@ -150,19 +186,6 @@ function buildTypeSpecificFields(draft, folders) {
   ]);
 }
 
-function buildFolderSelect(draft, folders) {
-  const list = folders && folders.length ? folders : [""];
-  const pairs = list.map((f) => [f, f === "" ? t("folder_root") : f]);
-  const chosen = list.includes(draft.path) ? draft.path : "";
-  const sel = buildSelect(pairs, chosen, (v) => {
-    draft.path = v;
-  });
-  return el("div", { className: "field" }, [
-    el("label", { text: t("source_folder") }),
-    sel,
-  ]);
-}
-
 function buildPodcastOptions(draft) {
   const orders = [
     ["oldest_first", t("order_oldest")],
@@ -178,27 +201,17 @@ function buildPodcastOptions(draft) {
   return el("div", { className: "form-grid" }, [
     el("div", { className: "field" }, [
       el("label", { text: t("podcast_order") }),
-      buildSelect(orders, draft.podcast_order, (v) => {
+      makeSelect(orders, draft.podcast_order, (v) => {
         draft.podcast_order = v;
       }),
     ]),
     el("div", { className: "field" }, [
       el("label", { text: t("podcast_filter") }),
-      buildSelect(filters, draft.podcast_age_filter, (v) => {
+      makeSelect(filters, draft.podcast_age_filter, (v) => {
         draft.podcast_age_filter = v;
       }),
     ]),
   ]);
-}
-
-function buildSelect(pairs, selected, onChange) {
-  const sel = el(
-    "select",
-    { onChange: (e) => onChange(e.target.value) },
-    pairs.map(([val, label]) => el("option", { value: val, text: label }))
-  );
-  sel.value = selected;
-  return sel;
 }
 
 function buildTestRow(draft, testState, setTest) {
@@ -231,14 +244,4 @@ async function runSourceTest(draft, setTest) {
   } catch (err) {
     setTest({ busy: false, ok: false, text: err.message });
   }
-}
-
-function typeLabel(type) {
-  if (type === "file") {
-    return t("type_file");
-  }
-  if (type === "podcast") {
-    return t("type_podcast");
-  }
-  return t("type_radio");
 }

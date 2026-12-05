@@ -1,5 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { buildSearchableSourceSelect } from "./source_filter.js";
 import { renderTimeline } from "./timeline.js";
 
 export function renderEditorView(root, state, actions) {
@@ -94,14 +95,8 @@ function buildSettingsForm(prog, sources, actions) {
 }
 
 function buildSourceField(label, sources, selected, onChange) {
-  const sel = el(
-    "select",
-    { onChange: (e) => onChange(e.target.value) },
-    sources.map((s) => el("option", { value: s.id, text: s.name }))
-  );
-  sel.value = selected;
   return el("div", { className: "field" }, [
     el("label", { text: label }),
-    sel,
+    buildSearchableSourceSelect(sources, selected, onChange),
   ]);
 }

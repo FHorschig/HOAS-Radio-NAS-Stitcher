@@ -1,5 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { buildSearchableSourceSelect } from "./source_filter.js";
 
 export function renderProgramsView(root, state, actions) {
   clearEl(root);
@@ -83,14 +84,14 @@ export function renderNewProgramModal(root, state, actions) {
       form.name = e.target.value;
     },
   });
-  const defSel = buildSourceSelect(
+  const defSel = buildSearchableSourceSelect(
     state.sources,
     form.default_source_id,
     (v) => {
       form.default_source_id = v;
     }
   );
-  const fbSel = buildSourceSelect(
+  const fbSel = buildSearchableSourceSelect(
     state.sources,
     form.fallback_source_id,
     (v) => {
@@ -121,18 +122,4 @@ export function renderNewProgramModal(root, state, actions) {
     ]),
   ]);
   root.appendChild(box);
-}
-
-function buildSourceSelect(sources, selected, onChange) {
-  const sel = el(
-    "select",
-    {
-      onChange: (e) => onChange(e.target.value),
-    },
-    sources.map((s) =>
-      el("option", { value: s.id, text: s.name, selected: s.id === selected })
-    )
-  );
-  sel.value = selected;
-  return sel;
 }
