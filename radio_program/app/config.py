@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from app.media_roots import MediaRoots, ensure_media_roots
+
 LOGGER = logging.getLogger(__name__)
 DEFAULT_TZ = "Europe/Berlin"
 SUPERVISOR_NETWORK_URL = "http://supervisor/network/info"
@@ -26,12 +28,17 @@ class AppConfig:
     """Runtime configuration loaded from environment and HA options."""
 
     data_dir: Path
-    media_dir: Path
+    media_dir: Path | MediaRoots
     options_file: Path
     timezone: str
     lan_host: str
     supervisor_token: str | None
     ports: PortConfig = PortConfig()
+
+    @property
+    def media_roots(self) -> MediaRoots:
+        """Return configured single or multi-root MediaRoots."""
+        return ensure_media_roots(self.media_dir)
 
     @property
     def db_path(self) -> Path:
@@ -162,13 +169,13 @@ def resolve_lan_host(
 def load_config(client: httpx.Client | None = None) -> AppConfig:
     """Load complete runtime configuration from environment and options."""
     data_dir = Path(os.environ.get("DATA_DIR", "/data"))
-    media_dir = Path(os.environ.get("MEDIA_DIR", "/media"))
+    roots = MediaRoots.from_env(os.environ.get("MEDIA_DIR", "/media"))
     options_file = Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
     options = _read_options(options_file)
     token = os.environ.get("SUPERVISOR_TOKEN") or None
     return AppConfig(
         data_dir=data_dir,
-        media_dir=media_dir,
+        media_dir=roots if roots.is_multi else roots.primary,
         options_file=options_file,
         timezone=resolve_timezone(options),
         lan_host=resolve_lan_host(options, token, client=client),

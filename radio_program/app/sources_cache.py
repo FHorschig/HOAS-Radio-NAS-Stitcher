@@ -5,12 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.sources_media import (
-    SourceResolveError,
-    list_media_folders,
-    scan_audio_files,
-    validate_media_subpath,
-)
+from app.media_roots import MediaRoots, ensure_media_roots
+from app.sources_media import SourceResolveError
 
 LOGGER = logging.getLogger(__name__)
 NAS_CACHE_TTL_SEC = 300.0
@@ -47,12 +43,12 @@ class NasScanCache:
 
     def __init__(
         self,
-        media_dir: Path,
+        media_dir: Path | MediaRoots,
         mono_fn: Callable[[], float] = time.monotonic,
         ttl_sec: float = NAS_CACHE_TTL_SEC,
     ) -> None:
         """Initialize cache for media_dir with clock and TTL seconds."""
-        self._media_dir = media_dir
+        self._roots = ensure_media_roots(media_dir)
         self._mono = mono_fn
         self._ttl = ttl_sec
         self._entries: dict[str, _NasCacheEntry] = {}
@@ -66,7 +62,7 @@ class NasScanCache:
         bypass_cache: bool = False,
     ) -> list[str]:
         """Return relative audio files, caching hits and refreshing stale."""
-        validate_media_subpath(self._media_dir, rel_path)
+        self._roots.validate_dir_path(rel_path)
         if not bypass_cache:
             cached = self._lookup_cached(rel_path)
             if cached is not None:
@@ -113,8 +109,7 @@ class NasScanCache:
     async def _execute_scan(self, rel_path: str) -> list[str]:
         """Run off-thread NAS walk and store updated cache entry."""
         files = await asyncio.to_thread(
-            scan_audio_files,
-            self._media_dir,
+            self._roots.scan_audio_files,
             rel_path,
         )
         self._entries[rel_path] = _NasCacheEntry(
@@ -152,8 +147,7 @@ class NasScanCache:
         """Run off-thread folder walk, store cache entry, clear handle."""
         try:
             folders = await asyncio.to_thread(
-                list_media_folders,
-                self._media_dir,
+                self._roots.list_media_folders,
             )
             self._folders_entry = _NasCacheEntry(
                 self._mono() + self._ttl,

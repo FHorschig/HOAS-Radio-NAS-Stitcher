@@ -85,13 +85,16 @@ def _walk_audio(root: Path, target: Path) -> list[str]:
     return found
 
 
-def list_media_folders(media_dir: Path) -> list[str]:
-    """List subdirectories relative to media_dir up to depth 3."""
+def list_media_folders(
+    media_dir: Path,
+    max_depth: int = MAX_FOLDER_DEPTH,
+) -> list[str]:
+    """List subdirectories relative to media_dir up to max_depth."""
     root = media_dir.resolve()
     folders = [""]
     if not root.is_dir():
         return folders
-    _collect_folders(str(root), "", 0, folders)
+    _collect_folders(str(root), "", 0, folders, max_depth)
     return folders
 
 
@@ -100,15 +103,16 @@ def _collect_folders(
     prefix: str,
     depth: int,
     out: list[str],
+    max_depth: int = MAX_FOLDER_DEPTH,
 ) -> None:
-    """Recursively append non-hidden subdirectories up to depth 3."""
-    if depth >= MAX_FOLDER_DEPTH:
+    """Recursively append non-hidden subdirectories up to max_depth."""
+    if depth >= max_depth:
         return
     for name in _sorted_subdirs(current):
         rel = f"{prefix}{name}"
         out.append(rel)
         child = os.path.join(current, name)
-        _collect_folders(child, f"{rel}/", depth + 1, out)
+        _collect_folders(child, f"{rel}/", depth + 1, out, max_depth)
 
 
 def _sorted_subdirs(current: str) -> list[str]:

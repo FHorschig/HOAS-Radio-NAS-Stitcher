@@ -4,7 +4,7 @@ from app.engine_state import ShuffledTrackPicker, TrackDetails, TrackPlan
 from app.models import Source
 from app.scheduler import SlotCandidate, SlotMatch
 from app.sources import SourceResolver
-from app.sources_media import SourceResolveError, validate_media_subpath
+from app.sources_media import SourceResolveError
 
 PlanResult = tuple[TrackPlan | None, tuple[str | None, str | None]]
 
@@ -53,7 +53,7 @@ class TrackPlanBuilder:
         picked = self.picker.pick_next(source.id, files)
         if picked is None:
             return None, ("folder_empty", source.path or "")
-        full = validate_media_subpath(self._resolver.media_dir, picked)
+        full = self._resolver.resolve_file_path(picked)
         dur = await self._resolver.probe_file_duration(picked)
         details = TrackDetails(
             file_path=picked,

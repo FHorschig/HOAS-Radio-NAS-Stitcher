@@ -31,7 +31,7 @@ def build_services(
     """Wire shared Database, SourceResolver, StreamEngine, and CastManager."""
     local_tz = get_zoneinfo(config.timezone)
     db = Database(config.db_path)
-    resolver = SourceResolver(config.media_dir, local_tz, http_client)
+    resolver = SourceResolver(config.media_roots, local_tz, http_client)
     engine = StreamEngine(
         EngineDeps(db, resolver, local_tz, config.timezone, config.stream_url)
     )

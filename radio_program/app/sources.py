@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.media_roots import MediaRoots, ensure_media_roots
 from app.models import Source, SourceTestRequest
 from app.models_api import (
     NextEpisodePreview,
@@ -20,7 +21,6 @@ from app.sources_media import (
     ffprobe_media,
     parse_m3u_text,
     parse_pls_text,
-    validate_media_subpath,
 )
 from app.sources_rss import RssFeedClient, RssFetchError
 
@@ -47,18 +47,19 @@ class SourceResolver:
 
     def __init__(
         self,
-        media_dir: Path,
+        media_dir: Path | MediaRoots,
         local_tz: ZoneInfo,
         http_client: httpx.AsyncClient,
         probe_fn: ProbeFn = ffprobe_media,
     ) -> None:
         """Initialize resolver with injectable media dir, HTTP, and ffprobe."""
-        self.media_dir = media_dir
+        self.media_roots = ensure_media_roots(media_dir)
+        self.media_dir = self.media_roots.primary
         self.local_tz = local_tz
         self._http = http_client
         self._probe = probe_fn
         self.rss = RssFeedClient(http_client, local_tz)
-        self.nas_cache = NasScanCache(media_dir)
+        self.nas_cache = NasScanCache(self.media_roots)
 
     async def resolve_radio_url(self, url: str | None) -> str:
         """Resolve .pls/.m3u URLs while passing .m3u8/direct straight."""
@@ -116,9 +117,13 @@ class SourceResolver:
         """List relative subdirectories under media_dir up to depth 3."""
         return await self.nas_cache.get_folders()
 
+    def resolve_file_path(self, rel_path: str) -> Path:
+        """Resolve and validate a relative audio file path across roots."""
+        return self.media_roots.validate_file_path(rel_path)
+
     async def probe_file_duration(self, rel_path: str) -> float | None:
         """Probe duration of a local NAS audio file (3 s timeout)."""
-        target = validate_media_subpath(self.media_dir, rel_path)
+        target = self.resolve_file_path(rel_path)
         result = await self._probe(str(target), 3.0, False)
         return result.duration_sec
 
