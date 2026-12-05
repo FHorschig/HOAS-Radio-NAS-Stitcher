@@ -138,13 +138,19 @@ function buildSourceActions(state, runAction, refreshCatalog, render) {
       state.modal = { kind: "sources_list" };
       render.modal();
     },
-    openSourceForm: async (source) => {
-      await runAction(async () => {
-        const res = await api.listMediaFolders();
-        state.mediaFolders = res.folders;
-      });
-      state.modal = { kind: "source_form", source };
+    openSourceForm: (source) => {
+      state.modal = { kind: "source_form", source, draft: null };
       render.modal();
+      api
+        .listMediaFolders()
+        .then((res) => {
+          state.mediaFolders = res.folders;
+          const m = state.modal;
+          if (m?.kind === "source_form" && m.draft?.type === "file") {
+            render.modal();
+          }
+        })
+        .catch(() => {});
     },
     saveSource: (id, payload) =>
       runAction(async () => {

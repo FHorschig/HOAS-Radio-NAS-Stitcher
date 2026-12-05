@@ -1,4 +1,3 @@
-import asyncio
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -19,7 +18,6 @@ from app.sources_media import (
     ProbeFn,
     SourceResolveError,
     ffprobe_media,
-    list_media_folders,
     parse_m3u_text,
     parse_pls_text,
     validate_media_subpath,
@@ -115,8 +113,8 @@ class SourceResolver:
         await self.nas_cache.shutdown()
 
     async def list_folders(self) -> list[str]:
-        """List relative subdirectories under media_dir off the event loop."""
-        return await asyncio.to_thread(list_media_folders, self.media_dir)
+        """List relative subdirectories under media_dir up to depth 3."""
+        return await self.nas_cache.get_folders()
 
     async def probe_file_duration(self, rel_path: str) -> float | None:
         """Probe duration of a local NAS audio file (3 s timeout)."""

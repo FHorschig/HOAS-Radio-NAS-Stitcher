@@ -91,23 +91,34 @@ def list_media_folders(media_dir: Path) -> list[str]:
     folders = [""]
     if not root.is_dir():
         return folders
-    _collect_folders(root, root, 0, folders)
+    _collect_folders(str(root), "", 0, folders)
     return folders
 
 
 def _collect_folders(
-    root: Path,
-    current: Path,
+    current: str,
+    prefix: str,
     depth: int,
     out: list[str],
 ) -> None:
-    """Recursively append non-hidden relative subdirectories up to depth 3."""
+    """Recursively append non-hidden subdirectories up to depth 3."""
     if depth >= MAX_FOLDER_DEPTH:
         return
-    for child in sorted(current.iterdir()):
-        if child.is_dir() and not _is_hidden(child.name):
-            out.append(child.relative_to(root).as_posix())
-            _collect_folders(root, child, depth + 1, out)
+    for name in _sorted_subdirs(current):
+        rel = f"{prefix}{name}"
+        out.append(rel)
+        child = os.path.join(current, name)
+        _collect_folders(child, f"{rel}/", depth + 1, out)
+
+
+def _sorted_subdirs(current: str) -> list[str]:
+    """Return sorted non-hidden subdirectory names via os.scandir."""
+    with os.scandir(current) as entries:
+        return sorted(
+            e.name
+            for e in entries
+            if not _is_hidden(e.name) and e.is_dir(follow_symlinks=False)
+        )
 
 
 def parse_pls_text(text: str) -> str | None:

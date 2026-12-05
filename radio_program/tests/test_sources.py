@@ -209,3 +209,22 @@ async def test_nas_cache_warmup_dedup_and_shutdown(tmp_path: Path) -> None:
         res.warm_nas_cache(["", ""])
         assert await res.list_nas_files("") == ["nested/song.mp3"]
         await res.shutdown()
+
+
+async def test_nas_folders_cache_and_stale_refresh(tmp_path: Path) -> None:
+    """Folder cache hits within TTL and refreshes stale entries async."""
+    clock = [0.0]
+    (tmp_path / "rock").mkdir()
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(404))
+    ) as client:
+        res = SourceResolver(tmp_path, BERLIN_TZ, client, probe_fn=_ok_probe)
+        res.nas_cache = NasScanCache(tmp_path, lambda: clock[0], CACHE_TTL_SEC)
+        assert await res.list_folders() == ["", "rock"]
+        (tmp_path / "jazz").mkdir()
+        assert await res.list_folders() == ["", "rock"]
+        clock[0] += CACHE_ADVANCE_SEC
+        assert await res.list_folders() == ["", "rock"]
+        await asyncio.sleep(0.05)
+        assert await res.list_folders() == ["", "jazz", "rock"]
+        await res.shutdown()

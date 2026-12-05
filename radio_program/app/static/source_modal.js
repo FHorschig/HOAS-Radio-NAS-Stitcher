@@ -43,7 +43,8 @@ export function renderSourcesListModal(root, state, actions) {
 
 export function renderSourceFormModal(root, state, actions) {
   const editing = state.modal.source;
-  const draft = initSourceDraft(editing);
+  const draft = state.modal.draft || initSourceDraft(editing);
+  state.modal.draft = draft;
   let testState = { busy: false, ok: null, text: "" };
 
   function rerender() {
