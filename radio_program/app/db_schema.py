@@ -104,6 +104,10 @@ TAGESSCHAU_URL = (
     "https://tagesschau.akamaized.net/hls/live/2020115/"
     "tagesschau/tagesschau_1/master.m3u8"
 )
+ARD_0630_URL = (
+    "https://www1.wdr.de/mediathek/audio/wdr/"
+    "0630bywdraktuell/0630bywdraktuell-100.podcast"
+)
 
 SeedSourceRow = tuple[str, str, str, str | None, str | None, str, str]
 
@@ -121,16 +125,16 @@ SEED_SOURCES: tuple[SeedSourceRow, ...] = (
         "antenne_bayern",
         "Antenne Bayern",
         "radio",
-        "https://stream.antenne.de/antenne-bayern/stream/mp3",
+        "https://stream.antenne.de/antenne/stream/mp3",
         None,
         "newest_first",
         "all",
     ),
     (
         "br3_live",
-        "Bayern 3 (BR3)",
+        "Bayern 3",
         "radio",
-        "https://streams.br.de/bayern3_2.m3u",
+        "https://dispatcher.rndfnk.com/br/br3/live/mp3/mid",
         None,
         "newest_first",
         "all",
@@ -157,9 +161,9 @@ SEED_SOURCES: tuple[SeedSourceRow, ...] = (
         "ard_0630",
         "0630 (ARD Audiothek)",
         "podcast",
-        "",
+        ARD_0630_URL,
         None,
-        "oldest_first",
+        "newest_first",
         "today",
     ),
 )

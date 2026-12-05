@@ -271,11 +271,11 @@ Seed these editable presets plus one active starter program **`"Standardprogramm
 | Preset ID | Name | Type | Default `url` / `path` (Editable in GUI) |
 | :--- | :--- | :--- | :--- |
 | `nas_default` | `Router-NAS Musik` | `file` | `path: ""` (root of `$MEDIA_DIR`) |
-| `antenne_bayern` | `Antenne Bayern` | `radio` | `https://stream.antenne.de/antenne-bayern/stream/mp3` |
-| `br3_live` | `Bayern 3 (BR3)` | `radio` | `https://streams.br.de/bayern3_2.m3u` |
+| `antenne_bayern` | `Antenne Bayern` | `radio` | `https://stream.antenne.de/antenne/stream/mp3` |
+| `br3_live` | `Bayern 3` | `radio` | `https://dispatcher.rndfnk.com/br/br3/live/mp3/mid` |
 | `br24_live` | `BR24` | `radio` | `https://streams.br.de/br24_2.m3u` |
 | `tagesschau24` | `Tagesschau24` | `radio` | `https://tagesschau.akamaized.net/hls/live/2020115/tagesschau/tagesschau_1/master.m3u8` |
-| `ard_0630` | `0630 (ARD Audiothek)` | `podcast` | `url: ""` *(verify/paste current WDR/ARD RSS feed URL in GUI & click `Quelle testen`)*, `oldest_first`, `today` |
+| `ard_0630` | `0630 (ARD Audiothek)` | `podcast` | `https://www1.wdr.de/mediathek/audio/wdr/0630bywdraktuell/0630bywdraktuell-100.podcast`, `newest_first`, `today` |
 
 ---
 

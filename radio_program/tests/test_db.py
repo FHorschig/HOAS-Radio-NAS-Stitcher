@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from app import db_schema
 from app.db import Database
 from app.db_history import PodcastPlayedRecord
 from app.errors import ApiError
@@ -29,11 +30,22 @@ def test_seed_presets_language_and_standardprogramm(tmp_path: Path) -> None:
     sources = db.list_sources()
     assert len(sources) == EXPECTED_SEED_SOURCES
     by_id = {s.id: s for s in sources}
-    assert by_id["ard_0630"].url == ""
+    assert by_id["antenne_bayern"].url == (
+        "https://stream.antenne.de/antenne/stream/mp3"
+    )
+    assert by_id["br3_live"].url == (
+        "https://dispatcher.rndfnk.com/br/br3/live/mp3/mid"
+    )
+    assert (
+        by_id["ard_0630"].url == db_schema.ARD_0630_URL
+        and by_id["ard_0630"].podcast_order == "newest_first"
+    )
     prog = db.get_active_program()
     assert prog.name == "Standardprogramm"
-    assert prog.default_source_id == "nas_default"
-    assert prog.fallback_source_id == "br3_live"
+    assert (
+        prog.default_source_id == "nas_default"
+        and prog.fallback_source_id == "br3_live"
+    )
 
 
 def test_update_program_preserves_slot_ids_and_generates_new(
