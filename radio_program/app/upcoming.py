@@ -1,0 +1,198 @@
+from app.errors import ApiError
+from app.models import ProgramDetail
+from app.models_upcoming import (
+    QueueMoveRequest,
+    QueueRemoveRequest,
+    QueueReshuffleRequest,
+    QueueRestoreSlotsRequest,
+    QueueSkipSlotRequest,
+    UpcomingResponse,
+)
+from app.projector import (
+    ProjectionData,
+    ProjectionInput,
+    ProjectionRuntime,
+    project_upcoming,
+)
+from app.projector_time import count_future_skipped, remove_future_skipped
+from app.upcoming_loader import (
+    EngineHooks,
+    FetchedInputs,
+    UpcomingContext,
+    active_slot_key,
+    active_snapshot,
+    collect_paths,
+    fetch_inputs,
+    load_program_sources,
+    parse_slot_start,
+    peek_all,
+    require_file_source,
+    require_source_exists,
+)
+
+__all__ = ["EngineHooks", "UpcomingContext", "UpcomingService"]
+
+
+class UpcomingService:
+    """Coordinates schedule projection and interactive deck mutations."""
+
+    def __init__(self, ctx: UpcomingContext) -> None:
+        """Initialize service with engine hooks, lock, and caches."""
+        self._ctx = ctx
+
+    async def get_upcoming(self, limit: int = 30) -> UpcomingResponse:
+        """Compute current playback and next N scheduled entries cleanly."""
+        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        sources = await load_program_sources(self._ctx.db, program)
+        inputs = await fetch_inputs(
+            self._ctx.db, self._ctx.resolver, program.id, sources
+        )
+        paths = await self._gather_paths(program.id, inputs.files_by_src, limit)
+        (
+            durations,
+            probing,
+        ) = await self._ctx.resolver.metadata.resolve_durations(paths)
+        return await self._project_response(
+            program, inputs, durations, (limit, probing)
+        )
+
+    async def _gather_paths(
+        self,
+        program_id: str,
+        files_by_src: dict[str, list[str]],
+        limit: int,
+    ) -> list[str]:
+        """Snapshot upcoming file paths under lock before probing outside."""
+        async with self._ctx.lock:
+            peeked = peek_all(self._ctx, program_id, files_by_src, limit)
+            return collect_paths(peeked, self._ctx.hooks.active_fn())
+
+    async def _project_response(
+        self,
+        program: ProgramDetail,
+        inputs: FetchedInputs,
+        durations: dict[str, float | None],
+        meta: tuple[int, int],
+    ) -> UpcomingResponse:
+        """Build final UpcomingResponse atomically under engine lock."""
+        async with self._ctx.lock:
+            return self._build_locked_resp(program, inputs, durations, meta)
+
+    def _build_locked_resp(
+        self,
+        program: ProgramDetail,
+        inputs: FetchedInputs,
+        durations: dict[str, float | None],
+        meta: tuple[int, int],
+    ) -> UpcomingResponse:
+        """Project timeline synchronously while engine lock is held."""
+        limit, probing = meta
+        now = self._ctx.clocks.now_fn()
+        snap = active_snapshot(
+            self._ctx.hooks.active_fn(), program.id, self._ctx.clocks.mono_fn()
+        )
+        skipped = set(self._ctx.runtime.skipped_for(program.id))
+        data = ProjectionData(
+            inputs.sources,
+            peek_all(self._ctx, program.id, inputs.files_by_src, limit),
+            durations,
+            inputs.episodes_by_src,
+            inputs.played_by_src,
+        )
+        rt = ProjectionRuntime(
+            now, limit, skipped, snap, self._ctx.hooks.overrun_cap_sec
+        )
+        current, items = project_upcoming(
+            ProjectionInput(program, self._ctx.planner.picker, data, rt)
+        )
+        return UpcomingResponse(
+            program_id=program.id,
+            program_name=program.name,
+            state=self._ctx.hooks.state_fn(),
+            generated_at=now.isoformat(),
+            probing_remaining=probing,
+            skipped_slot_count=count_future_skipped(skipped, now),
+            current=current,
+            items=items,
+        )
+
+    async def move_item(self, req: QueueMoveRequest) -> UpcomingResponse:
+        """Move one queued NAS item inside active program's shuffled deck."""
+        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        files = await require_file_source(self._ctx, req.source_id)
+        async with self._ctx.lock:
+            ok = self._ctx.planner.picker.move(
+                (program.id, req.source_id),
+                files,
+                req.file_path,
+                (req.from_index, req.to_index),
+            )
+        if not ok:
+            raise ApiError(409, "queue_item_changed")
+        return await self.get_upcoming(req.limit)
+
+    async def remove_item(self, req: QueueRemoveRequest) -> UpcomingResponse:
+        """Remove one queued NAS occurrence from active program's deck."""
+        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        files = await require_file_source(self._ctx, req.source_id)
+        async with self._ctx.lock:
+            ok = self._ctx.planner.picker.remove(
+                (program.id, req.source_id),
+                files,
+                req.file_path,
+                req.deck_index,
+            )
+        if not ok:
+            raise ApiError(409, "queue_item_changed")
+        return await self.get_upcoming(req.limit)
+
+    async def reshuffle(self, req: QueueReshuffleRequest) -> UpcomingResponse:
+        """Reshuffle upcoming queue(s) for active program and refresh view."""
+        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        await require_source_exists(self._ctx, req.source_id)
+        async with self._ctx.lock:
+            keep = active_slot_key(self._ctx.hooks.active_fn(), program.id)
+            self._ctx.planner.picker.reshuffle(
+                program.id, req.source_id, keep_slot=keep
+            )
+        return await self.get_upcoming(req.limit)
+
+    async def skip_slot_occurrence(
+        self,
+        req: QueueSkipSlotRequest,
+    ) -> UpcomingResponse:
+        """Skip either the currently active slot or a future slot occurrence."""
+        parse_slot_start(req.slot_window_start)
+        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        target = (req.slot_id, req.slot_window_start)
+        if await self._mark_or_detect_active(program.id, target):
+            await self._ctx.hooks.skip_active_slot_fn()
+        return await self.get_upcoming(req.limit)
+
+    async def _mark_or_detect_active(
+        self,
+        program_id: str,
+        target: tuple[str, str],
+    ) -> bool:
+        """Return True if target is active now; else add to future skipped."""
+        async with self._ctx.lock:
+            if (
+                active_slot_key(self._ctx.hooks.active_fn(), program_id)
+                == target
+            ):
+                return True
+            self._ctx.runtime.skipped_for(program_id).add(target)
+            return False
+
+    async def restore_skipped_slots(
+        self,
+        req: QueueRestoreSlotsRequest,
+    ) -> UpcomingResponse:
+        """Restore all future skipped slot occurrences for active program."""
+        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        async with self._ctx.lock:
+            remove_future_skipped(
+                self._ctx.runtime.skipped_for(program.id),
+                self._ctx.clocks.now_fn(),
+            )
+        return await self.get_upcoming(req.limit)

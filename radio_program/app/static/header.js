@@ -5,7 +5,7 @@ export function renderHeader(root, state, actions) {
   clearEl(root);
   const st = state.status;
   root.appendChild(renderLeft(st, actions));
-  root.appendChild(renderCenter(st, actions));
+  root.appendChild(renderCenter(state, actions));
   root.appendChild(renderRight(state, actions));
 }
 
@@ -26,7 +26,8 @@ function renderLeft(st, actions) {
   ]);
 }
 
-function renderCenter(st, actions) {
+function renderCenter(state, actions) {
+  const st = state.status;
   const items = [renderNowPlayingBox(st)];
   if (st && st.can_vote) {
     items.push(renderVoteBtn(st, 1, "👍", t("vote_up"), actions));
@@ -42,6 +43,13 @@ function renderCenter(st, actions) {
       el("button", { text: t("skip_slot"), onClick: actions.skipSlot })
     );
   }
+  items.push(
+    el("button", {
+      className: state.modal?.kind === "upcoming" ? "btn-active" : "",
+      text: t("upcoming_btn"),
+      onClick: actions.openUpcoming,
+    })
+  );
   return el("div", { className: "header-center" }, items);
 }
 

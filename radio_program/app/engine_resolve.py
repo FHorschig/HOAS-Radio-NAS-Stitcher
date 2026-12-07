@@ -4,27 +4,14 @@ from datetime import datetime
 
 from app.db import Database
 from app.engine_plan_builder import TrackPlanBuilder
-from app.engine_state import ShuffledTrackPicker, TrackPlan
+from app.engine_state import PlanOutcome
 from app.models import ProgramDetail, Source
-from app.scheduler import (
-    SlotCandidate,
-    SlotMatch,
-    active_slot_matches,
-    select_slot_candidate,
-)
+from app.scheduler import SlotCandidate, SlotMatch, active_slot_matches
+from app.selector import TrackQueueManager
 from app.sources import SourceResolver
 from app.sources_rss import RssFetchError
 
-
-@dataclass(frozen=True)
-class PlanOutcome:
-    """Result of resolving what should play next for a program."""
-
-    plan: TrackPlan | None = None
-    completed_slot_key: tuple[str, str] | None = None
-    status_note_code: str | None = None
-    error_code: str | None = None
-    error_detail: str | None = None
+__all__ = ["PlanOutcome", "PlaybackPlanner"]
 
 
 @dataclass
@@ -56,7 +43,7 @@ class PlaybackPlanner:
         self._db = db
         self._resolver = resolver
         self._rng = rng if rng is not None else random.Random()
-        self.picker = ShuffledTrackPicker(self._rng)
+        self.picker = TrackQueueManager(self._rng)
         self._builder = TrackPlanBuilder(resolver, self.picker)
 
     async def resolve_next(
@@ -177,10 +164,12 @@ class PlaybackPlanner:
     ) -> PlanOutcome:
         """Pick one playable candidate or handle clean 0-match / fallback."""
         remaining = list(state.candidates)
-        while chosen := select_slot_candidate(
-            remaining, match.slot.selection_mode, self._rng
+        while chosen := self.picker.choose_slot_candidate(
+            program.id, match, remaining
         ):
-            plan, err = await self._builder.build(chosen, match, False)
+            plan, err = await self._builder.build(
+                program.id, chosen, match, False
+            )
             if plan is not None:
                 return PlanOutcome(plan=plan)
             state.record_error(err[0], err[1])
@@ -217,7 +206,7 @@ class PlaybackPlanner:
         """Resolve program default source, falling back on failure or empty."""
         if program.default_source_id not in failed_sources:
             out = await self.resolve_source_by_id(
-                program.default_source_id, on_fallback=False
+                program.id, program.default_source_id, on_fallback=False
             )
             if out.plan is not None:
                 return out
@@ -232,11 +221,12 @@ class PlaybackPlanner:
     async def resolve_fallback(self, program: ProgramDetail) -> PlanOutcome:
         """Resolve the program's configured fallback source."""
         return await self.resolve_source_by_id(
-            program.fallback_source_id, on_fallback=True
+            program.id, program.fallback_source_id, on_fallback=True
         )
 
     async def resolve_source_by_id(
         self,
+        program_id: str,
         source_id: str,
         on_fallback: bool,
         slot_match: SlotMatch | None = None,
@@ -246,5 +236,7 @@ class PlaybackPlanner:
         if source is None:
             return PlanOutcome(error_code="source_not_found")
         cand = SlotCandidate(source=source, playable=True)
-        plan, err = await self._builder.build(cand, slot_match, on_fallback)
+        plan, err = await self._builder.build(
+            program_id, cand, slot_match, on_fallback
+        )
         return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])

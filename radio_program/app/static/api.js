@@ -28,6 +28,33 @@ async function request(path, options = {}) {
 
 export const api = {
   getStatus: () => request("./api/status"),
+  getUpcoming: (limit = 30) =>
+    request(`./api/stream/upcoming?limit=${limit}`),
+  moveUpcoming: (payload) =>
+    request("./api/stream/upcoming/move", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  removeUpcoming: (payload) =>
+    request("./api/stream/upcoming/remove", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  reshuffleUpcoming: (payload = {}) =>
+    request("./api/stream/upcoming/reshuffle", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  skipUpcomingSlot: (payload) =>
+    request("./api/stream/upcoming/skip-slot", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  restoreSkippedSlots: (payload = {}) =>
+    request("./api/stream/upcoming/restore-slots", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   skipSlot: () => request("./api/stream/skip-slot", { method: "POST" }),
   skipSong: () => request("./api/stream/skip-song", { method: "POST" }),
   setLanguage: (language) =>

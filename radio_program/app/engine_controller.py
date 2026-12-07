@@ -1,6 +1,6 @@
 from app import engine_actions
 from app.engine_actions import ClockPair, ControllerDeps
-from app.engine_resolve import PlanOutcome
+from app.engine_resolve import PlanOutcome, PlaybackPlanner
 from app.engine_state import ActivePlayback, PlaybackTrackers, TrackPlan
 from app.engine_transitions import (
     EngineRuntime,
@@ -23,6 +23,16 @@ class PlaybackController:
         self.runtime = EngineRuntime()
         self.active: ActivePlayback | None = None
         self.state: StreamState = "dormant"
+
+    @property
+    def planner(self) -> PlaybackPlanner:
+        """Return PlaybackPlanner owned by this controller."""
+        return self._deps.planner
+
+    @property
+    def clocks(self) -> ClockPair:
+        """Return wall and monotonic clock pair."""
+        return self._deps.clocks
 
     async def step(self) -> None:
         """Run one playback state evaluation tick."""
@@ -104,7 +114,7 @@ class PlaybackController:
         if plan.source.type == "file":
             det = plan.details
             out = await self._deps.planner.resolve_source_by_id(
-                plan.source.id, det.on_fallback, det.slot_match
+                program.id, plan.source.id, det.on_fallback, det.slot_match
             )
             await self._apply_outcome(program, out, crossfade=True)
             return
@@ -124,7 +134,10 @@ class PlaybackController:
         ):
             det = active.plan.details
             out = await self._deps.planner.resolve_source_by_id(
-                active.plan.source.id, det.on_fallback, det.slot_match
+                program.id,
+                active.plan.source.id,
+                det.on_fallback,
+                det.slot_match,
             )
             await self._apply_outcome(program, out, crossfade=False)
             return
@@ -223,6 +236,6 @@ class PlaybackController:
         program = await self._deps.db.run(self._deps.db.get_active_program)
         det = active.plan.details
         out = await self._deps.planner.resolve_source_by_id(
-            active.plan.source.id, det.on_fallback, det.slot_match
+            program.id, active.plan.source.id, det.on_fallback, det.slot_match
         )
         await self._apply_outcome(program, out, crossfade=True)

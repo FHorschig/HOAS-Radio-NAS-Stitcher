@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.media_metadata import MediaMetadataCache
 from app.media_roots import MediaRoots, ensure_media_roots
 from app.models import Source, SourceTestRequest
 from app.models_api import (
@@ -54,12 +55,17 @@ class SourceResolver:
     ) -> None:
         """Initialize resolver with injectable media dir, HTTP, and ffprobe."""
         self.media_roots = ensure_media_roots(media_dir)
-        self.media_dir = self.media_roots.primary
         self.local_tz = local_tz
         self._http = http_client
         self._probe = probe_fn
         self.rss = RssFeedClient(http_client, local_tz)
         self.nas_cache = NasScanCache(self.media_roots)
+        self.metadata = MediaMetadataCache(self.media_roots, probe_fn)
+
+    @property
+    def media_dir(self) -> Path:
+        """Return primary media root path."""
+        return self.media_roots.primary
 
     async def resolve_radio_url(self, url: str | None) -> str:
         """Resolve .pls/.m3u URLs while passing .m3u8/direct straight."""
@@ -110,7 +116,8 @@ class SourceResolver:
         self.nas_cache.warm_paths(rel_paths)
 
     async def shutdown(self) -> None:
-        """Cancel any in-flight background NAS scans cleanly."""
+        """Cancel any in-flight background NAS scans and probes cleanly."""
+        await self.metadata.shutdown()
         await self.nas_cache.shutdown()
 
     async def list_folders(self) -> list[str]:
@@ -122,10 +129,8 @@ class SourceResolver:
         return self.media_roots.validate_file_path(rel_path)
 
     async def probe_file_duration(self, rel_path: str) -> float | None:
-        """Probe duration of a local NAS audio file (3 s timeout)."""
-        target = self.resolve_file_path(rel_path)
-        result = await self._probe(str(target), 3.0, False)
-        return result.duration_sec
+        """Probe or return cached duration of a local NAS audio file."""
+        return await self.metadata.get_or_probe(rel_path)
 
     async def probe_http_duration(
         self,

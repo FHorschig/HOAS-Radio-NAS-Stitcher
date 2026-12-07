@@ -1,6 +1,8 @@
 import asyncio
 import logging
-from typing import Protocol
+from typing import Protocol, TypeVar
+
+_T = TypeVar("_T")
 
 LOGGER = logging.getLogger(__name__)
 USER_AGENT = "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)"
@@ -96,7 +98,7 @@ async def _force_kill(proc: AsyncProcess) -> None:
         LOGGER.debug("Process already exited or pipe stuck after kill")
 
 
-async def cancel_task(task: asyncio.Task[None] | None) -> None:
+async def cancel_task(task: asyncio.Task[_T] | None) -> None:
     """Cancel and await a background asyncio task safely."""
     if task is None:
         return

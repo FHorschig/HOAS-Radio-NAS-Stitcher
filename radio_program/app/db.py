@@ -9,6 +9,7 @@ from typing import Iterator, TypeVar
 
 from app import db_programs, db_queries, db_schema
 from app.db_history import HistoryStore
+from app.db_metadata import FileMetadataStore
 from app.errors import ApiError
 from app.models import (
     Language,
@@ -45,6 +46,7 @@ class Database:
         self.db_path = db_path
         self._lock = threading.Lock()
         self.history = HistoryStore(self._connect, self._lock)
+        self.metadata = FileMetadataStore(self._connect, self._lock)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 

@@ -10,6 +10,8 @@ import {
   renderSourceFormModal,
   renderSourcesListModal,
 } from "./source_modal.js";
+import { createUpcomingActions } from "./upcoming_actions.js";
+import { renderUpcomingModal } from "./upcoming_modal.js";
 
 const headerRoot = document.getElementById("app-header");
 const mainRoot = document.getElementById("app-main");
@@ -30,6 +32,8 @@ const state = {
   listening: false,
   castOpen: false,
   castData: null,
+  upcomingData: null,
+  upcomingBusy: false,
   modal: null,
 };
 
@@ -53,8 +57,21 @@ async function runAction(fn, okMsg = "") {
   }
 }
 
+function statusChanged(prev, next) {
+  if (!prev) {
+    return true;
+  }
+  return (
+    prev.current_title !== next.current_title ||
+    prev.state !== next.state ||
+    prev.active_program_id !== next.active_program_id ||
+    prev.active_slot_id !== next.active_slot_id
+  );
+}
+
 async function refreshStatus() {
   try {
+    const prev = state.status;
     const st = await api.getStatus();
     state.status = st;
     state.activeProgramId = st.active_program_id;
@@ -64,6 +81,12 @@ async function refreshStatus() {
       return;
     }
     render.header();
+    if (
+      state.modal?.kind === "upcoming" &&
+      (statusChanged(prev, st) || state.upcomingData?.probing_remaining > 0)
+    ) {
+      actions.refreshUpcomingQuiet();
+    }
   } catch {
     // Keep polling quietly on transient network hiccups.
   }
@@ -101,6 +124,7 @@ const render = {
       slot: renderSlotModal,
       sources_list: renderSourcesListModal,
       source_form: renderSourceFormModal,
+      upcoming: renderUpcomingModal,
     };
     const fn = handlers[state.modal.kind];
     if (fn) {
@@ -115,7 +139,7 @@ const render = {
   },
 };
 
-const actions = createActions({
+const baseActions = createActions({
   state,
   previewAudio,
   runAction,
@@ -123,6 +147,14 @@ const actions = createActions({
   refreshStatus,
   render,
 });
+const actions = {
+  ...baseActions,
+  ...createUpcomingActions({ state, runAction, refreshStatus, render }),
+  closeModal: () => {
+    baseActions.closeModal();
+    render.header();
+  },
+};
 
 async function handleHashRoute() {
   const hash = window.location.hash || "#programs";

@@ -1,10 +1,20 @@
 import asyncio
 import random
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from app.engine_proc import InputWorker
+from app.db import Database
+from app.engine_proc import (
+    InputWorker,
+    SubprocessFactory,
+    default_subprocess_factory,
+)
 from app.models import Source
 from app.scheduler import EpisodeInfo, SlotMatch
+from app.sources import SourceResolver
 
 
 @dataclass(frozen=True)
@@ -31,6 +41,29 @@ class EngineConfig:
 
 
 @dataclass(frozen=True)
+class EngineOptions:
+    """Optional test/override hooks for StreamEngine."""
+
+    config: EngineConfig = EngineConfig()
+    subprocess_factory: SubprocessFactory = default_subprocess_factory
+    now_fn: Callable[[], datetime] | None = None
+    mono_fn: Callable[[], float] = time.monotonic
+    rng: random.Random | None = None
+
+
+@dataclass(frozen=True)
+class EngineDeps:
+    """Injected dependencies for StreamEngine."""
+
+    db: Database
+    resolver: SourceResolver
+    local_tz: ZoneInfo
+    timezone_name: str
+    stream_url: str
+    options: EngineOptions = EngineOptions()
+
+
+@dataclass(frozen=True)
 class TrackDetails:
     """Optional track/episode/slot metadata attached to a TrackPlan."""
 
@@ -50,6 +83,17 @@ class TrackPlan:
     is_http: bool
     title: str
     details: TrackDetails = TrackDetails()
+
+
+@dataclass(frozen=True)
+class PlanOutcome:
+    """Result of resolving what should play next for a program."""
+
+    plan: TrackPlan | None = None
+    completed_slot_key: tuple[str, str] | None = None
+    status_note_code: str | None = None
+    error_code: str | None = None
+    error_detail: str | None = None
 
 
 @dataclass
@@ -82,38 +126,3 @@ class CrossfadeState:
     outgoing: InputWorker
     total_frames: int
     offset_frames: int = 0
-
-
-class ShuffledTrackPicker:
-    """Shuffles NAS tracks per folder without repeating last track on loop."""
-
-    def __init__(self, rng: random.Random | None = None) -> None:
-        """Initialize picker with optional seeded RNG for tests."""
-        self._rng = rng if rng is not None else random.Random()
-        self._queues: dict[str, list[str]] = {}
-        self._last_track: dict[str, str] = {}
-
-    def pick_next(self, source_id: str, files: list[str]) -> str | None:
-        """Pop the next shuffled track for source_id, refilling when empty."""
-        if not files:
-            return None
-        queue = self._active_queue(source_id, files)
-        chosen = queue.pop(0)
-        self._queues[source_id] = queue
-        self._last_track[source_id] = chosen
-        return chosen
-
-    def _active_queue(self, source_id: str, files: list[str]) -> list[str]:
-        """Return non-empty valid shuffled queue for source_id."""
-        file_set = set(files)
-        queue = [f for f in self._queues.get(source_id, []) if f in file_set]
-        return queue if queue else self._build_shuffled(source_id, files)
-
-    def _build_shuffled(self, source_id: str, files: list[str]) -> list[str]:
-        """Shuffle files while avoiding immediate repeat of last played."""
-        shuffled = list(files)
-        self._rng.shuffle(shuffled)
-        last = self._last_track.get(source_id)
-        if len(shuffled) > 1 and shuffled[0] == last:
-            shuffled.append(shuffled.pop(0))
-        return shuffled

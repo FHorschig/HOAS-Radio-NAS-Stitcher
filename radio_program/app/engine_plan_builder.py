@@ -1,8 +1,9 @@
 from pathlib import Path
 
-from app.engine_state import ShuffledTrackPicker, TrackDetails, TrackPlan
+from app.engine_state import TrackDetails, TrackPlan
 from app.models import Source
 from app.scheduler import SlotCandidate, SlotMatch
+from app.selector import TrackQueueManager
 from app.sources import SourceResolver
 from app.sources_media import SourceResolveError
 
@@ -15,14 +16,15 @@ class TrackPlanBuilder:
     def __init__(
         self,
         resolver: SourceResolver,
-        picker: ShuffledTrackPicker,
+        picker: TrackQueueManager,
     ) -> None:
-        """Initialize builder with source resolver and shuffled track picker."""
+        """Initialize builder with source resolver and track queue manager."""
         self._resolver = resolver
         self.picker = picker
 
     async def build(
         self,
+        program_id: str,
         cand: SlotCandidate,
         slot_match: SlotMatch | None,
         on_fallback: bool,
@@ -39,18 +41,21 @@ class TrackPlanBuilder:
             )
             return TrackPlan(src, ep.url, True, ep.title, details), (None, None)
         if src.type == "file":
-            return await self._build_file(src, slot_match, on_fallback)
+            return await self._build_file(
+                program_id, src, slot_match, on_fallback
+            )
         return await self._build_radio(src, slot_match, on_fallback)
 
     async def _build_file(
         self,
+        program_id: str,
         source: Source,
         slot_match: SlotMatch | None,
         on_fallback: bool,
     ) -> PlanResult:
         """Pick next shuffled NAS file and probe its local duration."""
         files = await self.list_files_safe(source)
-        picked = self.picker.pick_next(source.id, files)
+        picked = self.picker.pick_next((program_id, source.id), files)
         if picked is None:
             return None, ("folder_empty", source.path or "")
         full = self._resolver.resolve_file_path(picked)

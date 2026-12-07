@@ -1,13 +1,9 @@
 import asyncio
-import random
-import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
-from zoneinfo import ZoneInfo
 
-from app.db import Database
 from app.engine_controller import (
     ClockPair,
     ControllerDeps,
@@ -21,35 +17,13 @@ from app.engine_mixer import (
     StatusContext,
     build_status_response,
 )
-from app.engine_proc import SubprocessFactory, default_subprocess_factory
 from app.engine_resolve import PlaybackPlanner
-from app.engine_state import EngineConfig
+from app.engine_state import EngineDeps, EngineOptions
 from app.models_api import StatusResponse
 from app.proc_utils import cancel_task
-from app.sources import SourceResolver
+from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
 
-
-@dataclass(frozen=True)
-class EngineOptions:
-    """Optional test/override hooks for StreamEngine."""
-
-    config: EngineConfig = EngineConfig()
-    subprocess_factory: SubprocessFactory = default_subprocess_factory
-    now_fn: Callable[[], datetime] | None = None
-    mono_fn: Callable[[], float] = time.monotonic
-    rng: random.Random | None = None
-
-
-@dataclass(frozen=True)
-class EngineDeps:
-    """Injected dependencies for StreamEngine."""
-
-    db: Database
-    resolver: SourceResolver
-    local_tz: ZoneInfo
-    timezone_name: str
-    stream_url: str
-    options: EngineOptions = EngineOptions()
+__all__ = ["EngineDeps", "EngineOptions", "StreamEngine"]
 
 
 @dataclass
@@ -67,10 +41,12 @@ class StreamEngine:
     def __init__(self, deps: EngineDeps) -> None:
         """Initialize dormant engine without spawning any subprocesses."""
         self._deps = deps
+        deps.resolver.metadata.attach_store(deps.db.metadata)
         self._encoder = OutputEncoder(deps.options.subprocess_factory)
         self._mixer = PcmMixer()
         self._ctrl = self._build_controller(deps)
         self._tasks = _EngineTasks()
+        self.upcoming = self._build_upcoming(deps)
 
     def _build_controller(self, deps: EngineDeps) -> PlaybackController:
         """Assemble PlaybackController and its collaborators."""
@@ -92,6 +68,25 @@ class StreamEngine:
             ClockPair(self._now, opts.mono_fn),
         )
         return PlaybackController(ctrl_deps)
+
+    def _build_upcoming(self, deps: EngineDeps) -> UpcomingService:
+        """Assemble UpcomingService bound to engine runtime, lock, and hooks."""
+        hooks = EngineHooks(
+            active_fn=lambda: self._ctrl.active,
+            state_fn=lambda: self._ctrl.state,
+            skip_active_slot_fn=self.skip_slot,
+            overrun_cap_sec=deps.options.config.retries.overrun_cap_sec,
+        )
+        ctx = UpcomingContext(
+            db=deps.db,
+            resolver=deps.resolver,
+            planner=self._ctrl.planner,
+            runtime=self._ctrl.runtime,
+            lock=self._tasks.lock,
+            clocks=self._ctrl.clocks,
+            hooks=hooks,
+        )
+        return UpcomingService(ctx)
 
     def _now(self) -> datetime:
         """Return current timezone-aware local datetime."""
@@ -208,6 +203,7 @@ class StreamEngine:
         """Immediately crossfade live stream when active program changes."""
         async with self._tasks.lock:
             self._ctrl.runtime.reset_for_program_switch()
+            self._ctrl.planner.picker.clear_all_slot_choices()
             if (
                 self._encoder.listener_count == 0
                 or self._ctrl.state == "dormant"

@@ -397,3 +397,118 @@ body.is-resizing, body.is-resizing * {
   white-space: nowrap;
   font-size: 0.8rem;
 }
+.upcoming-modal {
+  width: min(760px, 100%);
+}
+.upcoming-probing {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 0.84rem;
+}
+.upcoming-current {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.08);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.upcoming-now-lbl {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.upcoming-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 54vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.upcoming-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.upcoming-row-cur {
+  background: rgba(15, 23, 42, 0.7);
+}
+.upcoming-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.upcoming-idx {
+  width: 28px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.upcoming-time-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 66px;
+}
+.upcoming-time {
+  font-weight: 600;
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+.upcoming-dur {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.upcoming-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.upcoming-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+.upcoming-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.upcoming-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.btn-icon {
+  padding: 4px 7px;
+  font-size: 0.84rem;
+  line-height: 1.1;
+}
+.badge-file {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.badge-radio {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+.badge-podcast {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+}

@@ -98,6 +98,14 @@ CREATE TABLE IF NOT EXISTS song_votes (
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (program_id, file_path)
 );
+
+CREATE TABLE IF NOT EXISTS file_metadata (
+    file_path    TEXT PRIMARY KEY,
+    mtime_ns     INTEGER NOT NULL,
+    file_size    INTEGER NOT NULL,
+    duration_sec REAL,
+    updated_at   TEXT NOT NULL
+);
 """
 
 TAGESSCHAU_URL = (

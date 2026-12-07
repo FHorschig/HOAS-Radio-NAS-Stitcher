@@ -1,8 +1,11 @@
 import asyncio
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from app.models import ProgramSlot, Source
+from app.config import AppConfig
+from app.db import Database
+from app.models import ProgramSlot, ProgramSlotInput, ProgramUpdate, Source
 
 HTTP_OK = 200
 HTTP_CREATED = 201
@@ -21,6 +24,31 @@ def berlin_dt(
 ) -> datetime:
     """Construct a timezone-aware Europe/Berlin datetime."""
     return datetime(year, month, day, hour, minute, tzinfo=BERLIN_TZ)
+
+
+def make_test_config(tmp_path: Path, media: Path) -> AppConfig:
+    """Create isolated AppConfig pointing at tmp_path/data and media."""
+    opts = tmp_path / "options.json"
+    return AppConfig(
+        data_dir=tmp_path / "data",
+        media_dir=media,
+        options_file=opts,
+        timezone="Europe/Berlin",
+        lan_host="127.0.0.1",
+        supervisor_token=None,
+    )
+
+
+def update_program_slots(db: Database, slot: ProgramSlotInput) -> None:
+    """Replace active program slots with a single slot."""
+    prog = db.get_active_program()
+    payload = ProgramUpdate(
+        name=prog.name,
+        default_source_id=prog.default_source_id,
+        fallback_source_id=prog.fallback_source_id,
+        slots=[slot],
+    )
+    db.update_program(prog.id, payload)
 
 
 def make_source(

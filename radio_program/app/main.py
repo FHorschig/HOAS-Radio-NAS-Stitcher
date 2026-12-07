@@ -17,6 +17,7 @@ from app.routes import cast as cast_routes
 from app.routes import programs as program_routes
 from app.routes import sources as source_routes
 from app.routes import stream as stream_routes
+from app.routes import upcoming as upcoming_routes
 from app.routes.deps import AppServices
 from app.sources import SourceResolver
 
@@ -46,6 +47,7 @@ def _mount_ingress_routes(app: FastAPI) -> None:
         program_routes.router,
         source_routes.router,
         stream_routes.api_router,
+        upcoming_routes.router,
         stream_routes.public_router,
         cast_routes.router,
     ):
