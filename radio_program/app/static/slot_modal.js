@@ -4,7 +4,8 @@ import { buildSourcesSection } from "./slot_sources.js";
 
 export function renderSlotModal(root, state, actions) {
   const idx = state.modal.slotIndex;
-  const orig = state.editorProgram.slots[idx];
+  const orig =
+    idx >= 0 ? state.editorProgram.slots[idx] : state.modal.newSlot;
   const draft = cloneSlot(orig);
   let errText = "";
 
@@ -179,12 +180,16 @@ function buildEndOnEpCheckbox(draft) {
 }
 
 function buildFooterButtons(draft, idx, actions, onError) {
+  const delBtn =
+    idx >= 0
+      ? el("button", {
+          className: "btn-danger",
+          text: t("slot_delete"),
+          onClick: () => actions.deleteSlot(idx),
+        })
+      : el("span");
   return el("div", { className: "toolbar" }, [
-    el("button", {
-      className: "btn-danger",
-      text: t("slot_delete"),
-      onClick: () => actions.deleteSlot(idx),
-    }),
+    delBtn,
     el("div", { className: "row" }, [
       el("button", { text: t("cancel"), onClick: actions.closeModal }),
       el("button", {
@@ -222,7 +227,7 @@ function validateAndSaveSlot(draft, idx, actions, onError) {
     repeat_hourly: draft.repeat_hourly,
     weekdays: draft.weekdays,
     end_on_episode_conclude: draft.end_on_episode_conclude,
-    sort_order: draft.sort_order ?? idx,
+    sort_order: draft.sort_order ?? (idx >= 0 ? idx : 0),
     source_ids: draft.source_ids,
   });
 }

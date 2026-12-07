@@ -13,6 +13,7 @@ export function renderEditorView(root, state, actions) {
   root.appendChild(buildTopToolbar(actions));
   root.appendChild(buildSettingsForm(prog, state.sources, actions));
   const timelineBox = el("section", { className: "timeline-panel" });
+  root.appendChild(timelineBox);
   const defSrc = state.sources.find((s) => s.id === prog.default_source_id);
   renderTimeline(timelineBox, {
     slots: prog.slots,
@@ -22,9 +23,7 @@ export function renderEditorView(root, state, actions) {
     onCreateSlot: actions.createSlotAt,
     onSelectSlot: actions.openSlotModal,
     onUpdateSlotTime: actions.updateSlotTime,
-    onFinishDrag: actions.renderMainOnly,
   });
-  root.appendChild(timelineBox);
 }
 
 function buildTopToolbar(actions) {

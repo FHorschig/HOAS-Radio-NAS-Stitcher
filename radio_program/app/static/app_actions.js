@@ -87,7 +87,7 @@ function buildSlotActions(state, render) {
         return;
       }
       const endMin = Math.min(1440, startMin + 15);
-      state.editorProgram.slots.push({
+      const newSlot = {
         id: null,
         name: "Slot",
         enabled: true,
@@ -99,11 +99,8 @@ function buildSlotActions(state, render) {
         end_on_episode_conclude: true,
         sort_order: state.editorProgram.slots.length,
         source_ids: [defId],
-      });
-      state.modal = {
-        kind: "slot",
-        slotIndex: state.editorProgram.slots.length - 1,
       };
+      state.modal = { kind: "slot", slotIndex: -1, newSlot };
       render.modal();
     },
     openSlotModal: (slotIndex) => {
@@ -115,16 +112,21 @@ function buildSlotActions(state, render) {
       if (slot) {
         slot.start_minute = startMin;
         slot.end_minute = endMin;
-        render.main();
       }
     },
     saveSlot: (idx, updated) => {
-      state.editorProgram.slots[idx] = updated;
+      if (idx < 0) {
+        state.editorProgram.slots.push(updated);
+      } else {
+        state.editorProgram.slots[idx] = updated;
+      }
       state.modal = null;
       render.all();
     },
     deleteSlot: (idx) => {
-      state.editorProgram.slots.splice(idx, 1);
+      if (idx >= 0) {
+        state.editorProgram.slots.splice(idx, 1);
+      }
       state.modal = null;
       render.all();
     },
