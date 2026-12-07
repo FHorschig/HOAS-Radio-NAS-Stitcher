@@ -1,5 +1,6 @@
 -r requirements.txt
 pychromecast
+tzdata; sys_platform == "win32"
 pytest
 pytest-asyncio
 pytest-timeout
