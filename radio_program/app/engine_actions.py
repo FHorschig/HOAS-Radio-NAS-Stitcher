@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,6 +14,9 @@ from app.errors import ApiError
 from app.models import ProgramDetail
 from app.proc_utils import build_file_input_cmd, build_http_input_cmd
 from app.scheduler import matching_slots
+
+LOGGER = logging.getLogger(__name__)
+MAX_ERR_DETAIL_LEN = 240
 
 
 @dataclass(frozen=True)
@@ -136,3 +140,22 @@ def mark_overlapping_skipped(
         skipped.add(active.plan.details.slot_match.instance_key)
     for match in matching_slots(program.slots, now_dt):  # type: ignore[arg-type]
         skipped.add(match.instance_key)
+
+
+def record_worker_failure(
+    runtime: EngineRuntime,
+    active: ActivePlayback,
+    error_code: str,
+) -> None:
+    """Log FFmpeg stderr lines and expose concise detail in status."""
+    tail = " | ".join(list(active.worker.status.stderr_lines)[-2:])
+    LOGGER.warning(
+        "Playback failure %s for source=%s target=%s rc=%s stderr=%s",
+        error_code,
+        active.plan.source.id,
+        active.plan.media_target,
+        active.worker.proc.returncode,
+        tail,
+    )
+    detail = f"{active.plan.title}: {tail}" if tail else active.plan.title
+    runtime.set_error(error_code, detail[:MAX_ERR_DETAIL_LEN])

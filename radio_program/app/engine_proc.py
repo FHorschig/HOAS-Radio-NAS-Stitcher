@@ -171,7 +171,7 @@ class InputWorker:
         if self.proc.returncode is not None:
             return self.proc.returncode
         try:
-            return await asyncio.wait_for(self.proc.wait(), timeout=0.5)
+            return await asyncio.wait_for(self.proc.wait(), timeout=2.0)
         except asyncio.TimeoutError:
             return None
 

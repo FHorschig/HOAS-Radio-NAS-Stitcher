@@ -1,13 +1,54 @@
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-from app.engine_state import TrackDetails, TrackPlan
+from app.db import Database
+from app.engine_state import PlanOutcome, TrackDetails, TrackPlan
 from app.models import Source
-from app.scheduler import SlotCandidate, SlotMatch
+from app.scheduler import EpisodeInfo, SlotCandidate, SlotMatch
 from app.selector import TrackQueueManager
 from app.sources import SourceResolver
 from app.sources_media import SourceResolveError
+from app.sources_rss import RssFetchError
 
 PlanResult = tuple[TrackPlan | None, tuple[str | None, str | None]]
+
+
+def merge_fallback_outcome(
+    default_out: PlanOutcome,
+    fallback_out: PlanOutcome,
+) -> PlanOutcome:
+    """Combine default miss/error metadata with fallback TrackPlan outcome."""
+    return PlanOutcome(
+        plan=fallback_out.plan,
+        status_note_code=(
+            default_out.status_note_code or fallback_out.status_note_code
+        ),
+        error_code=default_out.error_code or fallback_out.error_code,
+        error_detail=default_out.error_detail or fallback_out.error_detail,
+    )
+
+
+def to_plan_outcome(result: PlanResult) -> PlanOutcome:
+    """Convert TrackPlanBuilder result tuple to PlanOutcome."""
+    plan, err = result
+    return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])
+
+
+@dataclass
+class SlotEvalState:
+    """Internal accumulator while evaluating sources in a slot."""
+
+    candidates: list[SlotCandidate] = field(default_factory=list)
+    had_error: bool = False
+    error_code: str | None = None
+    error_detail: str | None = None
+
+    def record_error(self, code: str | None, detail: str | None) -> None:
+        """Record a source evaluation or startup error."""
+        self.had_error = True
+        self.error_code = code
+        self.error_detail = detail
 
 
 class TrackPlanBuilder:
@@ -31,20 +72,36 @@ class TrackPlanBuilder:
     ) -> PlanResult:
         """Build a TrackPlan for radio, file, or podcast candidate."""
         src = cand.source
-        if src.type == "podcast" and cand.episode is not None:
-            ep = cand.episode
-            details = TrackDetails(
-                episode=ep,
-                slot_match=slot_match,
-                on_fallback=on_fallback,
-                duration_sec=ep.duration_sec,
+        if src.type == "podcast":
+            return self._build_podcast(
+                src, cand.episode, slot_match, on_fallback
             )
-            return TrackPlan(src, ep.url, True, ep.title, details), (None, None)
         if src.type == "file":
             return await self._build_file(
                 program_id, src, slot_match, on_fallback
             )
         return await self._build_radio(src, slot_match, on_fallback)
+
+    def _build_podcast(
+        self,
+        source: Source,
+        episode: EpisodeInfo | None,
+        slot_match: SlotMatch | None,
+        on_fallback: bool,
+    ) -> PlanResult:
+        """Build a direct enclosure TrackPlan or fail if no episode resolved."""
+        if episode is None:
+            return None, ("no_eligible_episodes", source.name)
+        details = TrackDetails(
+            episode=episode,
+            slot_match=slot_match,
+            on_fallback=on_fallback,
+            duration_sec=episode.duration_sec,
+        )
+        return (
+            TrackPlan(source, episode.url, True, episode.title, details),
+            (None, None),
+        )
 
     async def _build_file(
         self,
@@ -90,3 +147,81 @@ class TrackPlanBuilder:
             return await self._resolver.list_nas_files(source.path or "")
         except SourceResolveError:
             return []
+
+
+class SlotSourceEvaluator:
+    """Evaluates playability of slot and standalone podcast sources."""
+
+    def __init__(
+        self,
+        db: Database,
+        resolver: SourceResolver,
+        builder: TrackPlanBuilder,
+    ) -> None:
+        """Store database, resolver, and plan builder dependencies."""
+        self._db = db
+        self._resolver = resolver
+        self._builder = builder
+
+    async def evaluate_slot(
+        self,
+        program_id: str,
+        match: SlotMatch,
+        now: datetime,
+        failed_sources: set[str],
+    ) -> SlotEvalState:
+        """Check playability of every non-failed source in a slot."""
+        state = SlotEvalState()
+        for src_id in match.slot.source_ids:
+            if src_id in failed_sources:
+                state.had_error = True
+                continue
+            source = await self._db.run(self._db.get_source, src_id)
+            if source is not None:
+                await self._append_candidate(program_id, source, now, state)
+        return state
+
+    async def _append_candidate(
+        self,
+        program_id: str,
+        source: Source,
+        now: datetime,
+        state: SlotEvalState,
+    ) -> None:
+        """Evaluate one source and append its SlotCandidate to state."""
+        if source.type == "podcast":
+            await self._eval_podcast(program_id, source, now, state)
+            return
+        if source.type == "file":
+            files = await self._builder.list_files_safe(source)
+            state.candidates.append(SlotCandidate(source, bool(files)))
+            return
+        state.candidates.append(SlotCandidate(source, True))
+
+    async def _eval_podcast(
+        self,
+        program_id: str,
+        source: Source,
+        now: datetime,
+        state: SlotEvalState,
+    ) -> None:
+        """Evaluate a podcast source against played GUIDs and date filter."""
+        try:
+            cand = await self.fetch_podcast_candidate(program_id, source, now)
+        except RssFetchError as exc:
+            state.record_error(exc.code, exc.detail)
+            cand = SlotCandidate(source, False)
+        state.candidates.append(cand)
+
+    async def fetch_podcast_candidate(
+        self,
+        program_id: str,
+        source: Source,
+        now: datetime,
+    ) -> SlotCandidate:
+        """Fetch eligible episodes and wrap the top episode as candidate."""
+        played = await self._db.run(
+            self._db.history.get_played_guids, program_id, source.id
+        )
+        eps = await self._resolver.get_eligible_episodes(source, played, now)
+        return SlotCandidate(source, bool(eps), eps[0] if eps else None)

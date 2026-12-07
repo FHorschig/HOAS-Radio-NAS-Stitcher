@@ -21,6 +21,15 @@ def seed_if_empty(conn: sqlite3.Connection, now: str) -> None:
     _seed_program_and_settings(conn, now)
 
 
+def backfill_seed_urls(conn: sqlite3.Connection, now: str) -> None:
+    """Populate missing seed URLs on older existing databases."""
+    conn.execute(
+        "UPDATE sources SET url = ?, updated_at = ? "
+        "WHERE id = 'ard_0630' AND (url IS NULL OR TRIM(url) = '')",
+        (db_schema.ARD_0630_URL, now),
+    )
+
+
 def _seed_program_and_settings(conn: sqlite3.Connection, now: str) -> None:
     """Insert default Standardprogramm and initial settings rows."""
     conn.execute(

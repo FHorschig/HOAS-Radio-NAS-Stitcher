@@ -1,9 +1,14 @@
 import random
-from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.db import Database
-from app.engine_plan_builder import TrackPlanBuilder
+from app.engine_plan_builder import (
+    SlotEvalState,
+    SlotSourceEvaluator,
+    TrackPlanBuilder,
+    merge_fallback_outcome,
+    to_plan_outcome,
+)
 from app.engine_state import PlanOutcome
 from app.models import ProgramDetail, Source
 from app.scheduler import SlotCandidate, SlotMatch, active_slot_matches
@@ -12,22 +17,6 @@ from app.sources import SourceResolver
 from app.sources_rss import RssFetchError
 
 __all__ = ["PlanOutcome", "PlaybackPlanner"]
-
-
-@dataclass
-class _SlotEvalState:
-    """Internal accumulator while evaluating sources in a slot."""
-
-    candidates: list[SlotCandidate] = field(default_factory=list)
-    had_error: bool = False
-    error_code: str | None = None
-    error_detail: str | None = None
-
-    def record_error(self, code: str | None, detail: str | None) -> None:
-        """Record a source evaluation or startup error."""
-        self.had_error = True
-        self.error_code = code
-        self.error_detail = detail
 
 
 class PlaybackPlanner:
@@ -45,6 +34,7 @@ class PlaybackPlanner:
         self._rng = rng if rng is not None else random.Random()
         self.picker = TrackQueueManager(self._rng)
         self._builder = TrackPlanBuilder(resolver, self.picker)
+        self._eval = SlotSourceEvaluator(db, resolver, self._builder)
 
     async def resolve_next(
         self,
@@ -61,16 +51,21 @@ class PlaybackPlanner:
             )
             if outcome.plan is not None or outcome.error_code is not None:
                 return outcome
-            return await self._resolve_default_with_note(program, outcome)
-        return await self.resolve_default_or_fallback(program, failed_sources)
+            return await self._resolve_default_with_note(program, outcome, now)
+        return await self.resolve_default_or_fallback(
+            program, failed_sources, now
+        )
 
     async def _resolve_default_with_note(
         self,
         program: ProgramDetail,
         slot_outcome: PlanOutcome,
+        now: datetime,
     ) -> PlanOutcome:
         """Play default source while preserving a clean-0-match slot note."""
-        default_out = await self.resolve_default_or_fallback(program, set())
+        default_out = await self.resolve_default_or_fallback(
+            program, set(), now
+        )
         return PlanOutcome(
             plan=default_out.plan,
             completed_slot_key=slot_outcome.completed_slot_key,
@@ -87,79 +82,16 @@ class PlaybackPlanner:
         failed_sources: set[str],
     ) -> PlanOutcome:
         """Resolve one scheduled slot across its multi-source collection."""
-        state = await self._evaluate_slot_sources(
+        state = await self._eval.evaluate_slot(
             program.id, match, now, failed_sources
         )
         return await self._pick_slot_plan(program, match, state, failed_sources)
-
-    async def _evaluate_slot_sources(
-        self,
-        program_id: str,
-        match: SlotMatch,
-        now: datetime,
-        failed_sources: set[str],
-    ) -> _SlotEvalState:
-        """Check playability of every non-failed source in a slot."""
-        state = _SlotEvalState()
-        for src_id in match.slot.source_ids:
-            if src_id in failed_sources:
-                state.had_error = True
-                continue
-            source = await self._db.run(self._db.get_source, src_id)
-            if source is not None:
-                await self._append_candidate(program_id, source, now, state)
-        return state
-
-    async def _append_candidate(
-        self,
-        program_id: str,
-        source: Source,
-        now: datetime,
-        state: _SlotEvalState,
-    ) -> None:
-        """Evaluate one source and append its SlotCandidate to state."""
-        if source.type == "podcast":
-            await self._eval_podcast(program_id, source, now, state)
-            return
-        if source.type == "file":
-            files = await self._builder.list_files_safe(source)
-            state.candidates.append(SlotCandidate(source, bool(files)))
-            return
-        state.candidates.append(SlotCandidate(source, True))
-
-    async def _eval_podcast(
-        self,
-        program_id: str,
-        source: Source,
-        now: datetime,
-        state: _SlotEvalState,
-    ) -> None:
-        """Evaluate a podcast source against played GUIDs and date filter."""
-        try:
-            cand = await self._fetch_podcast_candidate(program_id, source, now)
-        except RssFetchError as exc:
-            state.record_error(exc.code, exc.detail)
-            cand = SlotCandidate(source, False)
-        state.candidates.append(cand)
-
-    async def _fetch_podcast_candidate(
-        self,
-        program_id: str,
-        source: Source,
-        now: datetime,
-    ) -> SlotCandidate:
-        """Fetch eligible episodes and wrap the top episode as a candidate."""
-        played = await self._db.run(
-            self._db.history.get_played_guids, program_id, source.id
-        )
-        eps = await self._resolver.get_eligible_episodes(source, played, now)
-        return SlotCandidate(source, bool(eps), eps[0] if eps else None)
 
     async def _pick_slot_plan(
         self,
         program: ProgramDetail,
         match: SlotMatch,
-        state: _SlotEvalState,
+        state: SlotEvalState,
         failed_sources: set[str],
     ) -> PlanOutcome:
         """Pick one playable candidate or handle clean 0-match / fallback."""
@@ -183,7 +115,7 @@ class PlaybackPlanner:
         self,
         program: ProgramDetail,
         match: SlotMatch,
-        state: _SlotEvalState,
+        state: SlotEvalState,
     ) -> PlanOutcome:
         """Decide between clean 0-match completion and fallback on error."""
         if not state.had_error:
@@ -202,26 +134,27 @@ class PlaybackPlanner:
         self,
         program: ProgramDetail,
         failed_sources: set[str],
+        now: datetime | None = None,
     ) -> PlanOutcome:
         """Resolve program default source, falling back on failure or empty."""
-        if program.default_source_id not in failed_sources:
-            out = await self.resolve_source_by_id(
-                program.id, program.default_source_id, on_fallback=False
-            )
-            if out.plan is not None:
-                return out
-            fb = await self.resolve_fallback(program)
-            return PlanOutcome(
-                plan=fb.plan,
-                error_code=out.error_code or fb.error_code,
-                error_detail=out.error_detail or fb.error_detail,
-            )
-        return await self.resolve_fallback(program)
+        if program.default_source_id in failed_sources:
+            return await self.resolve_fallback(program, now)
+        out = await self._resolve_source(
+            program.id, program.default_source_id, False, (None, now)
+        )
+        if out.plan is not None:
+            return out
+        fb = await self.resolve_fallback(program, now)
+        return merge_fallback_outcome(out, fb)
 
-    async def resolve_fallback(self, program: ProgramDetail) -> PlanOutcome:
+    async def resolve_fallback(
+        self,
+        program: ProgramDetail,
+        now: datetime | None = None,
+    ) -> PlanOutcome:
         """Resolve the program's configured fallback source."""
-        return await self.resolve_source_by_id(
-            program.id, program.fallback_source_id, on_fallback=True
+        return await self._resolve_source(
+            program.id, program.fallback_source_id, True, (None, now)
         )
 
     async def resolve_source_by_id(
@@ -232,11 +165,81 @@ class PlaybackPlanner:
         slot_match: SlotMatch | None = None,
     ) -> PlanOutcome:
         """Resolve a single source by ID into a concrete TrackPlan."""
+        return await self._resolve_source(
+            program_id, source_id, on_fallback, (slot_match, None)
+        )
+
+    async def _resolve_source(
+        self,
+        program_id: str,
+        source_id: str,
+        on_fallback: bool,
+        opts: tuple[SlotMatch | None, datetime | None],
+    ) -> PlanOutcome:
+        """Resolve a standalone source by ID (including RSS podcasts)."""
+        slot_match, _ = opts
         source = await self._db.run(self._db.get_source, source_id)
         if source is None:
             return PlanOutcome(error_code="source_not_found")
-        cand = SlotCandidate(source=source, playable=True)
-        plan, err = await self._builder.build(
+        if source.type == "podcast":
+            return await self._resolve_standalone_podcast(
+                program_id, source, on_fallback, opts
+            )
+        return await self._build_direct(
+            program_id, source, on_fallback, slot_match
+        )
+
+    async def _build_direct(
+        self,
+        program_id: str,
+        source: Source,
+        on_fallback: bool,
+        slot_match: SlotMatch | None,
+    ) -> PlanOutcome:
+        """Build TrackPlan directly for file or radio source."""
+        res = await self._builder.build(
+            program_id, SlotCandidate(source, True), slot_match, on_fallback
+        )
+        return to_plan_outcome(res)
+
+    async def _resolve_standalone_podcast(
+        self,
+        program_id: str,
+        source: Source,
+        on_fallback: bool,
+        opts: tuple[SlotMatch | None, datetime | None],
+    ) -> PlanOutcome:
+        """Resolve next eligible podcast episode when used outside a slot."""
+        slot_match, now = opts
+        eff_now = (
+            now if now is not None else datetime.now(self._resolver.local_tz)
+        )
+        cand, err_out = await self._try_podcast_cand(
+            program_id, source, eff_now
+        )
+        if err_out is not None:
+            return err_out
+        assert cand is not None
+        res = await self._builder.build(
             program_id, cand, slot_match, on_fallback
         )
-        return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])
+        return to_plan_outcome(res)
+
+    async def _try_podcast_cand(
+        self,
+        program_id: str,
+        source: Source,
+        now: datetime,
+    ) -> tuple[SlotCandidate | None, PlanOutcome | None]:
+        """Fetch top eligible podcast or return error/note outcome."""
+        try:
+            cand = await self._eval.fetch_podcast_candidate(
+                program_id, source, now
+            )
+        except RssFetchError as exc:
+            return None, PlanOutcome(
+                error_code=exc.code, error_detail=exc.detail
+            )
+        if not cand.playable:
+            return None, PlanOutcome(status_note_code="no_eligible_episodes")
+        return cand, None

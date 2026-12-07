@@ -128,7 +128,7 @@ class PlaybackController:
         error_code: str,
     ) -> None:
         """Record failure, apply 3-error NAS threshold, and switch/fallback."""
-        self.runtime.set_error(error_code, active.plan.title)
+        engine_actions.record_worker_failure(self.runtime, active, error_code)
         if engine_actions.should_retry_nas(
             self.runtime, active, self._deps.cfg.retries.max_nas_errors
         ):
@@ -222,11 +222,12 @@ class PlaybackController:
         """Skip active slot and any overlapping lower-priority slots."""
         active = engine_actions.require_skippable_slot(self.active)
         program = await self._deps.db.run(self._deps.db.get_active_program)
+        now = self._deps.clocks.now_fn()
         engine_actions.mark_overlapping_skipped(
-            self.runtime, program, active, self._deps.clocks.now_fn()
+            self.runtime, program, active, now
         )
         out = await self._deps.planner.resolve_default_or_fallback(
-            program, set()
+            program, set(), now
         )
         await self._apply_outcome(program, out, crossfade=True)
 

@@ -62,10 +62,12 @@ class Database:
 
     def _init_schema(self) -> None:
         """Create tables in WAL mode and seed initial presets if empty."""
+        now = _utc_now_iso()
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(db_schema.SCHEMA_SQL)
-            db_programs.seed_if_empty(conn, _utc_now_iso())
+            db_programs.seed_if_empty(conn, now)
+            db_programs.backfill_seed_urls(conn, now)
 
     async def run(self, fn: Callable[..., T], *args: object) -> T:
         """Execute a synchronous DB method off the asyncio event loop."""
