@@ -1,9 +1,9 @@
 {
-  "versionCode": 10,
-  "versionName": "1.0.9",
-  "apkFile": "RadioProgram-v1.0.9-debug.apk",
-  "sha256": "38c34fe19fb9fc034be8cd731dfa93dd2f5451e9d5470471a3861a9a45deede4",
+  "versionCode": 11,
+  "versionName": "1.0.10",
+  "apkFile": "RadioProgram-v1.0.10-debug.apk",
+  "sha256": "d5e702a74ae17c4c3f7790908a9690e98a4921870adb23234ab007a8c11fceab",
   "sizeBytes": 33579708,
-  "commit": "60cf9cf",
-  "notes": "Adds portable JSON export & import for programs and sources (all programs or single program), deduplicating sources by normalized URL/path and skipping device-local folders across HAOS and Android."
+  "commit": "4d59b4a",
+  "notes": "Bakes in the read-only GitHub updater token at build time (BuildConfig.GITHUB_UPDATE_TOKEN) so in-app update checks and APK downloads work out of the box without manual token entry."
 }
