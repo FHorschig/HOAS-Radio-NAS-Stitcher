@@ -4,6 +4,7 @@ import android.content.Context
 import com.fhorschig.radioprogram.media.HttpFetcher
 import com.fhorschig.radioprogram.media.SafMediaLibrary
 import com.fhorschig.radioprogram.playback.PlaybackEngine
+import com.fhorschig.radioprogram.update.AppUpdater
 import uniffi.radio_core.RadioCore
 import java.io.File
 
@@ -14,6 +15,7 @@ class AppContainer(context: Context) {
     val core: RadioCore = RadioCore.open(dbFile.absolutePath, null)
     val library: SafMediaLibrary = SafMediaLibrary(appContext, core)
     val fetcher: HttpFetcher = HttpFetcher()
+    val updater: AppUpdater = AppUpdater(appContext)
     val playbackEngine: PlaybackEngine = PlaybackEngine(
         context = appContext,
         core = core,

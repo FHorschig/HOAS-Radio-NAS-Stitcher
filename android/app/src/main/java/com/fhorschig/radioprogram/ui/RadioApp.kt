@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Card
@@ -79,6 +80,7 @@ fun RadioApp(container: AppContainer) {
     val core = container.core
     val engine = container.playbackEngine
     val library = container.library
+    val updater = container.updater
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -91,6 +93,7 @@ fun RadioApp(container: AppContainer) {
     var sources by remember { mutableStateOf<List<Source>>(emptyList()) }
     var editingProgram by remember { mutableStateOf<ProgramDetail?>(null) }
     var showUpcoming by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
 
     val strings = Strings.forLang(lang)
 
@@ -169,6 +172,12 @@ fun RadioApp(container: AppContainer) {
                     }) {
                         Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
                         Text(" ${strings.upcomingBtn}")
+                    }
+                    IconButton(onClick = { showUpdateDialog = true }) {
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = strings.updateTitle,
+                        )
                     }
                     TextButton(onClick = {
                         val nextLang = if (lang == "de") "en" else "de"
@@ -370,6 +379,14 @@ fun RadioApp(container: AppContainer) {
                 val ws = e.slotWindowStart ?: return@UpcomingSheet
                 engine.skipFutureSlot(sid, ws)
             },
+        )
+    }
+
+    if (showUpdateDialog) {
+        UpdateDialog(
+            strings = strings,
+            updater = updater,
+            onDismiss = { showUpdateDialog = false },
         )
     }
 }
