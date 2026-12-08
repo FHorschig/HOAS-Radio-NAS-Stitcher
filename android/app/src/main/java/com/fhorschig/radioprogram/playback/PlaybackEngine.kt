@@ -3,6 +3,7 @@ package com.fhorschig.radioprogram.playback
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -10,9 +11,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.fhorschig.radioprogram.media.HttpFetcher
 import com.fhorschig.radioprogram.media.SafMediaLibrary
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,6 +81,7 @@ private data class ResolvedEnv(
     val sourceErrors: Map<String, String>,
 )
 
+@OptIn(UnstableApi::class)
 class PlaybackEngine(
     private val context: Context,
     val core: RadioCore,
@@ -82,20 +89,40 @@ class PlaybackEngine(
     val fetcher: HttpFetcher,
 ) {
     companion object {
+        private const val TAG = "PlaybackEngine"
         private const val OVERRUN_CAP_SEC = 1800.0
         private const val FALLBACK_RETRY_MS = 30_000L
         private const val SILENT_RETRY_MS = 5_000L
         private const val RADIO_HEARTBEAT_SEC = 30.0
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Unhandled playback coroutine error", throwable)
+        _uiState.value = _uiState.value.copy(
+            state = UiStreamState.ERROR,
+            errorCode = "playback_error",
+            errorDetail = throwable.message ?: throwable.javaClass.simpleName,
+        )
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
     private val _upcoming = MutableStateFlow<ProjectionResult?>(null)
     val upcoming: StateFlow<ProjectionResult?> = _upcoming.asStateFlow()
 
+    private val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(HttpFetcher.USER_AGENT)
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(10_000)
+        .setReadTimeoutMs(15_000)
+
     val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(
+            DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
+        )
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -165,20 +192,27 @@ class PlaybackEngine(
     }
 
     fun startPlayback() {
-        ContextCompat.startForegroundService(
-            context,
-            Intent(context, RadioPlaybackService::class.java),
-        )
+        val startIntent = Intent(context, RadioPlaybackService::class.java).apply {
+            action = RadioPlaybackService.ACTION_START
+        }
+        runCatching { ContextCompat.startForegroundService(context, startIntent) }
+            .onFailure { Log.w(TAG, "Failed to start foreground service", it) }
         scope.launch {
-            core.clearFailedSources()
+            withContext(Dispatchers.IO) { runCatching { core.clearFailedSources() } }
             switchToPlanned(crossfade = false)
             startTickLoop()
         }
     }
 
-    fun stopPlayback() {
+    fun stopPlayback(notifyService: Boolean = true) {
         tickJob?.cancel()
         tickJob = null
+        if (notifyService) {
+            val stopIntent = Intent(context, RadioPlaybackService::class.java).apply {
+                action = RadioPlaybackService.ACTION_STOP
+            }
+            runCatching { context.startService(stopIntent) }
+        }
         scope.launch {
             finalizeHistory(cleanEof = false)
             player.stop()

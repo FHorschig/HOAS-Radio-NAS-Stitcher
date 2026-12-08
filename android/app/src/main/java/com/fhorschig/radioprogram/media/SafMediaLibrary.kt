@@ -76,7 +76,8 @@ class SafMediaLibrary(
         prefix: String,
         out: MutableList<LocalAudioFile>,
     ) {
-        val children = dir.listFiles().sortedBy { it.name.orEmpty().lowercase() }
+        val raw = runCatching { dir.listFiles() }.getOrNull() ?: return
+        val children = raw.sortedBy { it.name.orEmpty().lowercase() }
         for (child in children) {
             val name = child.name ?: continue
             if (name.startsWith(".")) continue
