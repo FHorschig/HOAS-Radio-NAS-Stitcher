@@ -28,6 +28,7 @@ fn file_stem(file_path: &str) -> String {
 }
 
 pub fn build_item_for_candidate(
+    db: &RadioDb,
     picker: &TrackQueueManager,
     program_id: &str,
     cand: &SlotCandidate,
@@ -57,12 +58,23 @@ pub fn build_item_for_candidate(
                 slot_match,
                 on_fallback,
                 duration_sec,
+                resume_position_sec: 0.0,
             })
         }
         SourceType::Podcast => {
             let Some(ep) = cand.episode.clone() else {
                 return Err(("no_eligible_episodes", cand.source.name.clone()));
             };
+            let mut resume = db
+                .get_podcast_progress(program_id.into(), cand.source.id.clone(), ep.guid.clone())
+                .ok()
+                .flatten()
+                .unwrap_or(0.0);
+            if let Some(d) = ep.duration_sec {
+                if d > 5.0 && resume >= d - 5.0 {
+                    resume = 0.0;
+                }
+            }
             Ok(PlaybackItem {
                 source: cand.source.clone(),
                 media_target: ep.url.clone(),
@@ -73,6 +85,7 @@ pub fn build_item_for_candidate(
                 episode: Some(ep),
                 slot_match,
                 on_fallback,
+                resume_position_sec: resume,
             })
         }
         SourceType::Radio => {
@@ -90,6 +103,7 @@ pub fn build_item_for_candidate(
                 slot_match,
                 on_fallback,
                 duration_sec: None,
+                resume_position_sec: 0.0,
             })
         }
     }
@@ -163,7 +177,7 @@ pub fn resolve_standalone_source(
             episode: None,
         },
     };
-    match build_item_for_candidate(picker, program_id, &cand, slot_match, on_fallback, env) {
+    match build_item_for_candidate(db, picker, program_id, &cand, slot_match, on_fallback, env) {
         Ok(item) => NextPlayDecision {
             item: Some(item),
             completed_slot_key: None,

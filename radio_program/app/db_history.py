@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
+from app import db_progress
+from app.db_progress import PodcastProgressRecord
 from app.errors import ApiError
 from app.models_api import (
     MusicPlayCountEntry,
@@ -126,7 +128,7 @@ class HistoryStore:
             )
 
     def record_podcast(self, record: PodcastPlayedRecord) -> None:
-        """Idempotently record a played podcast episode for a program."""
+        """Idempotently record a played podcast episode and clear progress."""
         now = _utc_now_iso()
         with self._lock, self._connect() as conn:
             conn.execute(
@@ -143,6 +145,30 @@ class HistoryStore:
                     record.published_at,
                     now,
                 ),
+            )
+            db_progress.delete_progress_row(
+                conn,
+                record.program_id,
+                record.source_id,
+                record.episode_guid,
+            )
+
+    def upsert_podcast_progress(self, record: PodcastProgressRecord) -> None:
+        """Persist mid-episode playback position for a podcast episode."""
+        now = _utc_now_iso()
+        with self._lock, self._connect() as conn:
+            db_progress.upsert_progress_row(conn, record, now)
+
+    def get_podcast_progress(
+        self,
+        program_id: str,
+        source_id: str,
+        episode_guid: str,
+    ) -> float:
+        """Return resumable position_sec or 0.0 if played/missing."""
+        with self._connect() as conn:
+            return db_progress.fetch_progress_sec(
+                conn, program_id, source_id, episode_guid
             )
 
     def get_played_guids(self, program_id: str, source_id: str) -> set[str]:

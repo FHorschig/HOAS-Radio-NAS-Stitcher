@@ -2,6 +2,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.core_bridge import rc
+from app.db import Database
+from app.db_history import PodcastPlayedRecord
+from app.db_progress import PodcastProgressRecord
+from app.proc_utils import build_http_input_cmd
 from app.sources_media import parse_m3u_text, parse_pls_text
 from app.sources_rss import parse_itunes_duration, parse_rss_xml
 
@@ -10,6 +14,7 @@ HLS_URL = "https://example.com/live/master.m3u8"
 SIX_SOURCES = 6
 FIVE_ITEMS = 5
 DURATION_90 = 90.0
+RESUME_POS = 125.5
 
 
 def test_python_delegates_playlist_and_rss_to_rust() -> None:
@@ -52,3 +57,27 @@ def test_rust_radiocore_sqlite_and_projection(tmp_path: Path) -> None:
     )
     assert len(proj.items) == FIVE_ITEMS
     assert proj.items[0].can_reorder
+
+
+def test_haos_podcast_progress_and_resume_cmd(tmp_path: Path) -> None:
+    """HAOS DB persists podcast progress, clears on played, and builds -ss."""
+    db = Database(tmp_path / "haos.db")
+    rec = PodcastProgressRecord(
+        "standardprogramm", "ard_0630", "ep-1", RESUME_POS, 600.0
+    )
+    db.history.upsert_podcast_progress(rec)
+    assert (
+        db.history.get_podcast_progress("standardprogramm", "ard_0630", "ep-1")
+        == RESUME_POS
+    )
+    cmd = build_http_input_cmd("https://cdn.example.com/ep1.mp3", RESUME_POS)
+    assert "-ss" in cmd and "125.50" in cmd
+
+    played = PodcastPlayedRecord(
+        "standardprogramm", "ard_0630", "ep-1", "Ep 1", None, None
+    )
+    db.history.record_podcast(played)
+    assert (
+        db.history.get_podcast_progress("standardprogramm", "ard_0630", "ep-1")
+        == 0.0
+    )

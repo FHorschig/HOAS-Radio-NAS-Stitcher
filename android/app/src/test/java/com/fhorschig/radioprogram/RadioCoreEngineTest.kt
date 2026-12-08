@@ -142,4 +142,65 @@ class RadioCoreEngineTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun podcastProgressPersistsAndResumesUnlessSkipped() {
+        val dbFile = File.createTempFile("radio_pod_progress_", ".db")
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 11u)
+            core.updateProgram(
+                "standardprogramm",
+                ProgramUpdateInput(
+                    name = "Standardprogramm",
+                    defaultSourceId = "ard_0630",
+                    fallbackSourceId = "br3_live",
+                    crossfadeMs = 500,
+                    slots = emptyList(),
+                ),
+            )
+            val ep = EpisodeInfo(
+                guid = "ep-resume-1",
+                title = "0630 Episode",
+                url = "https://cdn.example.com/0630.mp3",
+                publishedAt = "2026-04-06T06:30:00+02:00",
+                durationSec = 600.0,
+            )
+
+            // Fresh episode starts at 0.0
+            val first = core.resolveNextItem(
+                nowIso = "2026-04-06T08:00:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf("ard_0630" to listOf(ep)),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertEquals(0.0, first.resumePositionSec, 0.01)
+
+            // Persist mid-episode progress -> next resolve resumes at saved timestamp
+            core.upsertPodcastProgress("standardprogramm", "ard_0630", ep.guid, 215.5, 600.0)
+            assertEquals(215.5, core.getPodcastProgress("standardprogramm", "ard_0630", ep.guid)!!, 0.01)
+            val resumed = core.resolveNextItem(
+                nowIso = "2026-04-06T08:10:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf("ard_0630" to listOf(ep)),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertEquals(215.5, resumed.resumePositionSec, 0.01)
+
+            // Skip / mark played -> clears progress and advances to fallback
+            core.recordPodcastPlayed("standardprogramm", "ard_0630", ep.guid, ep.title, ep.url, ep.publishedAt)
+            assertEquals(null, core.getPodcastProgress("standardprogramm", "ard_0630", ep.guid))
+            val afterSkip = core.resolveNextItem(
+                nowIso = "2026-04-06T08:15:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf("ard_0630" to listOf(ep)),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertTrue(afterSkip.onFallback)
+        } finally {
+            dbFile.delete()
+        }
+    }
 }

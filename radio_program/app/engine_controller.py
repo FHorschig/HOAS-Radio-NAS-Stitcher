@@ -222,6 +222,7 @@ class PlaybackController:
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""
         active = engine_actions.require_skippable_slot(self.active)
+        await self._deps.history.on_slot_skipped(active)
         program = await self._deps.db.run(self._deps.db.get_active_program)
         now = self._deps.clocks.now_fn()
         engine_actions.mark_overlapping_skipped(

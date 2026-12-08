@@ -231,6 +231,21 @@ pub fn should_record_played(elapsed_sec: f64, duration_sec: Option<f64>, clean_e
     elapsed_sec >= threshold
 }
 
+#[uniffi::export]
+pub fn should_complete_podcast(
+    position_sec: f64,
+    duration_sec: Option<f64>,
+    clean_eof: bool,
+) -> bool {
+    if clean_eof {
+        return true;
+    }
+    match duration_sec {
+        Some(dur) if dur >= 30.0 => position_sec >= (dur - 15.0).max(0.0),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +283,14 @@ mod tests {
         assert!(!should_record_played(29.0, None, false));
         assert!(should_record_played(30.0, None, false));
         assert!(should_record_played(1.0, Some(90.0), true));
+    }
+
+    #[test]
+    fn podcast_completion_only_on_eof_or_outro() {
+        assert!(!should_complete_podcast(300.0, Some(600.0), false));
+        assert!(!should_complete_podcast(580.0, Some(600.0), false));
+        assert!(should_complete_podcast(585.0, Some(600.0), false));
+        assert!(!should_complete_podcast(120.0, None, false));
+        assert!(should_complete_podcast(5.0, Some(600.0), true));
     }
 }

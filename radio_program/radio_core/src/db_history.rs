@@ -74,6 +74,86 @@ pub fn record_podcast(
             now
         ],
     )?;
+    clear_podcast_progress(conn, program_id, source_id, episode_guid)?;
+    Ok(())
+}
+
+pub fn upsert_podcast_progress(
+    conn: &Connection,
+    program_id: &str,
+    source_id: &str,
+    episode_guid: &str,
+    position_sec: f64,
+    duration_sec: Option<f64>,
+) -> Result<(), CoreError> {
+    let pos = position_sec.max(0.0);
+    if pos < 2.0 {
+        return Ok(());
+    }
+    let now = utc_now_iso();
+    conn.execute(
+        "INSERT INTO podcast_episode_progress \
+         (program_id, source_id, episode_guid, position_sec, duration_sec, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT(program_id, source_id, episode_guid) DO UPDATE SET \
+         position_sec = excluded.position_sec, \
+         duration_sec = COALESCE(excluded.duration_sec, podcast_episode_progress.duration_sec), \
+         updated_at = excluded.updated_at",
+        params![program_id, source_id, episode_guid, pos, duration_sec, now],
+    )?;
+    Ok(())
+}
+
+pub fn get_podcast_progress(
+    conn: &Connection,
+    program_id: &str,
+    source_id: &str,
+    episode_guid: &str,
+) -> Result<Option<f64>, CoreError> {
+    let played: Option<i32> = conn
+        .query_row(
+            "SELECT 1 FROM podcast_played_episodes \
+             WHERE program_id = ?1 AND source_id = ?2 AND episode_guid = ?3",
+            params![program_id, source_id, episode_guid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if played.is_some() {
+        return Ok(None);
+    }
+    let row: Option<(f64, Option<f64>)> = conn
+        .query_row(
+            "SELECT position_sec, duration_sec FROM podcast_episode_progress \
+             WHERE program_id = ?1 AND source_id = ?2 AND episode_guid = ?3",
+            params![program_id, source_id, episode_guid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((pos, dur)) = row else {
+        return Ok(None);
+    };
+    if pos < 2.0 {
+        return Ok(None);
+    }
+    if let Some(d) = dur {
+        if d > 5.0 && pos >= d - 5.0 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(pos))
+}
+
+pub fn clear_podcast_progress(
+    conn: &Connection,
+    program_id: &str,
+    source_id: &str,
+    episode_guid: &str,
+) -> Result<(), CoreError> {
+    conn.execute(
+        "DELETE FROM podcast_episode_progress \
+         WHERE program_id = ?1 AND source_id = ?2 AND episode_guid = ?3",
+        params![program_id, source_id, episode_guid],
+    )?;
     Ok(())
 }
 

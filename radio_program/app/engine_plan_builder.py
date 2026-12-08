@@ -5,7 +5,7 @@ from pathlib import Path
 from app.db import Database
 from app.engine_state import PlanOutcome, TrackDetails, TrackPlan
 from app.models import Source
-from app.scheduler import EpisodeInfo, SlotCandidate, SlotMatch
+from app.scheduler import SlotCandidate, SlotMatch
 from app.selector import TrackQueueManager
 from app.sources import SourceResolver
 from app.sources_media import SourceResolveError
@@ -58,10 +58,12 @@ class TrackPlanBuilder:
         self,
         resolver: SourceResolver,
         picker: TrackQueueManager,
+        db: Database | None = None,
     ) -> None:
-        """Initialize builder with source resolver and track queue manager."""
+        """Initialize builder with resolver, picker, and optional database."""
         self._resolver = resolver
         self.picker = picker
+        self._db = db
 
     async def build(
         self,
@@ -73,8 +75,8 @@ class TrackPlanBuilder:
         """Build a TrackPlan for radio, file, or podcast candidate."""
         src = cand.source
         if src.type == "podcast":
-            return self._build_podcast(
-                src, cand.episode, slot_match, on_fallback
+            return await self._build_podcast(
+                program_id, cand, slot_match, on_fallback
             )
         if src.type == "file":
             return await self._build_file(
@@ -82,24 +84,36 @@ class TrackPlanBuilder:
             )
         return await self._build_radio(src, slot_match, on_fallback)
 
-    def _build_podcast(
+    async def _build_podcast(
         self,
-        source: Source,
-        episode: EpisodeInfo | None,
+        program_id: str,
+        cand: SlotCandidate,
         slot_match: SlotMatch | None,
         on_fallback: bool,
     ) -> PlanResult:
-        """Build a direct enclosure TrackPlan or fail if no episode resolved."""
+        """Build a direct enclosure TrackPlan with optional saved resume pos."""
+        episode = cand.episode
         if episode is None:
-            return None, ("no_eligible_episodes", source.name)
+            return None, ("no_eligible_episodes", cand.source.name)
+        resume_sec = (
+            await self._db.run(
+                self._db.history.get_podcast_progress,
+                program_id,
+                cand.source.id,
+                episode.guid,
+            )
+            if self._db is not None
+            else 0.0
+        )
         details = TrackDetails(
             episode=episode,
             slot_match=slot_match,
             on_fallback=on_fallback,
             duration_sec=episode.duration_sec,
+            resume_position_sec=resume_sec,
         )
         return (
-            TrackPlan(source, episode.url, True, episode.title, details),
+            TrackPlan(cand.source, episode.url, True, episode.title, details),
             (None, None),
         )
 

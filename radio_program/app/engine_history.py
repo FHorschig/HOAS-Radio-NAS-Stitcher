@@ -2,18 +2,21 @@ import asyncio
 import logging
 from collections.abc import Callable
 
+from app.core_bridge import rc
 from app.db import Database
 from app.db_history import PodcastPlayedRecord
+from app.db_progress import PodcastProgressRecord
 from app.engine_state import ActivePlayback
 from app.proc_utils import cancel_task
 from app.scheduler import EpisodeInfo, should_record_played
 from app.sources import SourceResolver
 
 LOGGER = logging.getLogger(__name__)
+PODCAST_FLUSH_SEC = 5.0
 
 
 class HistoryRecorder:
-    """Manages play history persistence and async podcast duration probing."""
+    """Manages play history, podcast progress, and async duration probing."""
 
     def __init__(
         self,
@@ -34,10 +37,12 @@ class HistoryRecorder:
         if src.type == "radio":
             await self._start_radio_row(active)
             return
-        if src.type == "podcast" and active.trackers.duration_sec is None:
-            active.trackers.probe_task = asyncio.create_task(
-                self._probe_podcast_duration(active)
-            )
+        if src.type == "podcast":
+            active.trackers.last_progress_flush = self._mono()
+            if active.trackers.duration_sec is None:
+                active.trackers.probe_task = asyncio.create_task(
+                    self._probe_podcast_duration(active)
+                )
 
     async def _start_radio_row(self, active: ActivePlayback) -> None:
         """Insert initial radio_history row and record flush timestamp."""
@@ -62,7 +67,7 @@ class HistoryRecorder:
             LOGGER.debug("Podcast ffprobe failed: %s", exc)
 
     async def on_tick(self, active: ActivePlayback) -> None:
-        """Periodically flush radio ended_at and check first-third rule."""
+        """Flush radio heartbeats, podcast progress, and completion rules."""
         now = self._mono()
         tr = active.trackers
         if (
@@ -78,7 +83,7 @@ class HistoryRecorder:
         active: ActivePlayback,
         clean_eof: bool,
     ) -> None:
-        """Cancel duration probe, flush radio ended_at, apply first-third."""
+        """Cancel duration probe, flush radio/podcast progress, record play."""
         await cancel_task(active.trackers.probe_task)
         active.trackers.probe_task = None
         if active.trackers.radio_row_id is not None:
@@ -86,24 +91,75 @@ class HistoryRecorder:
                 self._db.history.update_radio,
                 active.trackers.radio_row_id,
             )
-        await self.maybe_record_played(active, clean_eof=clean_eof)
+        await self.maybe_record_played(active, clean_eof=clean_eof, force=True)
+
+    async def on_slot_skipped(self, active: ActivePlayback) -> None:
+        """Mark a skipped podcast episode played so it will not resume."""
+        if active.plan.source.type == "podcast":
+            await self._persist_podcast(active)
 
     async def maybe_record_played(
         self,
         active: ActivePlayback,
         clean_eof: bool,
+        force: bool = False,
     ) -> None:
-        """Record music or podcast play once if first-third rule is met."""
-        tr = active.trackers
-        if tr.recorded_played:
+        """Persist music play count or podcast progress/completion."""
+        if active.trackers.recorded_played:
+            return
+        if active.plan.source.type == "podcast":
+            await self._update_podcast(active, clean_eof, force)
             return
         elapsed = self._mono() - active.started_mono
-        if not should_record_played(elapsed, tr.duration_sec, clean_eof):
-            return
-        await self._persist_played(active)
+        if should_record_played(
+            elapsed, active.trackers.duration_sec, clean_eof
+        ):
+            await self._persist_music(active)
 
-    async def _persist_played(self, active: ActivePlayback) -> None:
-        """Write music play count or podcast played row idempotently."""
+    async def _update_podcast(
+        self,
+        active: ActivePlayback,
+        clean_eof: bool,
+        force: bool,
+    ) -> None:
+        """Complete podcast on EOF/outro or flush mid-episode progress."""
+        now = self._mono()
+        pos = active.plan.details.resume_position_sec + (
+            now - active.started_mono
+        )
+        if rc.should_complete_podcast(
+            pos, active.trackers.duration_sec, clean_eof
+        ):
+            await self._persist_podcast(active)
+            return
+        due = force or (now - active.trackers.last_progress_flush) >= (
+            PODCAST_FLUSH_SEC
+        )
+        if due:
+            await self._flush_podcast_progress(active, now, pos)
+
+    async def _flush_podcast_progress(
+        self,
+        active: ActivePlayback,
+        now: float,
+        pos: float,
+    ) -> None:
+        """Write current podcast playback position to SQLite."""
+        ep = active.plan.details.episode
+        if ep is None:
+            return
+        active.trackers.last_progress_flush = now
+        rec = PodcastProgressRecord(
+            program_id=active.program_id,
+            source_id=active.plan.source.id,
+            episode_guid=ep.guid,
+            position_sec=pos,
+            duration_sec=active.trackers.duration_sec,
+        )
+        await self._db.run(self._db.history.upsert_podcast_progress, rec)
+
+    async def _persist_music(self, active: ActivePlayback) -> None:
+        """Write music play count row idempotently."""
         plan = active.plan
         if plan.source.type == "file" and plan.details.file_path is not None:
             active.trackers.recorded_played = True
@@ -113,8 +169,6 @@ class HistoryRecorder:
                 plan.source.id,
                 plan.details.file_path,
             )
-            return
-        await self._persist_podcast(active)
 
     async def _persist_podcast(self, active: ActivePlayback) -> None:
         """Record a played podcast episode if active plan is a podcast."""

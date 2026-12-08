@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS podcast_played_episodes (
     PRIMARY KEY (program_id, source_id, episode_guid)
 );
 
+CREATE TABLE IF NOT EXISTS podcast_episode_progress (
+    program_id    TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    source_id     TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    episode_guid  TEXT NOT NULL,
+    position_sec  REAL NOT NULL DEFAULT 0.0,
+    duration_sec  REAL,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (program_id, source_id, episode_guid)
+);
+
 CREATE TABLE IF NOT EXISTS song_votes (
     program_id  TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
     file_path   TEXT NOT NULL,

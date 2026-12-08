@@ -170,8 +170,9 @@ def build_output_cmd() -> list[str]:
     ]
 
 
-def build_http_input_cmd(url: str) -> list[str]:
+def build_http_input_cmd(url: str, seek_sec: float = 0.0) -> list[str]:
     """Build FFmpeg decoder command for HTTP(S) radio/podcast streams."""
+    seek_args = ["-ss", f"{seek_sec:.2f}"] if seek_sec > 0.0 else []
     return [
         "ffmpeg",
         "-nostdin",
@@ -189,6 +190,7 @@ def build_http_input_cmd(url: str) -> list[str]:
         "5",
         "-user_agent",
         USER_AGENT,
+        *seek_args,
         "-i",
         url,
         "-vn",

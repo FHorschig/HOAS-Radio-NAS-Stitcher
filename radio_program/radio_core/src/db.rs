@@ -501,6 +501,47 @@ impl RadioDb {
         db_history::get_played_guids(&conn, &program_id, &source_id)
     }
 
+    pub fn upsert_podcast_progress(
+        &self,
+        program_id: String,
+        source_id: String,
+        episode_guid: String,
+        position_sec: f64,
+        duration_sec: Option<f64>,
+    ) -> Result<(), CoreError> {
+        let _guard = self.lock.lock().unwrap();
+        let conn = open_connection(&self.path)?;
+        db_history::upsert_podcast_progress(
+            &conn,
+            &program_id,
+            &source_id,
+            &episode_guid,
+            position_sec,
+            duration_sec,
+        )
+    }
+
+    pub fn get_podcast_progress(
+        &self,
+        program_id: String,
+        source_id: String,
+        episode_guid: String,
+    ) -> Result<Option<f64>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_history::get_podcast_progress(&conn, &program_id, &source_id, &episode_guid)
+    }
+
+    pub fn clear_podcast_progress(
+        &self,
+        program_id: String,
+        source_id: String,
+        episode_guid: String,
+    ) -> Result<(), CoreError> {
+        let _guard = self.lock.lock().unwrap();
+        let conn = open_connection(&self.path)?;
+        db_history::clear_podcast_progress(&conn, &program_id, &source_id, &episode_guid)
+    }
+
     pub fn upsert_vote(
         &self,
         program_id: String,

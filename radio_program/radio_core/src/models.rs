@@ -334,6 +334,7 @@ pub struct PlaybackItem {
     pub slot_match: Option<SlotMatch>,
     pub on_fallback: bool,
     pub duration_sec: Option<f64>,
+    pub resume_position_sec: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

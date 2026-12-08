@@ -182,6 +182,43 @@ impl RadioCore {
         self.db.get_played_guids(program_id, source_id)
     }
 
+    pub fn upsert_podcast_progress(
+        &self,
+        program_id: String,
+        source_id: String,
+        episode_guid: String,
+        position_sec: f64,
+        duration_sec: Option<f64>,
+    ) -> Result<(), CoreError> {
+        self.db.upsert_podcast_progress(
+            program_id,
+            source_id,
+            episode_guid,
+            position_sec,
+            duration_sec,
+        )
+    }
+
+    pub fn get_podcast_progress(
+        &self,
+        program_id: String,
+        source_id: String,
+        episode_guid: String,
+    ) -> Result<Option<f64>, CoreError> {
+        self.db
+            .get_podcast_progress(program_id, source_id, episode_guid)
+    }
+
+    pub fn clear_podcast_progress(
+        &self,
+        program_id: String,
+        source_id: String,
+        episode_guid: String,
+    ) -> Result<(), CoreError> {
+        self.db
+            .clear_podcast_progress(program_id, source_id, episode_guid)
+    }
+
     pub fn upsert_vote(
         &self,
         program_id: String,
@@ -577,6 +614,7 @@ impl RadioCore {
                 .choose_slot_candidate(program.id.clone(), m.clone(), remaining.clone())
         {
             match build_item_for_candidate(
+                &self.db,
                 &self.picker,
                 &program.id,
                 &chosen,
@@ -772,8 +810,31 @@ mod tests {
         let item = dec.item.unwrap();
         assert_eq!(item.media_target, ep_url);
         assert!(!item.on_fallback);
+        assert_eq!(item.resume_position_sec, 0.0);
 
-        // Once played, falls back cleanly to br3_live with status note
+        // Save mid-episode progress -> next resolve resumes at saved position
+        core.upsert_podcast_progress(
+            "standardprogramm".into(),
+            "ard_0630".into(),
+            "ep-1".into(),
+            142.5,
+            Some(600.0),
+        )
+        .unwrap();
+        let resumed = core
+            .resolve_next_item(
+                "2026-04-06T08:05:00+02:00".into(),
+                HashMap::new(),
+                episodes.clone(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(resumed.resume_position_sec, 142.5);
+
+        // Once played/skipped, progress is cleared and falls back cleanly to br3_live
         core.record_podcast_played(
             "standardprogramm".into(),
             "ard_0630".into(),
@@ -783,6 +844,11 @@ mod tests {
             None,
         )
         .unwrap();
+        assert_eq!(
+            core.get_podcast_progress("standardprogramm".into(), "ard_0630".into(), "ep-1".into())
+                .unwrap(),
+            None
+        );
         let fb = core
             .resolve_next_item(
                 "2026-04-06T08:00:00+02:00".into(),

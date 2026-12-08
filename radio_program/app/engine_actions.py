@@ -47,7 +47,10 @@ async def spawn_worker(
 ) -> InputWorker:
     """Spawn an InputWorker subprocess for an HTTP or file TrackPlan."""
     cmd = (
-        build_http_input_cmd(plan.media_target)
+        build_http_input_cmd(
+            plan.media_target,
+            seek_sec=plan.details.resume_position_sec,
+        )
         if plan.is_http
         else build_file_input_cmd(plan.media_target)
     )

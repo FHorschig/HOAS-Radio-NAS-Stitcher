@@ -72,6 +72,7 @@ class TrackDetails:
     slot_match: SlotMatch | None = None
     on_fallback: bool = False
     duration_sec: float | None = None
+    resume_position_sec: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,7 @@ class PlaybackTrackers:
     recorded_played: bool = False
     radio_row_id: int | None = None
     last_radio_flush: float = 0.0
+    last_progress_flush: float = 0.0
     probe_task: asyncio.Task[None] | None = None
     overrun_started_mono: float | None = None
 

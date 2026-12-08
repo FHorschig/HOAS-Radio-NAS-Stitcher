@@ -39,9 +39,11 @@ import uniffi.radio_core.RadioCore
 import uniffi.radio_core.SlotMatch
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
+import uniffi.radio_core.shouldCompletePodcast
 import uniffi.radio_core.shouldRecordPlayed
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 enum class UiStreamState {
     IDLE,
@@ -111,6 +113,7 @@ class PlaybackEngine(
         private const val FALLBACK_RETRY_MS = 30_000L
         private const val SILENT_RETRY_MS = 5_000L
         private const val RADIO_HEARTBEAT_SEC = 30.0
+        private const val PODCAST_PROGRESS_FLUSH_SEC = 5.0
     }
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -157,6 +160,7 @@ class PlaybackEngine(
     private var historyRecorded: Boolean = false
     private var radioHistoryRowId: Long? = null
     private var lastRadioHeartbeatSec: Double = 0.0
+    private var lastPodcastProgressFlushSec: Double = 0.0
     private var nextRetryAtMs: Long = 0L
     private var tickJob: Job? = null
     private var switchLock: Boolean = false
@@ -251,6 +255,7 @@ class PlaybackEngine(
             UiStreamState.PLAYING, UiStreamState.CONNECTING -> {
                 player.playWhenReady = false
                 _uiState.value = _uiState.value.copy(state = UiStreamState.PAUSED)
+                scope.launch { flushActivePodcastProgressNow() }
             }
         }
     }
@@ -294,6 +299,7 @@ class PlaybackEngine(
         val cur = activeItem ?: return
         val prog = activeProgram ?: return
         val ep = cur.episode ?: return
+        historyRecorded = true
         scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -336,8 +342,24 @@ class PlaybackEngine(
         val cur = activeItem ?: return
         val slotMatch = cur.slotMatch ?: return
         val prog = activeProgram ?: return
+        val skippedEp = if (cur.source.sourceType == SourceType.PODCAST) cur.episode else null
+        if (skippedEp != null) {
+            historyRecorded = true
+        }
         scope.launch {
             withContext(Dispatchers.IO) {
+                if (skippedEp != null) {
+                    runCatching {
+                        core.recordPodcastPlayed(
+                            programId = prog.id,
+                            sourceId = cur.source.id,
+                            episodeGuid = skippedEp.guid,
+                            episodeTitle = skippedEp.title,
+                            episodeUrl = skippedEp.url,
+                            publishedAt = skippedEp.publishedAt,
+                        )
+                    }
+                }
                 core.skipActiveAndOverlappingSlots(
                     programId = prog.id,
                     activeSlotId = slotMatch.slot.id,
@@ -432,8 +454,11 @@ class PlaybackEngine(
             return ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000.0
         }
         val posMs = player.currentPosition
-        return if (posMs > 0L) posMs / 1000.0
-        else ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000.0
+        if (posMs > 0L) return posMs / 1000.0
+        if (cur.source.sourceType == SourceType.PODCAST && cur.resumePositionSec > 0.0) {
+            return cur.resumePositionSec
+        }
+        return ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000.0
     }
 
     private fun playerDurationSec(): Double? {
@@ -454,6 +479,22 @@ class PlaybackEngine(
         return (nowMs - start) / 1000.0 < OVERRUN_CAP_SEC
     }
 
+    private suspend fun flushActivePodcastProgressNow() {
+        val cur = activeItem ?: return
+        val prog = activeProgram ?: return
+        if (cur.source.sourceType != SourceType.PODCAST || historyRecorded) return
+        val ep = cur.episode ?: return
+        val elapsed = computeElapsedSec(cur)
+        val dur = cur.durationSec ?: playerDurationSec()
+        if (elapsed < 2.0) return
+        lastPodcastProgressFlushSec = elapsed
+        withContext(Dispatchers.IO) {
+            runCatching {
+                core.upsertPodcastProgress(prog.id, cur.source.id, ep.guid, elapsed, dur)
+            }
+        }
+    }
+
     private suspend fun maybeRecordHistoryOnTick(
         cur: PlaybackItem,
         elapsed: Double,
@@ -466,6 +507,22 @@ class PlaybackEngine(
                 lastRadioHeartbeatSec = elapsed
                 withContext(Dispatchers.IO) {
                     runCatching { core.updateRadioHistory(rowId) }
+                }
+            }
+            return
+        }
+        if (cur.source.sourceType == SourceType.PODCAST) {
+            if (historyRecorded) return
+            if (shouldCompletePodcast(elapsed, duration, false)) {
+                historyRecorded = true
+                persistPlayedItem(prog.id, cur)
+            } else if (elapsed >= 2.0 && abs(elapsed - lastPodcastProgressFlushSec) >= PODCAST_PROGRESS_FLUSH_SEC) {
+                val ep = cur.episode ?: return
+                lastPodcastProgressFlushSec = elapsed
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        core.upsertPodcastProgress(prog.id, cur.source.id, ep.guid, elapsed, duration)
+                    }
                 }
             }
             return
@@ -488,6 +545,22 @@ class PlaybackEngine(
         }
         val elapsed = computeElapsedSec(cur)
         val dur = cur.durationSec ?: playerDurationSec()
+        if (cur.source.sourceType == SourceType.PODCAST) {
+            if (historyRecorded) return
+            if (shouldCompletePodcast(elapsed, dur, cleanEof)) {
+                historyRecorded = true
+                persistPlayedItem(prog.id, cur)
+            } else if (elapsed >= 2.0) {
+                val ep = cur.episode ?: return
+                lastPodcastProgressFlushSec = elapsed
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        core.upsertPodcastProgress(prog.id, cur.source.id, ep.guid, elapsed, dur)
+                    }
+                }
+            }
+            return
+        }
         if (!historyRecorded && shouldRecordPlayed(elapsed, dur, cleanEof)) {
             historyRecorded = true
             persistPlayedItem(prog.id, cur)
@@ -627,6 +700,7 @@ class PlaybackEngine(
         overrunStartMs = null
         historyRecorded = false
         lastRadioHeartbeatSec = 0.0
+        lastPodcastProgressFlushSec = item.resumePositionSec
         nextRetryAtMs = if (item.onFallback) System.currentTimeMillis() + FALLBACK_RETRY_MS else 0L
 
         if (item.source.sourceType == SourceType.RADIO && prog != null) {
@@ -655,8 +729,17 @@ class PlaybackEngine(
             )
             .build()
 
+        val startPosMs = if (item.source.sourceType == SourceType.PODCAST && item.resumePositionSec > 0.0) {
+            (item.resumePositionSec * 1000.0).toLong()
+        } else {
+            0L
+        }
         player.volume = if (fadeMs > 0) 0f else 1f
-        player.setMediaItem(mediaItem)
+        if (startPosMs > 0L) {
+            player.setMediaItem(mediaItem, startPosMs)
+        } else {
+            player.setMediaItem(mediaItem)
+        }
         player.prepare()
         player.playWhenReady = true
         if (fadeMs > 0) {
@@ -677,7 +760,7 @@ class PlaybackEngine(
             errorCode = dec.errorCode,
             errorDetail = dec.errorDetail,
             statusNoteCode = dec.statusNoteCode,
-            elapsedSec = 0.0,
+            elapsedSec = item.resumePositionSec,
             durationSec = item.durationSec,
         )
         refreshUpcoming()

@@ -33,7 +33,7 @@ class PlaybackPlanner:
         self._resolver = resolver
         self._rng = rng if rng is not None else random.Random()
         self.picker = TrackQueueManager(self._rng)
-        self._builder = TrackPlanBuilder(resolver, self.picker)
+        self._builder = TrackPlanBuilder(resolver, self.picker, db)
         self._eval = SlotSourceEvaluator(db, resolver, self._builder)
 
     async def resolve_next(
