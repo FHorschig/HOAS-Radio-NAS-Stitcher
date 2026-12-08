@@ -2,324 +2,21 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use chrono::Utc;
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
-use crate::db_schema::{
-    ARD_0630_URL, DEFAULT_PROGRAM_ID, DEFAULT_PROGRAM_NAME, DEFAULT_SOURCE_ID,
-    FALLBACK_SOURCE_ID, SCHEMA_SQL, SEED_SOURCES,
+use crate::db_history;
+use crate::db_queries::{
+    backfill_seed_urls, ensure_sources_exist, fetch_program_detail_conn, fetch_source_conn,
+    is_constraint_err, open_connection, row_to_source, seed_if_empty, utc_now_iso,
+    validate_slot_input, validate_source_input,
 };
+use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
 use crate::models::{
-    FileMetadataRow, MusicPlayCountEntry, PodcastAgeFilter, PodcastOrder,
-    PodcastPlayedEntry, ProgramCreateInput, ProgramDetail, ProgramHistory,
-    ProgramSlot, ProgramSlotInput, ProgramSummary, ProgramUpdateInput,
-    ProgramsList, RadioHistoryEntry, SelectionMode, Source, SourceInput,
-    SourceType,
+    FileMetadataRow, ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramSummary,
+    ProgramUpdateInput, ProgramsList, Source, SourceInput,
 };
-
-const CHUNK_SIZE: usize = 500;
-
-fn utc_now_iso() -> String {
-    Utc::now().to_rfc3339()
-}
-
-fn is_constraint_err(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(e, _)
-            if e.code == ErrorCode::ConstraintViolation
-    )
-}
-
-fn open_connection(path: &PathBuf) -> Result<Connection, CoreError> {
-    let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
-    Ok(conn)
-}
-
-fn row_to_source(row: &Row<'_>) -> rusqlite::Result<Source> {
-    let raw_type: String = row.get("type")?;
-    let raw_order: String = row.get("podcast_order")?;
-    let raw_age: String = row.get("podcast_age_filter")?;
-    Ok(Source {
-        id: row.get("id")?,
-        name: row.get("name")?,
-        source_type: SourceType::parse(&raw_type),
-        url: row.get("url")?,
-        path: row.get("path")?,
-        podcast_order: PodcastOrder::parse(&raw_order),
-        podcast_age_filter: PodcastAgeFilter::parse(&raw_age),
-        created_at: row.get("created_at")?,
-        updated_at: row.get("updated_at")?,
-    })
-}
-
-fn fetch_source_conn(
-    conn: &Connection,
-    source_id: &str,
-) -> Result<Option<Source>, CoreError> {
-    let mut stmt = conn.prepare("SELECT * FROM sources WHERE id = ?1")?;
-    let res = stmt.query_row(params![source_id], row_to_source).optional()?;
-    Ok(res)
-}
-
-fn fetch_slot_sources(
-    conn: &Connection,
-    slot_id: &str,
-) -> Result<Vec<String>, CoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT source_id FROM program_slot_sources \
-         WHERE slot_id = ?1 ORDER BY position ASC, id ASC",
-    )?;
-    let rows = stmt.query_map(params![slot_id], |r| r.get::<_, String>(0))?;
-    let mut out = Vec::new();
-    for item in rows {
-        out.push(item?);
-    }
-    Ok(out)
-}
-
-fn fetch_program_detail_conn(
-    conn: &Connection,
-    program_id: &str,
-) -> Result<Option<ProgramDetail>, CoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, default_source_id, fallback_source_id, \
-         crossfade_ms, created_at, updated_at FROM programs WHERE id = ?1",
-    )?;
-    let base = stmt
-        .query_row(params![program_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i32>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-            ))
-        })
-        .optional()?;
-    let Some((id, name, def_id, fb_id, crossfade_ms, created_at, updated_at)) =
-        base
-    else {
-        return Ok(None);
-    };
-
-    let mut slot_stmt = conn.prepare(
-        "SELECT id, name, enabled, selection_mode, start_minute, end_minute, \
-         repeat_hourly, weekdays, end_on_episode_conclude, sort_order \
-         FROM program_slots WHERE program_id = ?1 \
-         ORDER BY sort_order ASC, start_minute ASC, id ASC",
-    )?;
-    let slot_rows = slot_stmt.query_map(params![program_id], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i32>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, i32>(4)?,
-            r.get::<_, i32>(5)?,
-            r.get::<_, i32>(6)?,
-            r.get::<_, String>(7)?,
-            r.get::<_, i32>(8)?,
-            r.get::<_, i32>(9)?,
-        ))
-    })?;
-    let mut slots = Vec::new();
-    for row in slot_rows {
-        let (
-            slot_id,
-            slot_name,
-            enabled,
-            sel_mode,
-            start_min,
-            end_min,
-            repeat_hourly,
-            weekdays_raw,
-            end_on_ep,
-            sort_order,
-        ) = row?;
-        let weekdays: Vec<i32> =
-            serde_json::from_str(&weekdays_raw).unwrap_or_else(|_| vec![0, 1, 2, 3, 4, 5, 6]);
-        let source_ids = fetch_slot_sources(conn, &slot_id)?;
-        slots.push(ProgramSlot {
-            id: slot_id,
-            name: slot_name,
-            enabled: enabled != 0,
-            selection_mode: SelectionMode::parse(&sel_mode),
-            start_minute: start_min,
-            end_minute: end_min,
-            repeat_hourly: repeat_hourly != 0,
-            weekdays,
-            end_on_episode_conclude: end_on_ep != 0,
-            sort_order,
-            source_ids,
-        });
-    }
-    Ok(Some(ProgramDetail {
-        id,
-        name,
-        default_source_id: def_id,
-        fallback_source_id: fb_id,
-        crossfade_ms,
-        created_at,
-        updated_at,
-        slots,
-    }))
-}
-
-fn ensure_sources_exist(
-    conn: &Connection,
-    source_ids: &[String],
-) -> Result<(), CoreError> {
-    let unique: Vec<&String> = source_ids
-        .iter()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    if unique.is_empty() {
-        return Ok(());
-    }
-    let placeholders = vec!["?"; unique.len()].join(",");
-    let sql = format!("SELECT COUNT(*) FROM sources WHERE id IN ({placeholders})");
-    let count: i64 = conn.query_row(
-        &sql,
-        rusqlite::params_from_iter(unique.iter()),
-        |r| r.get(0),
-    )?;
-    if count as usize != unique.len() {
-        return Err(CoreError::validation(
-            "source_not_found",
-            "One or more referenced source IDs do not exist",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_source_input(input: &SourceInput) -> Result<(), CoreError> {
-    if input.name.trim().is_empty() {
-        return Err(CoreError::validation("invalid_name", "Source name required"));
-    }
-    match input.source_type {
-        SourceType::Radio | SourceType::Podcast => {
-            let url = input.url.as_deref().unwrap_or("").trim();
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
-                return Err(CoreError::validation(
-                    "invalid_url",
-                    "HTTP(S) URL required for radio/podcast source",
-                ));
-            }
-        }
-        SourceType::File => {
-            if input.path.is_none() {
-                return Err(CoreError::validation(
-                    "invalid_path",
-                    "Path or folder URI required for file source",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_slot_input(slot: &ProgramSlotInput) -> Result<(), CoreError> {
-    if slot.name.trim().is_empty() {
-        return Err(CoreError::validation("invalid_slot_name", "Slot name required"));
-    }
-    if slot.start_minute < 0 || slot.start_minute >= 1440 {
-        return Err(CoreError::validation(
-            "invalid_time_range",
-            "start_minute must be in [0, 1439]",
-        ));
-    }
-    if slot.end_minute <= slot.start_minute || slot.end_minute > 1440 {
-        return Err(CoreError::validation(
-            "invalid_time_range",
-            "end_minute must be in (start_minute, 1440]",
-        ));
-    }
-    if slot.repeat_hourly && slot.end_minute - slot.start_minute > 60 {
-        return Err(CoreError::validation(
-            "invalid_hourly_duration",
-            "Hourly slot duration cannot exceed 60 minutes",
-        ));
-    }
-    if slot.weekdays.is_empty()
-        || slot.weekdays.iter().any(|&d| !(0..=6).contains(&d))
-    {
-        return Err(CoreError::validation(
-            "invalid_weekdays",
-            "Weekdays must be non-empty and in 0..=6",
-        ));
-    }
-    if slot.source_ids.is_empty() {
-        return Err(CoreError::validation(
-            "empty_slot_sources",
-            "Slot must reference at least one source",
-        ));
-    }
-    Ok(())
-}
-
-fn seed_if_empty(conn: &Connection, now: &str) -> Result<(), CoreError> {
-    let count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))?;
-    if count > 0 {
-        return Ok(());
-    }
-    for s in SEED_SOURCES {
-        conn.execute(
-            "INSERT INTO sources (id, name, type, url, path, podcast_order, \
-             podcast_age_filter, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                s.id,
-                s.name,
-                s.source_type,
-                s.url,
-                s.path,
-                s.podcast_order,
-                s.podcast_age_filter,
-                now,
-                now
-            ],
-        )?;
-    }
-    conn.execute(
-        "INSERT INTO programs (id, name, default_source_id, \
-         fallback_source_id, crossfade_ms, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, 500, ?5, ?6)",
-        params![
-            DEFAULT_PROGRAM_ID,
-            DEFAULT_PROGRAM_NAME,
-            DEFAULT_SOURCE_ID,
-            FALLBACK_SOURCE_ID,
-            now,
-            now
-        ],
-    )?;
-    conn.execute(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-        params!["active_program_id", DEFAULT_PROGRAM_ID],
-    )?;
-    conn.execute(
-        "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
-        params!["language", "de"],
-    )?;
-    Ok(())
-}
-
-fn backfill_seed_urls(conn: &Connection, now: &str) -> Result<(), CoreError> {
-    conn.execute(
-        "UPDATE sources SET url = ?1, updated_at = ?2 \
-         WHERE id = 'ard_0630' AND (url IS NULL OR TRIM(url) = '')",
-        params![ARD_0630_URL, now],
-    )?;
-    Ok(())
-}
 
 #[derive(uniffi::Object)]
 pub struct RadioDb {
@@ -364,11 +61,7 @@ impl RadioDb {
         Self::open_internal(&db_path)
     }
 
-    pub fn get_setting(
-        &self,
-        key: String,
-        default_value: String,
-    ) -> Result<String, CoreError> {
+    pub fn get_setting(&self, key: String, default_value: String) -> Result<String, CoreError> {
         let conn = open_connection(&self.path)?;
         let val: Option<String> = conn
             .query_row(
@@ -381,7 +74,7 @@ impl RadioDb {
     }
 
     pub fn get_language(&self) -> Result<String, CoreError> {
-        let val = self.get_setting("language".to_string(), "de".to_string())?;
+        let val = self.get_setting("language".into(), "de".into())?;
         Ok(if val == "en" { "en" } else { "de" }.to_string())
     }
 
@@ -397,21 +90,14 @@ impl RadioDb {
     }
 
     pub fn get_active_program_id(&self) -> Result<String, CoreError> {
-        self.get_setting(
-            "active_program_id".to_string(),
-            DEFAULT_PROGRAM_ID.to_string(),
-        )
+        self.get_setting("active_program_id".into(), DEFAULT_PROGRAM_ID.into())
     }
 
-    pub fn set_active_program_id(
-        &self,
-        program_id: String,
-    ) -> Result<ProgramDetail, CoreError> {
+    pub fn set_active_program_id(&self, program_id: String) -> Result<ProgramDetail, CoreError> {
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let detail = fetch_program_detail_conn(&conn, &program_id)?.ok_or_else(
-            || CoreError::not_found("program_not_found", &program_id),
-        )?;
+        let detail = fetch_program_detail_conn(&conn, &program_id)?
+            .ok_or_else(|| CoreError::not_found("program_not_found", &program_id))?;
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('active_program_id', ?1)",
             params![program_id],
@@ -421,9 +107,7 @@ impl RadioDb {
 
     pub fn list_sources(&self) -> Result<Vec<Source>, CoreError> {
         let conn = open_connection(&self.path)?;
-        let mut stmt = conn.prepare(
-            "SELECT * FROM sources ORDER BY created_at ASC, name ASC",
-        )?;
+        let mut stmt = conn.prepare("SELECT * FROM sources ORDER BY created_at ASC, name ASC")?;
         let rows = stmt.query_map([], row_to_source)?;
         let mut out = Vec::new();
         for item in rows {
@@ -459,8 +143,9 @@ impl RadioDb {
                 now
             ],
         )?;
-        fetch_source_conn(&conn, &id)?
-            .ok_or_else(|| CoreError::Db { detail: "Insert source failed".to_string() })
+        fetch_source_conn(&conn, &id)?.ok_or_else(|| CoreError::Db {
+            detail: "Insert source failed".to_string(),
+        })
     }
 
     pub fn update_source(
@@ -497,9 +182,7 @@ impl RadioDb {
     pub fn delete_source(&self, source_id: String) -> Result<(), CoreError> {
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let changed = match conn
-            .execute("DELETE FROM sources WHERE id = ?1", params![source_id])
-        {
+        let changed = match conn.execute("DELETE FROM sources WHERE id = ?1", params![source_id]) {
             Ok(n) => n,
             Err(err) if is_constraint_err(&err) => {
                 return Err(CoreError::in_use("source_in_use", source_id));
@@ -542,8 +225,7 @@ impl RadioDb {
             )
             .optional()?;
         Ok(ProgramsList {
-            active_program_id: active_id
-                .unwrap_or_else(|| DEFAULT_PROGRAM_ID.to_string()),
+            active_program_id: active_id.unwrap_or_else(|| DEFAULT_PROGRAM_ID.to_string()),
             programs,
         })
     }
@@ -573,12 +255,12 @@ impl RadioDb {
             .ok_or_else(|| CoreError::not_found("no_programs_available", fid))
     }
 
-    pub fn create_program(
-        &self,
-        input: ProgramCreateInput,
-    ) -> Result<ProgramDetail, CoreError> {
+    pub fn create_program(&self, input: ProgramCreateInput) -> Result<ProgramDetail, CoreError> {
         if input.name.trim().is_empty() {
-            return Err(CoreError::validation("invalid_name", "Program name required"));
+            return Err(CoreError::validation(
+                "invalid_name",
+                "Program name required",
+            ));
         }
         if !(0..=10000).contains(&input.crossfade_ms) {
             return Err(CoreError::validation(
@@ -611,8 +293,9 @@ impl RadioDb {
                 now
             ],
         )?;
-        fetch_program_detail_conn(&conn, &prog_id)?
-            .ok_or_else(|| CoreError::Db { detail: "Insert program failed".to_string() })
+        fetch_program_detail_conn(&conn, &prog_id)?.ok_or_else(|| CoreError::Db {
+            detail: "Insert program failed".to_string(),
+        })
     }
 
     pub fn update_program(
@@ -621,7 +304,10 @@ impl RadioDb {
         input: ProgramUpdateInput,
     ) -> Result<ProgramDetail, CoreError> {
         if input.name.trim().is_empty() {
-            return Err(CoreError::validation("invalid_name", "Program name required"));
+            return Err(CoreError::validation(
+                "invalid_name",
+                "Program name required",
+            ));
         }
         if !(0..=10000).contains(&input.crossfade_ms) {
             return Err(CoreError::validation(
@@ -721,18 +407,14 @@ impl RadioDb {
         let _guard = self.lock.lock().unwrap();
         let mut conn = open_connection(&self.path)?;
         let tx = conn.transaction()?;
-        let total: i64 =
-            tx.query_row("SELECT COUNT(*) FROM programs", [], |r| r.get(0))?;
+        let total: i64 = tx.query_row("SELECT COUNT(*) FROM programs", [], |r| r.get(0))?;
         if total <= 1 {
             return Err(CoreError::validation(
                 "cannot_delete_last_program",
                 "Cannot delete the last remaining program",
             ));
         }
-        let changed = tx.execute(
-            "DELETE FROM programs WHERE id = ?1",
-            params![program_id],
-        )?;
+        let changed = tx.execute("DELETE FROM programs WHERE id = ?1", params![program_id])?;
         if changed == 0 {
             return Err(CoreError::not_found("program_not_found", program_id));
         }
@@ -761,8 +443,6 @@ impl RadioDb {
         Ok(switched)
     }
 
-    // --- Play history & votes ---
-
     pub fn start_radio_history(
         &self,
         program_id: String,
@@ -770,24 +450,13 @@ impl RadioDb {
     ) -> Result<i64, CoreError> {
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let now = utc_now_iso();
-        conn.execute(
-            "INSERT INTO radio_history (program_id, source_id, started_at, ended_at) \
-             VALUES (?1, ?2, ?3, ?4)",
-            params![program_id, source_id, now, now],
-        )?;
-        Ok(conn.last_insert_rowid())
+        db_history::start_radio(&conn, &program_id, &source_id)
     }
 
     pub fn update_radio_history(&self, row_id: i64) -> Result<(), CoreError> {
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let now = utc_now_iso();
-        conn.execute(
-            "UPDATE radio_history SET ended_at = ?1 WHERE id = ?2",
-            params![now, row_id],
-        )?;
-        Ok(())
+        db_history::update_radio(&conn, row_id)
     }
 
     pub fn increment_music_play(
@@ -798,18 +467,7 @@ impl RadioDb {
     ) -> Result<(), CoreError> {
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let now = utc_now_iso();
-        conn.execute(
-            "INSERT INTO music_play_counts \
-             (program_id, source_id, file_path, play_count, last_played_at) \
-             VALUES (?1, ?2, ?3, 1, ?4) \
-             ON CONFLICT(program_id, file_path) DO UPDATE SET \
-             source_id = excluded.source_id, \
-             play_count = music_play_counts.play_count + 1, \
-             last_played_at = excluded.last_played_at",
-            params![program_id, source_id, file_path, now],
-        )?;
-        Ok(())
+        db_history::increment_music(&conn, &program_id, source_id.as_deref(), &file_path)
     }
 
     pub fn record_podcast_played(
@@ -823,23 +481,15 @@ impl RadioDb {
     ) -> Result<(), CoreError> {
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let now = utc_now_iso();
-        conn.execute(
-            "INSERT OR IGNORE INTO podcast_played_episodes \
-             (program_id, source_id, episode_guid, episode_title, \
-              episode_url, published_at, played_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                program_id,
-                source_id,
-                episode_guid,
-                episode_title,
-                episode_url,
-                published_at,
-                now
-            ],
-        )?;
-        Ok(())
+        db_history::record_podcast(
+            &conn,
+            &program_id,
+            &source_id,
+            &episode_guid,
+            episode_title.as_deref(),
+            episode_url.as_deref(),
+            published_at.as_deref(),
+        )
     }
 
     pub fn get_played_guids(
@@ -848,18 +498,7 @@ impl RadioDb {
         source_id: String,
     ) -> Result<Vec<String>, CoreError> {
         let conn = open_connection(&self.path)?;
-        let mut stmt = conn.prepare(
-            "SELECT episode_guid FROM podcast_played_episodes \
-             WHERE program_id = ?1 AND source_id = ?2",
-        )?;
-        let rows = stmt.query_map(params![program_id, source_id], |r| {
-            r.get::<_, String>(0)
-        })?;
-        let mut out = Vec::new();
-        for item in rows {
-            out.push(item?);
-        }
-        Ok(out)
+        db_history::get_played_guids(&conn, &program_id, &source_id)
     }
 
     pub fn upsert_vote(
@@ -869,257 +508,140 @@ impl RadioDb {
         source_id: Option<String>,
         vote: i32,
     ) -> Result<(), CoreError> {
-        let clamped = if vote < 0 {
-            -1
-        } else if vote > 0 {
-            1
-        } else {
-            0
-        };
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
-        let now = utc_now_iso();
-        match conn.execute(
-            "INSERT INTO song_votes \
-             (program_id, file_path, source_id, vote, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT(program_id, file_path) DO UPDATE SET \
-             source_id = excluded.source_id, \
-             vote = excluded.vote, \
-             updated_at = excluded.updated_at",
-            params![program_id, file_path, source_id, clamped, now],
-        ) {
-            Ok(_) => Ok(()),
-            Err(err) if is_constraint_err(&err) => {
-                Err(CoreError::not_found("program_not_found", program_id))
-            }
-            Err(err) => Err(err.into()),
-        }
+        db_history::upsert_vote(&conn, &program_id, &file_path, source_id.as_deref(), vote)
     }
 
-    pub fn get_vote(
-        &self,
-        program_id: String,
-        file_path: String,
-    ) -> Result<i32, CoreError> {
+    pub fn get_vote(&self, program_id: String, file_path: String) -> Result<i32, CoreError> {
         let conn = open_connection(&self.path)?;
-        let val: Option<i32> = conn
-            .query_row(
-                "SELECT vote FROM song_votes WHERE program_id = ?1 AND file_path = ?2",
-                params![program_id, file_path],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(match val {
-            Some(v) if v < 0 => -1,
-            Some(v) if v > 0 => 1,
-            _ => 0,
-        })
+        db_history::get_vote(&conn, &program_id, &file_path)
     }
 
-    pub fn get_program_history(
-        &self,
-        program_id: String,
-    ) -> Result<ProgramHistory, CoreError> {
+    pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {
         let conn = open_connection(&self.path)?;
-        let exists: Option<i32> = conn
-            .query_row(
-                "SELECT 1 FROM programs WHERE id = ?1",
-                params![program_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(CoreError::not_found("program_not_found", program_id));
-        }
-
-        let mut r_stmt = conn.prepare(
-            "SELECT source_id, started_at, ended_at FROM radio_history \
-             WHERE program_id = ?1 ORDER BY started_at DESC LIMIT 50",
-        )?;
-        let radio = r_stmt
-            .query_map(params![program_id], |r| {
-                Ok(RadioHistoryEntry {
-                    source_id: r.get(0)?,
-                    started_at: r.get(1)?,
-                    ended_at: r.get(2)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut m_stmt = conn.prepare(
-            "SELECT file_path, source_id, play_count, last_played_at \
-             FROM music_play_counts WHERE program_id = ?1 \
-             ORDER BY play_count DESC, last_played_at DESC LIMIT 50",
-        )?;
-        let music = m_stmt
-            .query_map(params![program_id], |r| {
-                Ok(MusicPlayCountEntry {
-                    file_path: r.get(0)?,
-                    source_id: r.get(1)?,
-                    play_count: r.get(2)?,
-                    last_played_at: r.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut p_stmt = conn.prepare(
-            "SELECT source_id, episode_guid, episode_title, episode_url, \
-             published_at, played_at FROM podcast_played_episodes \
-             WHERE program_id = ?1 ORDER BY played_at DESC LIMIT 50",
-        )?;
-        let podcasts = p_stmt
-            .query_map(params![program_id], |r| {
-                Ok(PodcastPlayedEntry {
-                    source_id: r.get(0)?,
-                    episode_guid: r.get(1)?,
-                    episode_title: r.get(2)?,
-                    episode_url: r.get(3)?,
-                    published_at: r.get(4)?,
-                    played_at: r.get(5)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(ProgramHistory {
-            radio,
-            music,
-            podcasts,
-        })
+        db_history::get_program_history(&conn, &program_id)
     }
-
-    // --- File metadata cache ---
 
     pub fn get_file_metadata(
         &self,
         file_path: String,
     ) -> Result<Option<FileMetadataRow>, CoreError> {
         let conn = open_connection(&self.path)?;
-        let row = conn
-            .query_row(
-                "SELECT file_path, mtime_ns, file_size, duration_sec \
-                 FROM file_metadata WHERE file_path = ?1",
-                params![file_path],
-                |r| {
-                    Ok(FileMetadataRow {
-                        file_path: r.get(0)?,
-                        mtime_ns: r.get(1)?,
-                        file_size: r.get(2)?,
-                        duration_sec: r.get(3)?,
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row)
+        db_history::get_file_metadata(&conn, &file_path)
     }
 
     pub fn get_file_metadata_many(
         &self,
         file_paths: Vec<String>,
     ) -> Result<HashMap<String, FileMetadataRow>, CoreError> {
-        if file_paths.is_empty() {
-            return Ok(HashMap::new());
-        }
         let conn = open_connection(&self.path)?;
-        let mut out = HashMap::new();
-        for chunk in file_paths.chunks(CHUNK_SIZE) {
-            let marks = vec!["?"; chunk.len()].join(",");
-            let sql = format!(
-                "SELECT file_path, mtime_ns, file_size, duration_sec \
-                 FROM file_metadata WHERE file_path IN ({marks})"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(
-                rusqlite::params_from_iter(chunk.iter()),
-                |r| {
-                    Ok(FileMetadataRow {
-                        file_path: r.get(0)?,
-                        mtime_ns: r.get(1)?,
-                        file_size: r.get(2)?,
-                        duration_sec: r.get(3)?,
-                    })
-                },
-            )?;
-            for item in rows {
-                let row = item?;
-                out.insert(row.file_path.clone(), row);
-            }
-        }
-        Ok(out)
+        db_history::get_file_metadata_many(&conn, &file_paths)
     }
 
-    pub fn upsert_file_metadata_many(
-        &self,
-        rows: Vec<FileMetadataRow>,
-    ) -> Result<(), CoreError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
+    pub fn upsert_file_metadata_many(&self, rows: Vec<FileMetadataRow>) -> Result<(), CoreError> {
         let _guard = self.lock.lock().unwrap();
         let mut conn = open_connection(&self.path)?;
-        let tx = conn.transaction()?;
-        let now = utc_now_iso();
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO file_metadata \
-                 (file_path, mtime_ns, file_size, duration_sec, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(file_path) DO UPDATE SET \
-                 mtime_ns = excluded.mtime_ns, \
-                 file_size = excluded.file_size, \
-                 duration_sec = excluded.duration_sec, \
-                 updated_at = excluded.updated_at",
-            )?;
-            for r in rows {
-                stmt.execute(params![
-                    r.file_path,
-                    r.mtime_ns,
-                    r.file_size,
-                    r.duration_sec,
-                    now
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
+        db_history::upsert_file_metadata_many(&mut conn, &rows)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_schema::ARD_0630_URL;
+    use crate::models::{
+        PodcastAgeFilter, PodcastOrder, ProgramSlotInput, SelectionMode, SourceType,
+    };
 
     fn temp_db(name: &str) -> (PathBuf, RadioDb) {
-        let path = std::env::temp_dir()
-            .join(format!("radio_core_test_{name}_{}.db", Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("radio_core_test_{name}_{}.db", Uuid::new_v4()));
         let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
         (path, db)
     }
 
     #[test]
-    fn seeds_defaults_and_enforces_constraints() {
+    fn seeds_defaults_enforces_constraints_and_backfills_url() {
         let (path, db) = temp_db("seed");
-        let sources = db.list_sources().unwrap();
-        assert_eq!(sources.len(), 6);
-        let ard = db.get_source("ard_0630".to_string()).unwrap().unwrap();
+        assert_eq!(db.list_sources().unwrap().len(), 6);
+        let ard = db.get_source("ard_0630".into()).unwrap().unwrap();
         assert_eq!(ard.url.as_deref(), Some(ARD_0630_URL));
 
-        // Cannot delete source referenced by Standardprogramm
-        let err = db.delete_source("nas_default".to_string()).unwrap_err();
-        assert!(matches!(err, CoreError::InUse { .. }));
+        assert!(matches!(
+            db.delete_source("nas_default".into()).unwrap_err(),
+            CoreError::InUse { .. }
+        ));
+        assert!(matches!(
+            db.delete_program("standardprogramm".into()).unwrap_err(),
+            CoreError::Validation { .. }
+        ));
 
-        // Cannot delete last program
-        let err = db
-            .delete_program("standardprogramm".to_string())
-            .unwrap_err();
-        assert!(matches!(err, CoreError::Validation { .. }));
+        // Blank ard_0630 URL gets backfilled on reopen
+        let conn = open_connection(&path).unwrap();
+        conn.execute("UPDATE sources SET url = '' WHERE id = 'ard_0630'", [])
+            .unwrap();
+        drop(conn);
+        let reopened = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened
+                .get_source("ard_0630".into())
+                .unwrap()
+                .unwrap()
+                .url
+                .as_deref(),
+            Some(ARD_0630_URL)
+        );
+        let _ = std::fs::remove_file(path);
+    }
 
-        // Create second program, update slots, and delete
+    #[test]
+    fn crud_sources_programs_history_votes_and_metadata() {
+        let (path, db) = temp_db("crud");
+        let custom = db
+            .create_source(SourceInput {
+                name: "Custom Radio".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://example.com/live.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+            })
+            .unwrap();
+        let renamed = db
+            .update_source(
+                custom.id.clone(),
+                SourceInput {
+                    name: "Custom Radio HD".into(),
+                    source_type: SourceType::Radio,
+                    url: Some("https://example.com/hd.mp3".into()),
+                    path: None,
+                    podcast_order: PodcastOrder::NewestFirst,
+                    podcast_age_filter: PodcastAgeFilter::All,
+                },
+            )
+            .unwrap();
+        assert_eq!(renamed.name, "Custom Radio HD");
+
+        // Validation rejects non-HTTP radio URL
+        assert!(matches!(
+            db.create_source(SourceInput {
+                name: "Bad".into(),
+                source_type: SourceType::Radio,
+                url: Some("ftp://bad".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+            })
+            .unwrap_err(),
+            CoreError::Validation { .. }
+        ));
+
         let p2 = db
             .create_program(ProgramCreateInput {
-                name: "Test Program".to_string(),
-                default_source_id: "nas_default".to_string(),
-                fallback_source_id: "br3_live".to_string(),
+                name: "Evening".into(),
+                default_source_id: "nas_default".into(),
+                fallback_source_id: "br3_live".into(),
                 crossfade_ms: 800,
             })
             .unwrap();
@@ -1127,13 +649,13 @@ mod tests {
             .update_program(
                 p2.id.clone(),
                 ProgramUpdateInput {
-                    name: "Test Program Edited".to_string(),
-                    default_source_id: "nas_default".to_string(),
-                    fallback_source_id: "br3_live".to_string(),
+                    name: "Evening v2".into(),
+                    default_source_id: "nas_default".into(),
+                    fallback_source_id: "br3_live".into(),
                     crossfade_ms: 1000,
                     slots: vec![ProgramSlotInput {
-                        id: Some("slot-1".to_string()),
-                        name: "Morning News".to_string(),
+                        id: Some("slot-1".into()),
+                        name: "News".into(),
                         enabled: true,
                         selection_mode: SelectionMode::Queue,
                         start_minute: 480,
@@ -1142,41 +664,66 @@ mod tests {
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 0,
-                        source_ids: vec!["ard_0630".to_string()],
+                        source_ids: vec!["ard_0630".into()],
                     }],
                 },
             )
             .unwrap();
         assert_eq!(updated.slots.len(), 1);
-        assert_eq!(updated.slots[0].id, "slot-1");
 
-        // Votes, history, metadata
-        db.upsert_vote(
+        // History, votes, and metadata
+        let r_id = db
+            .start_radio_history(p2.id.clone(), "br3_live".into())
+            .unwrap();
+        db.update_radio_history(r_id).unwrap();
+        db.increment_music_play(p2.id.clone(), Some("nas_default".into()), "a.mp3".into())
+            .unwrap();
+        db.increment_music_play(p2.id.clone(), Some("nas_default".into()), "a.mp3".into())
+            .unwrap();
+        db.record_podcast_played(
             p2.id.clone(),
-            "song.mp3".to_string(),
-            Some("nas_default".to_string()),
-            1,
+            "ard_0630".into(),
+            "g-1".into(),
+            Some("Ep 1".into()),
+            Some("https://example.com/e1.mp3".into()),
+            None,
         )
         .unwrap();
         assert_eq!(
-            db.get_vote(p2.id.clone(), "song.mp3".to_string()).unwrap(),
-            1
+            db.get_played_guids(p2.id.clone(), "ard_0630".into())
+                .unwrap(),
+            vec!["g-1"]
         );
+        let hist = db.get_program_history(p2.id.clone()).unwrap();
+        assert_eq!(hist.radio.len(), 1);
+        assert_eq!(hist.music[0].play_count, 2);
+        assert_eq!(hist.podcasts.len(), 1);
+
+        db.upsert_vote(p2.id.clone(), "a.mp3".into(), Some("nas_default".into()), 5)
+            .unwrap();
+        assert_eq!(db.get_vote(p2.id.clone(), "a.mp3".into()).unwrap(), 1);
+
         db.upsert_file_metadata_many(vec![FileMetadataRow {
-            file_path: "song.mp3".to_string(),
-            mtime_ns: 123,
-            file_size: 456,
-            duration_sec: Some(215.5),
+            file_path: "a.mp3".into(),
+            mtime_ns: 100,
+            file_size: 200,
+            duration_sec: Some(212.5),
         }])
         .unwrap();
-        let meta = db
-            .get_file_metadata("song.mp3".to_string())
-            .unwrap()
-            .unwrap();
-        assert_eq!(meta.duration_sec, Some(215.5));
+        assert_eq!(
+            db.get_file_metadata_many(vec!["a.mp3".into()])
+                .unwrap()
+                .get("a.mp3")
+                .unwrap()
+                .duration_sec,
+            Some(212.5)
+        );
 
-        let switched = db.delete_program(p2.id).unwrap();
-        assert!(!switched);
+        // Deleting active program switches back to remaining program
+        db.set_active_program_id(p2.id.clone()).unwrap();
+        assert!(db.delete_program(p2.id).unwrap());
+        assert_eq!(db.get_active_program_id().unwrap(), "standardprogramm");
+        db.delete_source(custom.id).unwrap();
 
         let _ = std::fs::remove_file(path);
     }

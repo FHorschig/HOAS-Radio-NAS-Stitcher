@@ -49,12 +49,7 @@ impl QueueState {
         shuffled
     }
 
-    fn ensure_length(
-        &mut self,
-        key: &DeckKey,
-        files: &[String],
-        count: usize,
-    ) -> Vec<String> {
+    fn ensure_length(&mut self, key: &DeckKey, files: &[String], count: usize) -> Vec<String> {
         let valid: HashSet<&str> = files.iter().map(|s| s.as_str()).collect();
         let mut queue: Vec<String> = self
             .queues
@@ -76,11 +71,7 @@ impl QueueState {
         queue
     }
 
-    fn find_matching_index(
-        queue: &[String],
-        file_path: &str,
-        preferred: usize,
-    ) -> Option<usize> {
+    fn find_matching_index(queue: &[String], file_path: &str, preferred: usize) -> Option<usize> {
         if preferred < queue.len() && queue[preferred] == file_path {
             return Some(preferred);
         }
@@ -98,11 +89,9 @@ impl QueueState {
             m.slot.id.clone(),
             m.window_start.clone(),
         );
-        let src_set: HashSet<&str> =
-            m.slot.source_ids.iter().map(|s| s.as_str()).collect();
+        let src_set: HashSet<&str> = m.slot.source_ids.iter().map(|s| s.as_str()).collect();
         if let Some(cached) = self.slot_choices.get(&key) {
-            let cached_set: HashSet<&str> =
-                cached.iter().map(|s| s.as_str()).collect();
+            let cached_set: HashSet<&str> = cached.iter().map(|s| s.as_str()).collect();
             if cached_set == src_set {
                 return cached.clone();
             }
@@ -184,11 +173,8 @@ impl TrackQueueManager {
         let key = (program_id, source_id);
         let need = from_index.max(to_index) as usize + 2;
         let mut queue = guard.ensure_length(&key, &files, need);
-        let Some(actual) = QueueState::find_matching_index(
-            &queue,
-            &file_path,
-            from_index as usize,
-        ) else {
+        let Some(actual) = QueueState::find_matching_index(&queue, &file_path, from_index as usize)
+        else {
             return false;
         };
         let item = queue.remove(actual);
@@ -212,11 +198,8 @@ impl TrackQueueManager {
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
         let mut queue = guard.ensure_length(&key, &files, deck_index as usize + 1);
-        let Some(actual) = QueueState::find_matching_index(
-            &queue,
-            &file_path,
-            deck_index as usize,
-        ) else {
+        let Some(actual) = QueueState::find_matching_index(&queue, &file_path, deck_index as usize)
+        else {
             return false;
         };
         queue.remove(actual);
@@ -234,16 +217,15 @@ impl TrackQueueManager {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         state.queues.retain(|k, _| {
-            !(k.0 == program_id
-                && (source_id.is_none() || source_id.as_deref() == Some(&k.1)))
+            !(k.0 == program_id && (source_id.is_none() || source_id.as_deref() == Some(&k.1)))
         });
         if source_id.is_none() {
-            let keep_key = keep_slot_id.zip(keep_slot_start).map(|(sid, ws)| {
-                (program_id.clone(), sid, ws)
-            });
-            state.slot_choices.retain(|k, _| {
-                !(k.0 == program_id && keep_key.as_ref() != Some(k))
-            });
+            let keep_key = keep_slot_id
+                .zip(keep_slot_start)
+                .map(|(sid, ws)| (program_id.clone(), sid, ws));
+            state
+                .slot_choices
+                .retain(|k, _| !(k.0 == program_id && keep_key.as_ref() != Some(k)));
             let choices = &state.slot_choices;
             state.slot_choice_order.retain(|k| choices.contains_key(k));
         }
@@ -255,8 +237,7 @@ impl TrackQueueManager {
         slot_match: SlotMatch,
         candidates: Vec<SlotCandidate>,
     ) -> Option<SlotCandidate> {
-        let playable: Vec<SlotCandidate> =
-            candidates.into_iter().filter(|c| c.playable).collect();
+        let playable: Vec<SlotCandidate> = candidates.into_iter().filter(|c| c.playable).collect();
         if playable.is_empty() {
             return None;
         }
@@ -284,9 +265,9 @@ impl TrackQueueManager {
         let keep_key = keep_slot_id
             .zip(keep_slot_start)
             .map(|(sid, ws)| (program_id.clone(), sid, ws));
-        state.slot_choices.retain(|k, _| {
-            !(k.0 == program_id && keep_key.as_ref() != Some(k))
-        });
+        state
+            .slot_choices
+            .retain(|k, _| !(k.0 == program_id && keep_key.as_ref() != Some(k)));
         let choices = &state.slot_choices;
         state.slot_choice_order.retain(|k| choices.contains_key(k));
     }
@@ -305,8 +286,7 @@ mod tests {
     #[test]
     fn peek_and_pick_are_consistent_without_boundary_repeats() {
         let mgr = TrackQueueManager::new(Some(42));
-        let files: Vec<String> =
-            vec!["a.mp3".into(), "b.mp3".into(), "c.mp3".into()];
+        let files: Vec<String> = vec!["a.mp3".into(), "b.mp3".into(), "c.mp3".into()];
         let preview = mgr.peek("p1".into(), "s1".into(), files.clone(), 30);
         assert_eq!(preview.len(), 30);
         for pair in preview.windows(2) {
@@ -321,8 +301,7 @@ mod tests {
     #[test]
     fn move_remove_and_reshuffle_work() {
         let mgr = TrackQueueManager::new(Some(7));
-        let files: Vec<String> =
-            vec!["t1.mp3".into(), "t2.mp3".into(), "t3.mp3".into()];
+        let files: Vec<String> = vec!["t1.mp3".into(), "t2.mp3".into(), "t3.mp3".into()];
         let init = mgr.peek("p1".into(), "s1".into(), files.clone(), 5);
         assert!(mgr.move_item(
             "p1".into(),
@@ -336,18 +315,11 @@ mod tests {
             mgr.peek("p1".into(), "s1".into(), files.clone(), 1)[0],
             init[2]
         );
-        assert!(mgr.remove_item(
-            "p1".into(),
-            "s1".into(),
-            files.clone(),
-            init[2].clone(),
-            0
-        ));
-        let last = mgr.pick_next("p1".into(), "s1".into(), files.clone()).unwrap();
+        assert!(mgr.remove_item("p1".into(), "s1".into(), files.clone(), init[2].clone(), 0));
+        let last = mgr
+            .pick_next("p1".into(), "s1".into(), files.clone())
+            .unwrap();
         mgr.reshuffle("p1".into(), Some("s1".into()), None, None);
-        assert_ne!(
-            mgr.peek("p1".into(), "s1".into(), files, 1)[0],
-            last
-        );
+        assert_ne!(mgr.peek("p1".into(), "s1".into(), files, 1)[0], last);
     }
 }

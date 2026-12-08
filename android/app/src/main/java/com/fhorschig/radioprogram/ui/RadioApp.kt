@@ -11,11 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
@@ -166,7 +167,7 @@ fun RadioApp(container: AppContainer) {
                         showUpcoming = true
                         scope.launch { engine.refreshUpcoming() }
                     }) {
-                        Icon(Icons.Default.QueueMusic, contentDescription = null)
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
                         Text(" ${strings.upcomingBtn}")
                     }
                     TextButton(onClick = {
@@ -186,14 +187,9 @@ fun RadioApp(container: AppContainer) {
                 NowPlayingBar(
                     strings = strings,
                     state = playbackState,
-                    onTogglePlay = {
-                        if (playbackState.state == UiStreamState.IDLE) {
-                            engine.startPlayback()
-                        } else {
-                            engine.stopPlayback()
-                        }
-                    },
-                    onSkipSong = { engine.skipSong() },
+                    onTogglePause = { engine.togglePause() },
+                    onStop = { engine.stopPlayback() },
+                    onSkip = { engine.skipCurrent() },
                     onSkipSlot = { engine.skipSlot() },
                     onVote = { v -> engine.voteCurrent(v) },
                 )
@@ -366,12 +362,20 @@ fun RadioApp(container: AppContainer) {
     }
 }
 
+private fun formatPlaybackClock(elapsedSec: Double, durationSec: Double?, liveLabel: String): String {
+    if (durationSec == null || durationSec <= 0.0) return liveLabel
+    val el = elapsedSec.toInt().coerceAtLeast(0)
+    val dur = durationSec.toInt().coerceAtLeast(0)
+    return "%d:%02d / %d:%02d".format(el / 60, el % 60, dur / 60, dur % 60)
+}
+
 @Composable
 private fun NowPlayingBar(
     strings: AppStrings,
     state: PlaybackUiState,
-    onTogglePlay: () -> Unit,
-    onSkipSong: () -> Unit,
+    onTogglePause: () -> Unit,
+    onStop: () -> Unit,
+    onSkip: () -> Unit,
     onSkipSlot: () -> Unit,
     onVote: (Int) -> Unit,
 ) {
@@ -385,79 +389,135 @@ private fun NowPlayingBar(
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                FilledIconButton(onClick = onTogglePlay) {
-                    Icon(
-                        imageVector = if (state.state == UiStreamState.IDLE) {
-                            Icons.Default.PlayArrow
-                        } else {
-                            Icons.Default.Stop
-                        },
-                        contentDescription = if (state.state == UiStreamState.IDLE) strings.play else strings.stop,
-                    )
+                val statusLabel = when (state.state) {
+                    UiStreamState.IDLE -> strings.statusIdle
+                    UiStreamState.CONNECTING -> strings.statusConnecting
+                    UiStreamState.PLAYING -> strings.statusPlaying
+                    UiStreamState.PAUSED -> strings.statusPaused
+                    UiStreamState.ERROR -> strings.statusError
                 }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    val statusLabel = when (state.state) {
-                        UiStreamState.IDLE -> strings.statusIdle
-                        UiStreamState.CONNECTING -> strings.statusConnecting
-                        UiStreamState.PLAYING -> strings.statusPlaying
-                        UiStreamState.ERROR -> strings.statusError
-                    }
-                    val statusColor = when (state.state) {
-                        UiStreamState.PLAYING -> EmeraldOk
-                        UiStreamState.ERROR -> RoseErr
-                        UiStreamState.CONNECTING -> AmberWarn
-                        UiStreamState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                val statusColor = when (state.state) {
+                    UiStreamState.PLAYING -> EmeraldOk
+                    UiStreamState.ERROR -> RoseErr
+                    UiStreamState.CONNECTING, UiStreamState.PAUSED -> AmberWarn
+                    UiStreamState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = buildString {
+                        append(statusLabel)
+                        state.source?.name?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                        state.slotMatch?.let { append(" · ${it.slot.name}") }
+                        if (state.onFallback) append(" · ${strings.fallbackBadge}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.isActive) {
                     Text(
-                        text = buildString {
-                            append(statusLabel)
-                            state.slotMatch?.let { append(" · ${it.slot.name}") }
-                            if (state.onFallback) append(" · ${strings.fallbackBadge}")
-                        },
+                        text = formatPlaybackClock(
+                            state.elapsedSec,
+                            state.durationSec,
+                            strings.upcomingLiveBadge,
+                        ),
                         style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = state.title.ifBlank { state.activeProgramName.ifBlank { strings.statusIdle } },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = state.title.ifBlank { state.activeProgramName.ifBlank { strings.statusIdle } },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val showPause = state.state == UiStreamState.PLAYING || state.state == UiStreamState.CONNECTING
+                FilledIconButton(onClick = onTogglePause) {
+                    Icon(
+                        imageVector = if (showPause) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = when {
+                            showPause -> strings.pause
+                            state.isPaused -> strings.resume
+                            else -> strings.play
+                        },
                     )
                 }
 
-                if (state.source?.sourceType == SourceType.FILE && state.filePath != null) {
-                    IconButton(onClick = { onVote(if (state.currentVote == 1) 0 else 1) }) {
-                        Icon(
-                            Icons.Default.ThumbUp,
-                            contentDescription = "Like",
-                            tint = if (state.currentVote == 1) EmeraldOk else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { onVote(if (state.currentVote == -1) 0 else -1) }) {
-                        Icon(
-                            Icons.Default.ThumbDown,
-                            contentDescription = "Dislike",
-                            tint = if (state.currentVote == -1) RoseErr else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                IconButton(
+                    onClick = onStop,
+                    enabled = state.isActive,
+                ) {
+                    Icon(
+                        Icons.Default.Stop,
+                        contentDescription = strings.stop,
+                    )
                 }
-                if (state.canSkipSong) {
-                    IconButton(onClick = onSkipSong) {
-                        Icon(Icons.Default.SkipNext, contentDescription = strings.skipSong)
-                    }
+
+                IconButton(
+                    onClick = onSkip,
+                    enabled = state.canSkip,
+                ) {
+                    Icon(
+                        Icons.Default.SkipNext,
+                        contentDescription = if (state.canSkipSong) strings.skipSong else strings.skip,
+                    )
                 }
-                if (state.canSkipSlot) {
+
+                if (state.canSkipSlot && state.canSkipSong) {
                     IconButton(onClick = onSkipSlot) {
-                        Icon(Icons.Default.FastForward, contentDescription = strings.skipSlot, tint = AmberWarn)
+                        Icon(
+                            Icons.Default.FastForward,
+                            contentDescription = strings.skipSlot,
+                            tint = AmberWarn,
+                        )
                     }
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                IconButton(
+                    onClick = { onVote(if (state.currentVote == 1) 0 else 1) },
+                    enabled = state.canVote,
+                ) {
+                    Icon(
+                        Icons.Default.ThumbUp,
+                        contentDescription = "Like",
+                        tint = when {
+                            !state.canVote -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            state.currentVote == 1 -> EmeraldOk
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                IconButton(
+                    onClick = { onVote(if (state.currentVote == -1) 0 else -1) },
+                    enabled = state.canVote,
+                ) {
+                    Icon(
+                        Icons.Default.ThumbDown,
+                        contentDescription = "Dislike",
+                        tint = when {
+                            !state.canVote -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            state.currentVote == -1 -> RoseErr
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
             }
 

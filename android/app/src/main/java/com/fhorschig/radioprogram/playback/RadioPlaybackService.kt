@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
@@ -24,13 +26,32 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class RadioPlaybackService : Service() {
     companion object {
         const val ACTION_START = "com.fhorschig.radioprogram.action.START"
+        const val ACTION_TOGGLE_PAUSE = "com.fhorschig.radioprogram.action.TOGGLE_PAUSE"
+        const val ACTION_SKIP = "com.fhorschig.radioprogram.action.SKIP"
         const val ACTION_STOP = "com.fhorschig.radioprogram.action.STOP"
         private const val CHANNEL_ID = "radio_playback_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val REQ_CONTENT = 0
+        private const val REQ_PAUSE = 1
+        private const val REQ_SKIP = 2
+        private const val REQ_STOP = 3
+
+        fun formatNotificationText(state: PlaybackUiState): Pair<String, String> {
+            val title = state.title.ifBlank {
+                state.activeProgramName.ifBlank { "Radio Program" }
+            }
+            val parts = mutableListOf<String>()
+            state.source?.name?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+            state.slotMatch?.slot?.name?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+            if (state.onFallback) parts.add("Fallback")
+            if (state.isPaused) parts.add("Paused")
+            val subtitle = parts.joinToString(" · ").ifBlank { state.activeProgramName }
+            return title to subtitle
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -42,10 +63,34 @@ class RadioPlaybackService : Service() {
         createNotificationChannel()
         val app = application as RadioApplication
         val engine = app.container.playbackEngine
-        mediaSession = MediaSession.Builder(this, engine.player).build()
+        val sessionPlayer = object : ForwardingPlayer(engine.player) {
+            override fun getAvailableCommands(): Player.Commands {
+                return super.getAvailableCommands()
+                    .buildUpon()
+                    .add(COMMAND_SEEK_TO_NEXT)
+                    .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                if (command == COMMAND_SEEK_TO_NEXT || command == COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) {
+                    return engine.uiState.value.canSkip
+                }
+                return super.isCommandAvailable(command)
+            }
+
+            override fun seekToNext() {
+                engine.skipCurrent()
+            }
+
+            override fun seekToNextMediaItem() {
+                engine.skipCurrent()
+            }
+        }
+        mediaSession = MediaSession.Builder(this, sessionPlayer).build()
         observeJob = serviceScope.launch {
             engine.uiState.collectLatest { state ->
-                if (state.state != UiStreamState.IDLE) {
+                if (state.isActive) {
                     runCatching {
                         val nm = getSystemService(NotificationManager::class.java)
                         nm?.notify(NOTIFICATION_ID, buildNotification(state))
@@ -57,14 +102,29 @@ class RadioPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val app = application as RadioApplication
-        if (intent?.action == ACTION_STOP) {
-            app.container.playbackEngine.stopPlayback(notifyService = false)
-            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
+        val engine = app.container.playbackEngine
+        when (intent?.action) {
+            ACTION_STOP -> {
+                engine.stopPlayback(notifyService = false)
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_PAUSE -> {
+                engine.togglePause()
+                updateNotificationNow(engine.uiState.value)
+                return START_STICKY
+            }
+
+            ACTION_SKIP -> {
+                engine.skipCurrent()
+                updateNotificationNow(engine.uiState.value)
+                return START_STICKY
+            }
         }
 
-        val state = app.container.playbackEngine.uiState.value
+        val state = engine.uiState.value
         val notification = buildNotification(state)
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -93,6 +153,14 @@ class RadioPlaybackService : Service() {
         super.onDestroy()
     }
 
+    private fun updateNotificationNow(state: PlaybackUiState) {
+        if (!state.isActive) return
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification(state))
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -107,41 +175,63 @@ class RadioPlaybackService : Service() {
         }
     }
 
+    private fun serviceActionPendingIntent(action: String, reqCode: Int): PendingIntent {
+        val intent = Intent(this, RadioPlaybackService::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getService(
+            this,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun buildNotification(state: PlaybackUiState): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val contentPending = PendingIntent.getActivity(
             this,
-            0,
+            REQ_CONTENT,
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopIntent = Intent(this, RadioPlaybackService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
 
-        val title = state.title.ifBlank { state.activeProgramName.ifBlank { "Radio Program" } }
-        val subtitle = state.source?.name ?: state.activeProgramName
+        val (title, subtitle) = formatNotificationText(state)
+        val pauseIcon = if (state.isPaused) {
+            android.R.drawable.ic_media_play
+        } else {
+            android.R.drawable.ic_media_pause
+        }
+        val pauseLabel = if (state.isPaused) "Play" else "Pause"
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(pauseIcon)
             .setContentTitle(title)
             .setContentText(subtitle)
+            .setSubText(state.activeProgramName.takeIf { it.isNotBlank() })
             .setContentIntent(contentPending)
-            .setOngoing(true)
+            .setOngoing(!state.isPaused)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", stopPending)
+            .addAction(pauseIcon, pauseLabel, serviceActionPendingIntent(ACTION_TOGGLE_PAUSE, REQ_PAUSE))
+            .addAction(
+                android.R.drawable.ic_media_next,
+                "Skip",
+                serviceActionPendingIntent(ACTION_SKIP, REQ_SKIP),
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                serviceActionPendingIntent(ACTION_STOP, REQ_STOP),
+            )
 
         mediaSession?.let { session ->
-            builder.setStyle(MediaStyleNotificationHelper.MediaStyle(session))
+            builder.setStyle(
+                MediaStyleNotificationHelper.MediaStyle(session)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
         }
         return builder.build()
     }

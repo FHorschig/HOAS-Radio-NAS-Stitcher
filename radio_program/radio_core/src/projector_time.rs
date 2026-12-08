@@ -27,9 +27,7 @@ pub fn next_slot_start(
             let start_h = if day_off == 0 { after.hour() } else { 0 };
             for hour in start_h..24 {
                 if let Some(cand) = make_local_dt(offset, day, hour, minute) {
-                    if cand > after
-                        && !skipped.contains(&(slot.id.clone(), format_dt(cand)))
-                    {
+                    if cand > after && !skipped.contains(&(slot.id.clone(), format_dt(cand))) {
                         return Some(cand);
                     }
                 }
@@ -46,9 +44,7 @@ pub fn next_slot_start(
                 continue;
             }
             if let Some(cand) = make_local_dt(offset, day, hh, mm) {
-                if cand > after
-                    && !skipped.contains(&(slot.id.clone(), format_dt(cand)))
-                {
+                if cand > after && !skipped.contains(&(slot.id.clone(), format_dt(cand))) {
                     return Some(cand);
                 }
             }
@@ -115,10 +111,7 @@ pub fn remove_future_skipped_set(
 }
 
 #[uniffi::export]
-pub fn count_future_skipped(
-    skipped_keys: Vec<SlotInstanceKey>,
-    now_iso: String,
-) -> i32 {
+pub fn count_future_skipped(skipped_keys: Vec<SlotInstanceKey>, now_iso: String) -> i32 {
     let Some(now) = parse_dt(&now_iso) else {
         return 0;
     };
@@ -127,4 +120,52 @@ pub fn count_future_skipped(
         .map(|k| (k.slot_id, k.window_start))
         .collect();
     count_future_skipped_set(&set, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::SelectionMode;
+
+    fn mk_slot(id: &str, start: i32, end: i32, hourly: bool) -> ProgramSlot {
+        ProgramSlot {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            selection_mode: SelectionMode::Queue,
+            start_minute: start,
+            end_minute: end,
+            repeat_hourly: hourly,
+            weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+            end_on_episode_conclude: true,
+            sort_order: 0,
+            source_ids: vec!["s1".into()],
+        }
+    }
+
+    #[test]
+    fn finds_next_daily_and_hourly_starts_respecting_skips() {
+        let now = parse_dt("2026-03-02T07:50:00+01:00").unwrap();
+        let hourly = mk_slot("hr", 0, 5, true);
+        let daily = mk_slot("day", 8 * 60 + 15, 8 * 60 + 30, false);
+        let empty = HashSet::new();
+
+        let next_hr = next_slot_start(&hourly, now, &empty).unwrap();
+        assert!(format_dt(next_hr).starts_with("2026-03-02T08:00:00"));
+
+        let next_any = next_any_slot_start(&[hourly.clone(), daily.clone()], now, &empty).unwrap();
+        assert_eq!(next_any, next_hr);
+
+        let mut skipped = HashSet::from([
+            ("hr".to_string(), format_dt(next_hr)),
+            ("past".to_string(), "2026-03-02T06:00:00+01:00".to_string()),
+        ]);
+        assert_eq!(count_future_skipped_set(&skipped, now), 1);
+        let after_skip = next_any_slot_start(&[hourly, daily], now, &skipped).unwrap();
+        assert!(format_dt(after_skip).starts_with("2026-03-02T08:15:00"));
+
+        remove_future_skipped_set(&mut skipped, now);
+        assert_eq!(count_future_skipped_set(&skipped, now), 0);
+        assert_eq!(skipped.len(), 1);
+    }
 }

@@ -1,0 +1,145 @@
+package com.fhorschig.radioprogram
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import uniffi.radio_core.CoreException
+import uniffi.radio_core.EpisodeInfo
+import uniffi.radio_core.FileMetadataRow
+import uniffi.radio_core.PodcastAgeFilter
+import uniffi.radio_core.PodcastOrder
+import uniffi.radio_core.ProgramCreateInput
+import uniffi.radio_core.ProgramSlotInput
+import uniffi.radio_core.ProgramUpdateInput
+import uniffi.radio_core.RadioCore
+import uniffi.radio_core.SelectionMode
+import uniffi.radio_core.SourceInput
+import uniffi.radio_core.SourceType
+import java.io.File
+
+class RadioCoreEngineTest {
+    @Test
+    fun fullCrudVotingMetadataAndUpcomingQueueFlow() {
+        val dbFile = File.createTempFile("radio_engine_test_", ".db")
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 7u)
+
+            // Source CRUD + InUse guard
+            val createdSrc = core.createSource(
+                SourceInput(
+                    name = "Test Folder",
+                    sourceType = SourceType.FILE,
+                    url = null,
+                    path = "content://tree/music",
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                )
+            )
+            assertEquals("Test Folder", createdSrc.name)
+
+            try {
+                core.deleteSource("nas_default")
+                fail("Expected CoreException.InUse")
+            } catch (_: CoreException.InUse) {
+                // Expected
+            }
+
+            // Program create, update with slot, activate, and delete
+            val prog = core.createProgram(
+                ProgramCreateInput(
+                    name = "Workday",
+                    defaultSourceId = createdSrc.id,
+                    fallbackSourceId = "br3_live",
+                    crossfadeMs = 600,
+                )
+            )
+            val updated = core.updateProgram(
+                prog.id,
+                ProgramUpdateInput(
+                    name = "Workday v2",
+                    defaultSourceId = createdSrc.id,
+                    fallbackSourceId = "br3_live",
+                    crossfadeMs = 600,
+                    slots = listOf(
+                        ProgramSlotInput(
+                            id = "morning-pod",
+                            name = "0630 News",
+                            enabled = true,
+                            selectionMode = SelectionMode.QUEUE,
+                            startMinute = 480,
+                            endMinute = 495,
+                            repeatHourly = false,
+                            weekdays = listOf(0, 1, 2, 3, 4),
+                            endOnEpisodeConclude = true,
+                            sortOrder = 0,
+                            sourceIds = listOf("ard_0630"),
+                        )
+                    ),
+                ),
+            )
+            assertEquals(1, updated.slots.size)
+            core.setActiveProgramId(prog.id)
+
+            // File metadata cache + song voting
+            core.upsertFileMetadataMany(
+                listOf(
+                    FileMetadataRow("a.mp3", 10L, 1000L, 180.0),
+                    FileMetadataRow("b.mp3", 10L, 1000L, 200.0),
+                )
+            )
+            val meta = core.getFileMetadataMany(listOf("a.mp3", "b.mp3"))
+            assertEquals(180.0, meta["a.mp3"]!!.durationSec!!, 0.01)
+
+            core.upsertVote(prog.id, "a.mp3", createdSrc.id, 1)
+            assertEquals(1, core.getVote(prog.id, "a.mp3"))
+            core.upsertVote(prog.id, "a.mp3", createdSrc.id, -1)
+            assertEquals(-1, core.getVote(prog.id, "a.mp3"))
+
+            // Upcoming projection, move, remove, skip & restore slot
+            val files = listOf("a.mp3", "b.mp3", "c.mp3")
+            val ep = EpisodeInfo(
+                guid = "ep-today",
+                title = "0630 Morning",
+                url = "https://cdn.example.com/ep.mp3",
+                publishedAt = "2026-04-06T06:30:00+02:00",
+                durationSec = 600.0,
+            )
+            val proj = core.projectUpcomingItems(
+                nowIso = "2026-04-06T07:50:00+02:00",
+                limit = 10u,
+                filesBySource = mapOf(createdSrc.id to files),
+                episodesBySource = mapOf("ard_0630" to listOf(ep)),
+                durations = mapOf("a.mp3" to 180.0, "b.mp3" to 200.0, "c.mp3" to 210.0),
+                active = null,
+            )
+            assertTrue(proj.items.size >= 5)
+            val podEntry = proj.items.firstOrNull { it.slotId == "morning-pod" }
+            assertNotNull(podEntry)
+
+            val firstTrack = proj.items[0].filePath!!
+            val secondTrack = proj.items[1].filePath!!
+            assertTrue(core.moveUpcoming(createdSrc.id, files, secondTrack, 1u, 0u))
+            val dec = core.resolveNextItem(
+                nowIso = "2026-04-06T07:50:00+02:00",
+                filesBySource = mapOf(createdSrc.id to files),
+                episodesBySource = mapOf("ard_0630" to listOf(ep)),
+                durations = mapOf("a.mp3" to 180.0, "b.mp3" to 200.0, "c.mp3" to 210.0),
+                sourceErrors = emptyMap(),
+            )
+            assertEquals(secondTrack, dec.item!!.filePath)
+            assertFalse(firstTrack == dec.item!!.filePath)
+
+            core.skipFutureSlot("morning-pod", podEntry!!.slotWindowStart!!)
+            assertEquals(1, core.countFutureSkipped("2026-04-06T07:50:00+02:00"))
+            assertEquals(1, core.restoreSkippedSlots("2026-04-06T07:50:00+02:00"))
+
+            assertTrue(core.deleteProgram(prog.id))
+            core.deleteSource(createdSrc.id)
+        } finally {
+            dbFile.delete()
+        }
+    }
+}

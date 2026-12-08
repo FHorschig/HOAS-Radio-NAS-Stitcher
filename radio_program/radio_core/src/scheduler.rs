@@ -58,10 +58,7 @@ pub fn age_cutoff_dt(
 }
 
 #[uniffi::export]
-pub fn age_cutoff_iso(
-    now_iso: String,
-    age_filter: PodcastAgeFilter,
-) -> Option<String> {
+pub fn age_cutoff_iso(now_iso: String, age_filter: PodcastAgeFilter) -> Option<String> {
     let now = parse_dt(&now_iso)?;
     age_cutoff_dt(now, &age_filter).map(format_dt)
 }
@@ -125,10 +122,7 @@ pub fn filter_podcast_episodes(
     filter_episodes_at(&episodes, &age_filter, &order, &played, now)
 }
 
-pub fn match_slot_at(
-    slot: &ProgramSlot,
-    now: DateTime<FixedOffset>,
-) -> Option<SlotMatch> {
+pub fn match_slot_at(slot: &ProgramSlot, now: DateTime<FixedOffset>) -> Option<SlotMatch> {
     let wd = now.weekday().num_days_from_monday() as i32;
     if !slot.enabled || !slot.weekdays.contains(&wd) {
         return None;
@@ -143,14 +137,7 @@ pub fn match_slot_at(
         }
         let hour_start = now
             .offset()
-            .with_ymd_and_hms(
-                now.year(),
-                now.month(),
-                now.day(),
-                now.hour(),
-                0,
-                0,
-            )
+            .with_ymd_and_hms(now.year(), now.month(), now.day(), now.hour(), 0, 0)
             .single()?;
         let win_start = hour_start + Duration::minutes(start_in_hour as i64);
         let win_end = win_start + Duration::minutes(duration as i64);
@@ -162,9 +149,7 @@ pub fn match_slot_at(
         })
     } else {
         let minute_of_day = (now.hour() * 60 + now.minute()) as i32;
-        if !(slot.start_minute <= minute_of_day
-            && minute_of_day < slot.end_minute)
-        {
+        if !(slot.start_minute <= minute_of_day && minute_of_day < slot.end_minute) {
             return None;
         }
         let midnight = day_start(now);
@@ -187,14 +172,8 @@ pub fn slot_precedence_key(slot: &ProgramSlot) -> (i32, i32, String) {
     )
 }
 
-pub fn matching_slots_at(
-    slots: &[ProgramSlot],
-    now: DateTime<FixedOffset>,
-) -> Vec<SlotMatch> {
-    let mut matches: Vec<SlotMatch> = slots
-        .iter()
-        .filter_map(|s| match_slot_at(s, now))
-        .collect();
+pub fn matching_slots_at(slots: &[ProgramSlot], now: DateTime<FixedOffset>) -> Vec<SlotMatch> {
+    let mut matches: Vec<SlotMatch> = slots.iter().filter_map(|s| match_slot_at(s, now)).collect();
     matches.sort_by_key(|m| {
         (
             if m.is_hourly { 1 } else { 0 },
@@ -212,17 +191,12 @@ pub fn active_slot_matches_at(
 ) -> Vec<SlotMatch> {
     matching_slots_at(slots, now)
         .into_iter()
-        .filter(|m| {
-            !skipped.contains(&(m.slot.id.clone(), m.window_start.clone()))
-        })
+        .filter(|m| !skipped.contains(&(m.slot.id.clone(), m.window_start.clone())))
         .collect()
 }
 
 #[uniffi::export]
-pub fn matching_slots(
-    slots: Vec<ProgramSlot>,
-    now_iso: String,
-) -> Vec<SlotMatch> {
+pub fn matching_slots(slots: Vec<ProgramSlot>, now_iso: String) -> Vec<SlotMatch> {
     let Some(now) = parse_dt(&now_iso) else {
         return Vec::new();
     };
@@ -246,11 +220,7 @@ pub fn active_slot_matches(
 }
 
 #[uniffi::export]
-pub fn should_record_played(
-    elapsed_sec: f64,
-    duration_sec: Option<f64>,
-    clean_eof: bool,
-) -> bool {
+pub fn should_record_played(elapsed_sec: f64, duration_sec: Option<f64>, clean_eof: bool) -> bool {
     if clean_eof {
         return true;
     }
@@ -286,8 +256,7 @@ mod tests {
     fn daily_precedence_over_hourly() {
         let hourly = mk_slot("hourly", 0, 10, true);
         let daily = mk_slot("daily", 8 * 60, 8 * 60 + 30, false);
-        let res =
-            matching_slots(vec![hourly, daily], "2026-03-02T08:05:00+01:00".into());
+        let res = matching_slots(vec![hourly, daily], "2026-03-02T08:05:00+01:00".into());
         let ids: Vec<String> = res.into_iter().map(|m| m.slot.id).collect();
         assert_eq!(ids, vec!["daily", "hourly"]);
     }

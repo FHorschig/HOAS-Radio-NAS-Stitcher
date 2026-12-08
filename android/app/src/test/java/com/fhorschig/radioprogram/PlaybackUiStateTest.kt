@@ -1,0 +1,125 @@
+package com.fhorschig.radioprogram
+
+import com.fhorschig.radioprogram.i18n.Strings
+import com.fhorschig.radioprogram.playback.PlaybackUiState
+import com.fhorschig.radioprogram.playback.RadioPlaybackService
+import com.fhorschig.radioprogram.playback.UiStreamState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.radio_core.PodcastAgeFilter
+import uniffi.radio_core.PodcastOrder
+import uniffi.radio_core.ProgramSlot
+import uniffi.radio_core.SelectionMode
+import uniffi.radio_core.SlotMatch
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceType
+
+class PlaybackUiStateTest {
+    private fun mkSource(type: SourceType, name: String = "Src"): Source = Source(
+        id = "s1",
+        name = name,
+        sourceType = type,
+        url = "https://example.com/stream",
+        path = "",
+        podcastOrder = PodcastOrder.NEWEST_FIRST,
+        podcastAgeFilter = PodcastAgeFilter.ALL,
+        createdAt = "2026-01-01T00:00:00Z",
+        updatedAt = "2026-01-01T00:00:00Z",
+    )
+
+    private fun mkSlotMatch(name: String = "Morning News"): SlotMatch = SlotMatch(
+        slot = ProgramSlot(
+            id = "slot1",
+            name = name,
+            enabled = true,
+            selectionMode = SelectionMode.QUEUE,
+            startMinute = 480,
+            endMinute = 495,
+            repeatHourly = false,
+            weekdays = listOf(0, 1, 2, 3, 4),
+            endOnEpisodeConclude = true,
+            sortOrder = 0,
+            sourceIds = listOf("s1"),
+        ),
+        windowStart = "2026-04-06T08:00:00+02:00",
+        windowEnd = "2026-04-06T08:15:00+02:00",
+        isHourly = false,
+    )
+
+    @Test
+    fun idleStateDisablesSkipAndVote() {
+        val idle = PlaybackUiState(state = UiStreamState.IDLE)
+        assertFalse(idle.isActive)
+        assertFalse(idle.isPaused)
+        assertFalse(idle.canSkip)
+        assertFalse(idle.canVote)
+    }
+
+    @Test
+    fun localFileStateEnablesSkipAndVoteAndPause() {
+        val playing = PlaybackUiState(
+            state = UiStreamState.PLAYING,
+            activeProgramName = "Standardprogramm",
+            title = "My Song",
+            source = mkSource(SourceType.FILE, "Local Music"),
+            filePath = "album/song.mp3",
+        )
+        assertTrue(playing.isActive)
+        assertFalse(playing.isPaused)
+        assertTrue(playing.canSkipSong)
+        assertTrue(playing.canSkip)
+        assertTrue(playing.canVote)
+
+        val paused = playing.copy(state = UiStreamState.PAUSED)
+        assertTrue(paused.isActive)
+        assertTrue(paused.isPaused)
+        assertTrue(paused.canSkip)
+        assertTrue(paused.canVote)
+
+        val (title, subtitle) = RadioPlaybackService.formatNotificationText(paused)
+        assertEquals("My Song", title)
+        assertEquals("Local Music · Paused", subtitle)
+    }
+
+    @Test
+    fun radioAndPodcastSlotCapabilitiesAndNotificationText() {
+        val radioNoSlot = PlaybackUiState(
+            state = UiStreamState.PLAYING,
+            title = "Bayern 3",
+            source = mkSource(SourceType.RADIO, "Bayern 3"),
+            onFallback = true,
+        )
+        assertFalse(radioNoSlot.canSkip)
+        assertFalse(radioNoSlot.canVote)
+        val (rTitle, rSub) = RadioPlaybackService.formatNotificationText(radioNoSlot)
+        assertEquals("Bayern 3", rTitle)
+        assertEquals("Bayern 3 · Fallback", rSub)
+
+        val radioInSlot = radioNoSlot.copy(slotMatch = mkSlotMatch("News"), onFallback = false)
+        assertTrue(radioInSlot.canSkipSlot)
+        assertTrue(radioInSlot.canSkip)
+        assertFalse(radioInSlot.canVote)
+        val (_, slotSub) = RadioPlaybackService.formatNotificationText(radioInSlot)
+        assertEquals("Bayern 3 · News", slotSub)
+
+        val podcast = PlaybackUiState(
+            state = UiStreamState.PLAYING,
+            title = "0630 - Today",
+            source = mkSource(SourceType.PODCAST, "0630"),
+        )
+        assertTrue(podcast.canSkip)
+        assertFalse(podcast.canVote)
+    }
+
+    @Test
+    fun stringsContainPauseAndSkipLabelsInBothLanguages() {
+        assertEquals("Pause", Strings.de.pause)
+        assertEquals("Pausiert", Strings.de.statusPaused)
+        assertEquals("Überspringen", Strings.de.skip)
+        assertEquals("Pause", Strings.en.pause)
+        assertEquals("Paused", Strings.en.statusPaused)
+        assertEquals("Skip", Strings.en.skip)
+    }
+}

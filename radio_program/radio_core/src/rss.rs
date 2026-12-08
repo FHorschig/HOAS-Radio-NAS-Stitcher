@@ -106,9 +106,7 @@ impl ItemBuilder {
     }
 }
 
-fn extract_enclosure_url(
-    e: &quick_xml::events::BytesStart<'_>,
-) -> Option<String> {
+fn extract_enclosure_url(e: &quick_xml::events::BytesStart<'_>) -> Option<String> {
     for attr in e.attributes().flatten() {
         if attr.key.as_ref() == b"url" {
             if let Ok(val) = attr.unescape_value() {
@@ -130,10 +128,7 @@ fn is_itunes_duration_tag(raw: &[u8]) -> bool {
 }
 
 #[uniffi::export]
-pub fn parse_rss_xml(
-    xml_text: String,
-    tz_name: String,
-) -> Result<Vec<EpisodeInfo>, CoreError> {
+pub fn parse_rss_xml(xml_text: String, tz_name: String) -> Result<Vec<EpisodeInfo>, CoreError> {
     let mut reader = Reader::from_str(&xml_text);
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -163,9 +158,7 @@ pub fn parse_rss_xml(
                             "guid" => Some("guid"),
                             "title" => Some("title"),
                             "pubdate" => Some("pubdate"),
-                            "duration" if is_itunes_duration_tag(raw) => {
-                                Some("duration")
-                            }
+                            "duration" if is_itunes_duration_tag(raw) => Some("duration"),
                             _ => None,
                         };
                         text_acc.clear();
@@ -196,8 +189,7 @@ pub fn parse_rss_xml(
                 if local == "item" && in_item {
                     in_item = false;
                     active_field = None;
-                    if let Some(ep) = std::mem::take(&mut current).build(&tz_name)
-                    {
+                    if let Some(ep) = std::mem::take(&mut current).build(&tz_name) {
                         episodes.push(ep);
                     }
                 } else if in_item {
@@ -234,10 +226,7 @@ mod tests {
     fn parses_durations_and_naive_pubdate_in_berlin() {
         assert_eq!(parse_itunes_duration(Some("45".into())), Some(45.0));
         assert_eq!(parse_itunes_duration(Some("12:30".into())), Some(750.0));
-        assert_eq!(
-            parse_itunes_duration(Some("01:01:05".into())),
-            Some(3665.0)
-        );
+        assert_eq!(parse_itunes_duration(Some("01:01:05".into())), Some(3665.0));
         assert_eq!(parse_itunes_duration(Some("bad".into())), None);
         let iso = parse_pub_date(
             Some("Mon, 02 Mar 2026 05:30:00".into()),

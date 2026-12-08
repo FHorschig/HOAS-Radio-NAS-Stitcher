@@ -47,6 +47,7 @@ enum class UiStreamState {
     IDLE,
     CONNECTING,
     PLAYING,
+    PAUSED,
     ERROR,
 }
 
@@ -67,11 +68,27 @@ data class PlaybackUiState(
     val elapsedSec: Double = 0.0,
     val durationSec: Double? = null,
 ) {
+    val isActive: Boolean
+        get() = state != UiStreamState.IDLE
+
+    val isPaused: Boolean
+        get() = state == UiStreamState.PAUSED
+
     val canSkipSong: Boolean
-        get() = state != UiStreamState.IDLE && source?.sourceType == SourceType.FILE
+        get() = isActive && source?.sourceType == SourceType.FILE
 
     val canSkipSlot: Boolean
-        get() = state != UiStreamState.IDLE && slotMatch != null
+        get() = isActive && slotMatch != null
+
+    val canSkip: Boolean
+        get() = isActive && (
+            source?.sourceType == SourceType.FILE ||
+                slotMatch != null ||
+                source?.sourceType == SourceType.PODCAST
+            )
+
+    val canVote: Boolean
+        get() = isActive && source?.sourceType == SourceType.FILE && filePath != null
 }
 
 private data class ResolvedEnv(
@@ -81,7 +98,7 @@ private data class ResolvedEnv(
     val sourceErrors: Map<String, String>,
 )
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackEngine(
     private val context: Context,
     val core: RadioCore,
@@ -150,10 +167,10 @@ class PlaybackEngine(
                 when (playbackState) {
                     Player.STATE_READY -> {
                         val cur = activeItem
-                        if (cur != null && player.playWhenReady) {
+                        if (cur != null) {
                             val clearErr = !cur.onFallback
                             _uiState.value = _uiState.value.copy(
-                                state = UiStreamState.PLAYING,
+                                state = if (player.playWhenReady) UiStreamState.PLAYING else UiStreamState.PAUSED,
                                 errorCode = if (clearErr) null else _uiState.value.errorCode,
                                 errorDetail = if (clearErr) null else _uiState.value.errorDetail,
                             )
@@ -166,6 +183,19 @@ class PlaybackEngine(
 
                     else -> Unit
                 }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (activeItem == null) return
+                val curState = _uiState.value.state
+                if (curState == UiStreamState.IDLE || curState == UiStreamState.ERROR) return
+                _uiState.value = _uiState.value.copy(
+                    state = if (playWhenReady) {
+                        if (player.playbackState == Player.STATE_READY) UiStreamState.PLAYING else UiStreamState.CONNECTING
+                    } else {
+                        UiStreamState.PAUSED
+                    },
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -204,6 +234,27 @@ class PlaybackEngine(
         }
     }
 
+    fun togglePause() {
+        when (_uiState.value.state) {
+            UiStreamState.IDLE, UiStreamState.ERROR -> startPlayback()
+            UiStreamState.PAUSED -> {
+                player.playWhenReady = true
+                _uiState.value = _uiState.value.copy(
+                    state = if (player.playbackState == Player.STATE_READY) {
+                        UiStreamState.PLAYING
+                    } else {
+                        UiStreamState.CONNECTING
+                    },
+                )
+            }
+
+            UiStreamState.PLAYING, UiStreamState.CONNECTING -> {
+                player.playWhenReady = false
+                _uiState.value = _uiState.value.copy(state = UiStreamState.PAUSED)
+            }
+        }
+    }
+
     fun stopPlayback(notifyService: Boolean = true) {
         tickJob?.cancel()
         tickJob = null
@@ -226,6 +277,37 @@ class PlaybackEngine(
                 activeProgramName = prog?.name.orEmpty(),
             )
             refreshUpcoming()
+        }
+    }
+
+    fun skipCurrent() {
+        val cur = activeItem ?: return
+        when {
+            cur.source.sourceType == SourceType.FILE -> skipSong()
+            cur.slotMatch != null -> skipSlot()
+            cur.source.sourceType == SourceType.PODCAST -> skipPodcastEpisode()
+            else -> Unit
+        }
+    }
+
+    private fun skipPodcastEpisode() {
+        val cur = activeItem ?: return
+        val prog = activeProgram ?: return
+        val ep = cur.episode ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    core.recordPodcastPlayed(
+                        programId = prog.id,
+                        sourceId = cur.source.id,
+                        episodeGuid = ep.guid,
+                        episodeTitle = ep.title,
+                        episodeUrl = ep.url,
+                        publishedAt = ep.publishedAt,
+                    )
+                }
+            }
+            switchToPlanned(crossfade = true)
         }
     }
 
@@ -301,7 +383,7 @@ class PlaybackEngine(
     }
 
     private suspend fun tickOnce() {
-        if (switchLock) return
+        if (switchLock || _uiState.value.isPaused) return
         val nowMs = System.currentTimeMillis()
         val cur = activeItem
         if (cur == null) {

@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::db::RadioDb;
+use crate::engine_resolve::{
+    build_item_for_candidate, resolve_default_or_fallback, resolve_standalone_source, ResolveEnv,
+};
 use crate::error::CoreError;
 use crate::models::{
-    ActiveSnapshot, EpisodeInfo, FileMetadataRow, NextPlayDecision,
-    PlaybackItem, ProgramCreateInput, ProgramDetail, ProgramHistory,
-    ProgramUpdateInput, ProgramsList, ProjectionData, ProjectionResult,
-    SlotCandidate, SlotInstanceKey, SlotMatch, Source, SourceInput, SourceType,
+    ActiveSnapshot, EpisodeInfo, FileMetadataRow, NextPlayDecision, ProgramCreateInput,
+    ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList, ProjectionData,
+    ProjectionResult, SlotCandidate, SlotInstanceKey, SlotMatch, Source, SourceInput, SourceType,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
@@ -23,17 +24,12 @@ struct RuntimeState {
     failed_sources: HashSet<String>,
 }
 
-fn file_stem(file_path: &str) -> String {
-    Path::new(file_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file_path)
-        .to_string()
-}
-
 fn source_map(db: &RadioDb) -> Result<HashMap<String, Source>, CoreError> {
-    let list = db.list_sources()?;
-    Ok(list.into_iter().map(|s| (s.id.clone(), s)).collect())
+    Ok(db
+        .list_sources()?
+        .into_iter()
+        .map(|s| (s.id.clone(), s))
+        .collect())
 }
 
 #[derive(uniffi::Object)]
@@ -41,247 +37,6 @@ pub struct RadioCore {
     db: Arc<RadioDb>,
     picker: Arc<TrackQueueManager>,
     runtime: Mutex<RuntimeState>,
-}
-
-impl RadioCore {
-    fn build_item_for_candidate(
-        &self,
-        program_id: &str,
-        cand: &SlotCandidate,
-        slot_match: Option<SlotMatch>,
-        on_fallback: bool,
-        files_by_source: &HashMap<String, Vec<String>>,
-        durations: &HashMap<String, f64>,
-    ) -> Result<PlaybackItem, (&'static str, String)> {
-        match cand.source.source_type {
-            SourceType::File => {
-                let files = files_by_source
-                    .get(&cand.source.id)
-                    .cloned()
-                    .unwrap_or_default();
-                let Some(chosen) = self.picker.pick_next(
-                    program_id.to_string(),
-                    cand.source.id.clone(),
-                    files,
-                ) else {
-                    return Err(("nas_empty", cand.source.name.clone()));
-                };
-                let title = file_stem(&chosen);
-                let dur = durations.get(&chosen).copied();
-                Ok(PlaybackItem {
-                    source: cand.source.clone(),
-                    media_target: chosen.clone(),
-                    is_http: false,
-                    title,
-                    file_path: Some(chosen),
-                    episode: None,
-                    slot_match,
-                    on_fallback,
-                    duration_sec: dur,
-                })
-            }
-            SourceType::Podcast => {
-                let Some(ep) = cand.episode.clone() else {
-                    return Err(("no_eligible_episodes", cand.source.name.clone()));
-                };
-                let title = format!("{} - {}", cand.source.name, ep.title);
-                let dur = ep.duration_sec;
-                Ok(PlaybackItem {
-                    source: cand.source.clone(),
-                    media_target: ep.url.clone(),
-                    is_http: true,
-                    title,
-                    file_path: None,
-                    episode: Some(ep),
-                    slot_match,
-                    on_fallback,
-                    duration_sec: dur,
-                })
-            }
-            SourceType::Radio => {
-                let url = cand
-                    .source
-                    .url
-                    .as_deref()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if url.is_empty() {
-                    return Err(("source_no_url", cand.source.name.clone()));
-                }
-                Ok(PlaybackItem {
-                    source: cand.source.clone(),
-                    media_target: url,
-                    is_http: true,
-                    title: cand.source.name.clone(),
-                    file_path: None,
-                    episode: None,
-                    slot_match,
-                    on_fallback,
-                    duration_sec: None,
-                })
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_standalone_source(
-        &self,
-        program_id: &str,
-        source_id: &str,
-        on_fallback: bool,
-        slot_match: Option<SlotMatch>,
-        now_dt: chrono::DateTime<chrono::FixedOffset>,
-        sources: &HashMap<String, Source>,
-        files_by_source: &HashMap<String, Vec<String>>,
-        episodes_by_source: &HashMap<String, Vec<EpisodeInfo>>,
-        durations: &HashMap<String, f64>,
-        source_errors: &HashMap<String, String>,
-    ) -> NextPlayDecision {
-        let Some(source) = sources.get(source_id) else {
-            return NextPlayDecision {
-                item: None,
-                completed_slot_key: None,
-                status_note_code: None,
-                error_code: Some("source_not_found".to_string()),
-                error_detail: Some(source_id.to_string()),
-            };
-        };
-        if let Some(err_detail) = source_errors.get(source_id) {
-            return NextPlayDecision {
-                item: None,
-                completed_slot_key: None,
-                status_note_code: None,
-                error_code: Some("rss_fetch_failed".to_string()),
-                error_detail: Some(err_detail.clone()),
-            };
-        }
-        let cand = match source.source_type {
-            SourceType::Podcast => {
-                let played: HashSet<String> = self
-                    .db
-                    .get_played_guids(program_id.to_string(), source.id.clone())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                let raw_eps = episodes_by_source
-                    .get(&source.id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let eligible = filter_episodes_at(
-                    raw_eps,
-                    &source.podcast_age_filter,
-                    &source.podcast_order,
-                    &played,
-                    now_dt,
-                );
-                let Some(top) = eligible.into_iter().next() else {
-                    return NextPlayDecision {
-                        item: None,
-                        completed_slot_key: None,
-                        status_note_code: Some("no_eligible_episodes".to_string()),
-                        error_code: None,
-                        error_detail: None,
-                    };
-                };
-                SlotCandidate {
-                    source: source.clone(),
-                    playable: true,
-                    episode: Some(top),
-                }
-            }
-            _ => SlotCandidate {
-                source: source.clone(),
-                playable: true,
-                episode: None,
-            },
-        };
-        match self.build_item_for_candidate(
-            program_id,
-            &cand,
-            slot_match,
-            on_fallback,
-            files_by_source,
-            durations,
-        ) {
-            Ok(item) => NextPlayDecision {
-                item: Some(item),
-                completed_slot_key: None,
-                status_note_code: None,
-                error_code: None,
-                error_detail: None,
-            },
-            Err((code, detail)) => NextPlayDecision {
-                item: None,
-                completed_slot_key: None,
-                status_note_code: None,
-                error_code: Some(code.to_string()),
-                error_detail: Some(detail),
-            },
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn resolve_default_or_fallback_inner(
-        &self,
-        program: &ProgramDetail,
-        failed: &HashSet<String>,
-        now_dt: chrono::DateTime<chrono::FixedOffset>,
-        sources: &HashMap<String, Source>,
-        files_by_source: &HashMap<String, Vec<String>>,
-        episodes_by_source: &HashMap<String, Vec<EpisodeInfo>>,
-        durations: &HashMap<String, f64>,
-        source_errors: &HashMap<String, String>,
-    ) -> NextPlayDecision {
-        if !failed.contains(&program.default_source_id) {
-            let def_out = self.resolve_standalone_source(
-                &program.id,
-                &program.default_source_id,
-                false,
-                None,
-                now_dt,
-                sources,
-                files_by_source,
-                episodes_by_source,
-                durations,
-                source_errors,
-            );
-            if def_out.item.is_some() {
-                return def_out;
-            }
-            let fb_out = self.resolve_standalone_source(
-                &program.id,
-                &program.fallback_source_id,
-                true,
-                None,
-                now_dt,
-                sources,
-                files_by_source,
-                episodes_by_source,
-                durations,
-                source_errors,
-            );
-            return NextPlayDecision {
-                item: fb_out.item,
-                completed_slot_key: None,
-                status_note_code: def_out.status_note_code.or(fb_out.status_note_code),
-                error_code: def_out.error_code.or(fb_out.error_code),
-                error_detail: def_out.error_detail.or(fb_out.error_detail),
-            };
-        }
-        self.resolve_standalone_source(
-            &program.id,
-            &program.fallback_source_id,
-            true,
-            None,
-            now_dt,
-            sources,
-            files_by_source,
-            episodes_by_source,
-            durations,
-            source_errors,
-        )
-    }
 }
 
 #[uniffi::export]
@@ -304,8 +59,6 @@ impl RadioCore {
     pub fn picker(&self) -> Arc<TrackQueueManager> {
         Arc::clone(&self.picker)
     }
-
-    // --- Settings, Sources & Programs shortcuts for ergonomics on Android ---
 
     pub fn get_language(&self) -> Result<String, CoreError> {
         self.db.get_language()
@@ -351,19 +104,13 @@ impl RadioCore {
         self.db.get_active_program()
     }
 
-    pub fn set_active_program_id(
-        &self,
-        program_id: String,
-    ) -> Result<ProgramDetail, CoreError> {
+    pub fn set_active_program_id(&self, program_id: String) -> Result<ProgramDetail, CoreError> {
         let prog = self.db.set_active_program_id(program_id)?;
         self.on_program_changed();
         Ok(prog)
     }
 
-    pub fn create_program(
-        &self,
-        input: ProgramCreateInput,
-    ) -> Result<ProgramDetail, CoreError> {
+    pub fn create_program(&self, input: ProgramCreateInput) -> Result<ProgramDetail, CoreError> {
         self.db.create_program(input)
     }
 
@@ -404,7 +151,8 @@ impl RadioCore {
         source_id: Option<String>,
         file_path: String,
     ) -> Result<(), CoreError> {
-        self.db.increment_music_play(program_id, source_id, file_path)
+        self.db
+            .increment_music_play(program_id, source_id, file_path)
     }
 
     pub fn record_podcast_played(
@@ -444,18 +192,11 @@ impl RadioCore {
         self.db.upsert_vote(program_id, file_path, source_id, vote)
     }
 
-    pub fn get_vote(
-        &self,
-        program_id: String,
-        file_path: String,
-    ) -> Result<i32, CoreError> {
+    pub fn get_vote(&self, program_id: String, file_path: String) -> Result<i32, CoreError> {
         self.db.get_vote(program_id, file_path)
     }
 
-    pub fn get_program_history(
-        &self,
-        program_id: String,
-    ) -> Result<ProgramHistory, CoreError> {
+    pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {
         self.db.get_program_history(program_id)
     }
 
@@ -466,14 +207,9 @@ impl RadioCore {
         self.db.get_file_metadata_many(file_paths)
     }
 
-    pub fn upsert_file_metadata_many(
-        &self,
-        rows: Vec<FileMetadataRow>,
-    ) -> Result<(), CoreError> {
+    pub fn upsert_file_metadata_many(&self, rows: Vec<FileMetadataRow>) -> Result<(), CoreError> {
         self.db.upsert_file_metadata_many(rows)
     }
-
-    // --- Runtime playback planning & interactive upcoming ---
 
     pub fn on_program_changed(&self) {
         let mut rt = self.runtime.lock().unwrap();
@@ -482,19 +218,18 @@ impl RadioCore {
     }
 
     pub fn mark_source_failed(&self, source_id: String) {
-        self.runtime.lock().unwrap().failed_sources.insert(source_id);
+        self.runtime
+            .lock()
+            .unwrap()
+            .failed_sources
+            .insert(source_id);
     }
 
     pub fn clear_failed_sources(&self) {
         self.runtime.lock().unwrap().failed_sources.clear();
     }
 
-    pub fn mark_slot_completed(
-        &self,
-        program_id: String,
-        slot_id: String,
-        window_start: String,
-    ) {
+    pub fn mark_slot_completed(&self, program_id: String, slot_id: String, window_start: String) {
         self.runtime
             .lock()
             .unwrap()
@@ -516,8 +251,7 @@ impl RadioCore {
         let entry = rt.skipped_slots.entry(program_id).or_default();
         entry.insert((active_slot_id, active_window_start));
         if let Some(now) = parse_dt(&now_iso) {
-            let overlapping = active_slot_matches_at(&program.slots, now, entry);
-            for m in overlapping {
+            for m in active_slot_matches_at(&program.slots, now, entry) {
                 entry.insert((m.slot.id, m.window_start));
             }
         }
@@ -542,11 +276,9 @@ impl RadioCore {
         let top_key = matches
             .first()
             .map(|m| (m.slot.id.clone(), m.window_start.clone()));
-        let cur_key = active_slot_id.zip(active_window_start);
-        Ok(top_key != cur_key)
+        Ok(top_key != active_slot_id.zip(active_window_start))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn resolve_next_item(
         &self,
         now_iso: String,
@@ -560,6 +292,13 @@ impl RadioCore {
         let now_dt = parse_dt(&now_iso).ok_or_else(|| {
             CoreError::validation("invalid_timestamp", "Invalid ISO-8601 timestamp")
         })?;
+        let env = ResolveEnv {
+            sources: &sources,
+            files_by_source: &files_by_source,
+            episodes_by_source: &episodes_by_source,
+            durations: &durations,
+            source_errors: &source_errors,
+        };
         let (skipped, mut failed) = {
             let rt = self.runtime.lock().unwrap();
             (
@@ -573,173 +312,19 @@ impl RadioCore {
 
         let matches = active_slot_matches_at(&program.slots, now_dt, &skipped);
         if let Some(m) = matches.into_iter().next() {
-            let mut candidates: Vec<SlotCandidate> = Vec::new();
-            let mut had_error = false;
-            let mut err_code: Option<String> = None;
-            let mut err_detail: Option<String> = None;
-
-            for sid in &m.slot.source_ids {
-                if failed.contains(sid) {
-                    had_error = true;
-                    continue;
-                }
-                let Some(src) = sources.get(sid) else {
-                    had_error = true;
-                    err_code = Some("source_not_found".to_string());
-                    continue;
-                };
-                if let Some(detail) = source_errors.get(sid) {
-                    had_error = true;
-                    err_code = Some("rss_fetch_failed".to_string());
-                    err_detail = Some(detail.clone());
-                    continue;
-                }
-                match src.source_type {
-                    SourceType::Podcast => {
-                        let played: HashSet<String> = self
-                            .db
-                            .get_played_guids(program.id.clone(), src.id.clone())
-                            .unwrap_or_default()
-                            .into_iter()
-                            .collect();
-                        let raw_eps = episodes_by_source
-                            .get(&src.id)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        let eligible = filter_episodes_at(
-                            raw_eps,
-                            &src.podcast_age_filter,
-                            &src.podcast_order,
-                            &played,
-                            now_dt,
-                        );
-                        if let Some(top) = eligible.into_iter().next() {
-                            candidates.push(SlotCandidate {
-                                source: src.clone(),
-                                playable: true,
-                                episode: Some(top),
-                            });
-                        }
-                    }
-                    SourceType::File => {
-                        let files = files_by_source
-                            .get(&src.id)
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[]);
-                        if files.is_empty() {
-                            had_error = true;
-                            err_code = Some("nas_empty".to_string());
-                            err_detail = Some(src.name.clone());
-                        } else {
-                            candidates.push(SlotCandidate {
-                                source: src.clone(),
-                                playable: true,
-                                episode: None,
-                            });
-                        }
-                    }
-                    SourceType::Radio => {
-                        candidates.push(SlotCandidate {
-                            source: src.clone(),
-                            playable: true,
-                            episode: None,
-                        });
-                    }
-                }
-            }
-
-            let mut remaining = candidates;
-            while let Some(chosen) = self.picker.choose_slot_candidate(
-                program.id.clone(),
-                m.clone(),
-                remaining.clone(),
-            ) {
-                match self.build_item_for_candidate(
-                    &program.id,
-                    &chosen,
-                    Some(m.clone()),
-                    false,
-                    &files_by_source,
-                    &durations,
-                ) {
-                    Ok(item) => {
-                        return Ok(NextPlayDecision {
-                            item: Some(item),
-                            completed_slot_key: None,
-                            status_note_code: None,
-                            error_code: None,
-                            error_detail: None,
-                        });
-                    }
-                    Err((code, detail)) => {
-                        had_error = true;
-                        err_code = Some(code.to_string());
-                        err_detail = Some(detail);
-                        failed.insert(chosen.source.id.clone());
-                        remaining.retain(|c| c.source.id != chosen.source.id);
-                    }
-                }
-            }
-
-            if !had_error {
-                let key = SlotInstanceKey {
-                    slot_id: m.slot.id.clone(),
-                    window_start: m.window_start.clone(),
-                };
-                self.mark_slot_completed(
-                    program.id.clone(),
-                    key.slot_id.clone(),
-                    key.window_start.clone(),
-                );
-                let mut def = self.resolve_default_or_fallback_inner(
-                    &program,
-                    &HashSet::new(),
-                    now_dt,
-                    &sources,
-                    &files_by_source,
-                    &episodes_by_source,
-                    &durations,
-                    &source_errors,
-                );
-                def.completed_slot_key = Some(key);
-                def.status_note_code = Some("no_eligible_episodes".to_string());
-                return Ok(def);
-            }
-
-            let fb = self.resolve_standalone_source(
-                &program.id,
-                &program.fallback_source_id,
-                true,
-                None,
-                now_dt,
-                &sources,
-                &files_by_source,
-                &episodes_by_source,
-                &durations,
-                &source_errors,
-            );
-            return Ok(NextPlayDecision {
-                item: fb.item,
-                completed_slot_key: None,
-                status_note_code: fb.status_note_code,
-                error_code: err_code.or(fb.error_code),
-                error_detail: err_detail.or(fb.error_detail),
-            });
+            return Ok(self.resolve_slot_match(&program, &m, now_dt, &mut failed, &env));
         }
 
-        Ok(self.resolve_default_or_fallback_inner(
+        Ok(resolve_default_or_fallback(
+            &self.db,
+            &self.picker,
             &program,
             &failed,
             now_dt,
-            &sources,
-            &files_by_source,
-            &episodes_by_source,
-            &durations,
-            &source_errors,
+            &env,
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn resolve_source_item(
         &self,
         source_id: String,
@@ -756,21 +341,25 @@ impl RadioCore {
         let now_dt = parse_dt(&now_iso).ok_or_else(|| {
             CoreError::validation("invalid_timestamp", "Invalid ISO-8601 timestamp")
         })?;
-        Ok(self.resolve_standalone_source(
+        let env = ResolveEnv {
+            sources: &sources,
+            files_by_source: &files_by_source,
+            episodes_by_source: &episodes_by_source,
+            durations: &durations,
+            source_errors: &source_errors,
+        };
+        Ok(resolve_standalone_source(
+            &self.db,
+            &self.picker,
             &program.id,
             &source_id,
             on_fallback,
             slot_match,
             now_dt,
-            &sources,
-            &files_by_source,
-            &episodes_by_source,
-            &durations,
-            &source_errors,
+            &env,
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn project_upcoming_items(
         &self,
         now_iso: String,
@@ -788,12 +377,9 @@ impl RadioCore {
         let need = (limit as usize).max(1) + 5;
         let mut peeked_decks = HashMap::new();
         for (sid, files) in &files_by_source {
-            let peeked = self.picker.peek(
-                program.id.clone(),
-                sid.clone(),
-                files.clone(),
-                need as u32,
-            );
+            let peeked =
+                self.picker
+                    .peek(program.id.clone(), sid.clone(), files.clone(), need as u32);
             peeked_decks.insert(sid.clone(), peeked);
         }
         let mut played_guids = HashMap::new();
@@ -842,12 +428,7 @@ impl RadioCore {
     ) -> Result<bool, CoreError> {
         let program = self.db.get_active_program()?;
         Ok(self.picker.move_item(
-            program.id,
-            source_id,
-            files,
-            file_path,
-            from_index,
-            to_index,
+            program.id, source_id, files, file_path, from_index, to_index,
         ))
     }
 
@@ -859,13 +440,9 @@ impl RadioCore {
         deck_index: u32,
     ) -> Result<bool, CoreError> {
         let program = self.db.get_active_program()?;
-        Ok(self.picker.remove_item(
-            program.id,
-            source_id,
-            files,
-            file_path,
-            deck_index,
-        ))
+        Ok(self
+            .picker
+            .remove_item(program.id, source_id, files, file_path, deck_index))
     }
 
     pub fn reshuffle_upcoming(
@@ -875,20 +452,12 @@ impl RadioCore {
         keep_slot_start: Option<String>,
     ) -> Result<(), CoreError> {
         let program = self.db.get_active_program()?;
-        self.picker.reshuffle(
-            program.id,
-            source_id,
-            keep_slot_id,
-            keep_slot_start,
-        );
+        self.picker
+            .reshuffle(program.id, source_id, keep_slot_id, keep_slot_start);
         Ok(())
     }
 
-    pub fn skip_future_slot(
-        &self,
-        slot_id: String,
-        window_start: String,
-    ) -> Result<(), CoreError> {
+    pub fn skip_future_slot(&self, slot_id: String, window_start: String) -> Result<(), CoreError> {
         let program = self.db.get_active_program()?;
         self.mark_slot_completed(program.id, slot_id, window_start);
         Ok(())
@@ -918,31 +487,191 @@ impl RadioCore {
     }
 }
 
+impl RadioCore {
+    fn resolve_slot_match(
+        &self,
+        program: &ProgramDetail,
+        m: &SlotMatch,
+        now_dt: chrono::DateTime<chrono::FixedOffset>,
+        failed: &mut HashSet<String>,
+        env: &ResolveEnv<'_>,
+    ) -> NextPlayDecision {
+        let mut candidates: Vec<SlotCandidate> = Vec::new();
+        let mut had_error = false;
+        let mut err_code: Option<String> = None;
+        let mut err_detail: Option<String> = None;
+
+        for sid in &m.slot.source_ids {
+            if failed.contains(sid) {
+                had_error = true;
+                continue;
+            }
+            let Some(src) = env.sources.get(sid) else {
+                had_error = true;
+                err_code = Some("source_not_found".into());
+                continue;
+            };
+            if let Some(detail) = env.source_errors.get(sid) {
+                had_error = true;
+                err_code = Some("rss_fetch_failed".into());
+                err_detail = Some(detail.clone());
+                continue;
+            }
+            match src.source_type {
+                SourceType::Podcast => {
+                    let played: HashSet<String> = self
+                        .db
+                        .get_played_guids(program.id.clone(), src.id.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect();
+                    let raw_eps = env
+                        .episodes_by_source
+                        .get(&src.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let eligible = filter_episodes_at(
+                        raw_eps,
+                        &src.podcast_age_filter,
+                        &src.podcast_order,
+                        &played,
+                        now_dt,
+                    );
+                    if let Some(top) = eligible.into_iter().next() {
+                        candidates.push(SlotCandidate {
+                            source: src.clone(),
+                            playable: true,
+                            episode: Some(top),
+                        });
+                    }
+                }
+                SourceType::File => {
+                    let files = env
+                        .files_by_source
+                        .get(&src.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    if files.is_empty() {
+                        had_error = true;
+                        err_code = Some("nas_empty".into());
+                        err_detail = Some(src.name.clone());
+                    } else {
+                        candidates.push(SlotCandidate {
+                            source: src.clone(),
+                            playable: true,
+                            episode: None,
+                        });
+                    }
+                }
+                SourceType::Radio => candidates.push(SlotCandidate {
+                    source: src.clone(),
+                    playable: true,
+                    episode: None,
+                }),
+            }
+        }
+
+        let mut remaining = candidates;
+        while let Some(chosen) =
+            self.picker
+                .choose_slot_candidate(program.id.clone(), m.clone(), remaining.clone())
+        {
+            match build_item_for_candidate(
+                &self.picker,
+                &program.id,
+                &chosen,
+                Some(m.clone()),
+                false,
+                env,
+            ) {
+                Ok(item) => {
+                    return NextPlayDecision {
+                        item: Some(item),
+                        completed_slot_key: None,
+                        status_note_code: None,
+                        error_code: None,
+                        error_detail: None,
+                    };
+                }
+                Err((code, detail)) => {
+                    had_error = true;
+                    err_code = Some(code.into());
+                    err_detail = Some(detail);
+                    failed.insert(chosen.source.id.clone());
+                    remaining.retain(|c| c.source.id != chosen.source.id);
+                }
+            }
+        }
+
+        if !had_error {
+            let key = SlotInstanceKey {
+                slot_id: m.slot.id.clone(),
+                window_start: m.window_start.clone(),
+            };
+            self.mark_slot_completed(
+                program.id.clone(),
+                key.slot_id.clone(),
+                key.window_start.clone(),
+            );
+            let mut def = resolve_default_or_fallback(
+                &self.db,
+                &self.picker,
+                program,
+                &HashSet::new(),
+                now_dt,
+                env,
+            );
+            def.completed_slot_key = Some(key);
+            def.status_note_code = Some("no_eligible_episodes".into());
+            return def;
+        }
+
+        let fb = resolve_standalone_source(
+            &self.db,
+            &self.picker,
+            &program.id,
+            &program.fallback_source_id,
+            true,
+            None,
+            now_dt,
+            env,
+        );
+        NextPlayDecision {
+            item: fb.item,
+            completed_slot_key: None,
+            status_note_code: fb.status_note_code,
+            error_code: err_code.or(fb.error_code),
+            error_detail: err_detail.or(fb.error_detail),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{ProgramSlotInput, SelectionMode};
     use uuid::Uuid;
 
-    #[test]
-    fn resolves_default_podcast_and_projection() {
-        let path = std::env::temp_dir()
-            .join(format!("radio_core_engine_{}.db", Uuid::new_v4()));
-        let core =
-            RadioCore::open(path.to_string_lossy().to_string(), Some(42)).unwrap();
+    fn temp_core(name: &str) -> (std::path::PathBuf, RadioCore) {
+        let path = std::env::temp_dir().join(format!("radio_core_{name}_{}.db", Uuid::new_v4()));
+        let core = RadioCore::open(path.to_string_lossy().to_string(), Some(42)).unwrap();
+        (path, core)
+    }
 
-        let files = HashMap::from([(
-            "nas_default".to_string(),
-            vec!["a.mp3".to_string(), "b.mp3".to_string(), "c.mp3".to_string()],
-        )]);
+    #[test]
+    fn resolves_default_files_and_upcoming_mutations() {
+        let (path, core) = temp_core("default");
+        let files_vec = vec!["a.mp3".into(), "b.mp3".into(), "c.mp3".into()];
+        let files = HashMap::from([("nas_default".into(), files_vec.clone())]);
         let durations = HashMap::from([
-            ("a.mp3".to_string(), 180.0),
-            ("b.mp3".to_string(), 200.0),
-            ("c.mp3".to_string(), 210.0),
+            ("a.mp3".into(), 180.0),
+            ("b.mp3".into(), 200.0),
+            ("c.mp3".into(), 210.0),
         ]);
 
         let proj = core
             .project_upcoming_items(
-                "2026-04-06T08:00:00+02:00".to_string(),
+                "2026-04-06T08:00:00+02:00".into(),
                 5,
                 files.clone(),
                 HashMap::new(),
@@ -953,9 +682,20 @@ mod tests {
         assert_eq!(proj.items.len(), 5);
         assert!(proj.items[0].can_reorder);
 
+        // Move index 2 to 0 and verify next resolved item matches
+        let promoted = proj.items[2].file_path.clone().unwrap();
+        assert!(core
+            .move_upcoming(
+                "nas_default".into(),
+                files_vec.clone(),
+                promoted.clone(),
+                2,
+                0
+            )
+            .unwrap());
         let dec = core
             .resolve_next_item(
-                "2026-04-06T08:00:00+02:00".to_string(),
+                "2026-04-06T08:00:00+02:00".into(),
                 files,
                 HashMap::new(),
                 durations,
@@ -963,9 +703,119 @@ mod tests {
             )
             .unwrap();
         let item = dec.item.unwrap();
-        assert_eq!(item.source.id, "nas_default");
+        assert_eq!(item.file_path.as_deref(), Some(promoted.as_str()));
         assert!(!item.is_http);
-        assert_eq!(item.file_path.as_deref(), proj.items[0].file_path.as_deref());
+
+        // Remove and reshuffle
+        assert!(core
+            .remove_upcoming(
+                "nas_default".into(),
+                files_vec,
+                proj.items[1].file_path.clone().unwrap(),
+                0
+            )
+            .unwrap());
+        core.reshuffle_upcoming(None, None, None).unwrap();
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn resolves_standalone_podcast_and_slot_skip_restore() {
+        let (path, core) = temp_core("podcast");
+        core.update_program(
+            "standardprogramm".into(),
+            ProgramUpdateInput {
+                name: "Standardprogramm".into(),
+                default_source_id: "ard_0630".into(),
+                fallback_source_id: "br3_live".into(),
+                crossfade_ms: 500,
+                slots: vec![ProgramSlotInput {
+                    id: Some("slot-radio".into()),
+                    name: "News".into(),
+                    enabled: true,
+                    selection_mode: SelectionMode::Queue,
+                    start_minute: 9 * 60,
+                    end_minute: 9 * 60 + 15,
+                    repeat_hourly: false,
+                    weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+                    end_on_episode_conclude: true,
+                    sort_order: 0,
+                    source_ids: vec!["br24_live".into()],
+                }],
+            },
+        )
+        .unwrap();
+
+        let ep_url = "https://cdn.example.com/ep1.mp3".to_string();
+        let episodes = HashMap::from([(
+            "ard_0630".into(),
+            vec![EpisodeInfo {
+                guid: "ep-1".into(),
+                title: "0630 Today".into(),
+                url: ep_url.clone(),
+                published_at: Some("2026-04-06T06:30:00+02:00".into()),
+                duration_sec: Some(600.0),
+            }],
+        )]);
+
+        // Standalone default podcast resolves to enclosure MP3, never RSS feed URL
+        let dec = core
+            .resolve_next_item(
+                "2026-04-06T08:00:00+02:00".into(),
+                HashMap::new(),
+                episodes.clone(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        let item = dec.item.unwrap();
+        assert_eq!(item.media_target, ep_url);
+        assert!(!item.on_fallback);
+
+        // Once played, falls back cleanly to br3_live with status note
+        core.record_podcast_played(
+            "standardprogramm".into(),
+            "ard_0630".into(),
+            "ep-1".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let fb = core
+            .resolve_next_item(
+                "2026-04-06T08:00:00+02:00".into(),
+                HashMap::new(),
+                episodes,
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        assert!(fb.item.unwrap().on_fallback);
+        assert_eq!(fb.status_note_code.as_deref(), Some("no_eligible_episodes"));
+
+        // Schedule switch & future slot skip/restore
+        assert!(core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                None,
+                None,
+                "2026-04-06T09:05:00+02:00".into(),
+            )
+            .unwrap());
+        core.skip_future_slot("slot-radio".into(), "2026-04-06T09:00:00+02:00".into())
+            .unwrap();
+        assert_eq!(
+            core.count_future_skipped("2026-04-06T08:00:00+02:00".into())
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            core.restore_skipped_slots("2026-04-06T08:00:00+02:00".into())
+                .unwrap(),
+            1
+        );
 
         let _ = std::fs::remove_file(path);
     }

@@ -1,0 +1,410 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use chrono::{DateTime, Duration, FixedOffset};
+
+use crate::models::{
+    ActiveSnapshot, EpisodeInfo, ProgramDetail, ProjectionData, SlotCandidate, SlotMatch, Source,
+    SourceType, UpcomingEntry,
+};
+use crate::projector_time::{next_any_slot_start, next_interrupt_time, next_preempt_start};
+use crate::scheduler::{filter_episodes_at, format_dt, parse_dt};
+
+pub const DEFAULT_TRACK_DURATION_SEC: f64 = 210.0;
+pub const DEFAULT_PODCAST_DURATION_SEC: f64 = 900.0;
+pub const MIN_REMAINING_SEC: f64 = 1.0;
+
+pub struct SimState {
+    pub cursor: DateTime<FixedOffset>,
+    pub skipped: HashSet<(String, String)>,
+    pub played_guids: HashMap<String, HashSet<String>>,
+    pub deck_offsets: HashMap<String, usize>,
+    pub items: Vec<UpcomingEntry>,
+}
+
+pub struct EntrySpec<'a> {
+    pub starts_at: DateTime<FixedOffset>,
+    pub ends_at: Option<DateTime<FixedOffset>>,
+    pub source: &'a Source,
+    pub slot_match: Option<&'a SlotMatch>,
+    pub on_fallback: bool,
+    pub title: String,
+    pub estimated: bool,
+    pub truncated: bool,
+}
+
+pub fn add_secs(dt: DateTime<FixedOffset>, secs: f64) -> DateTime<FixedOffset> {
+    let micros = (secs * 1_000_000.0).round() as i64;
+    dt + Duration::microseconds(micros)
+}
+
+fn file_stem(file_path: &str) -> String {
+    Path::new(file_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_path)
+        .to_string()
+}
+
+fn file_duration(data: &ProjectionData, file_path: &str) -> (f64, bool) {
+    match data.durations.get(file_path).copied() {
+        Some(d) if d > 0.0 => (d, false),
+        _ => (DEFAULT_TRACK_DURATION_SEC, true),
+    }
+}
+
+fn episode_duration(ep: &EpisodeInfo) -> (f64, bool) {
+    match ep.duration_sec {
+        Some(d) if d > 0.0 => (d, false),
+        _ => (DEFAULT_PODCAST_DURATION_SEC, true),
+    }
+}
+
+fn clamp_end(
+    natural_end: DateTime<FixedOffset>,
+    boundary: Option<DateTime<FixedOffset>>,
+) -> (DateTime<FixedOffset>, bool) {
+    if let Some(b) = boundary {
+        if b < natural_end {
+            return (b, true);
+        }
+    }
+    (natural_end, false)
+}
+
+pub fn build_entry(spec: EntrySpec<'_>) -> UpcomingEntry {
+    let dur = spec.ends_at.map(|e| {
+        ((e - spec.starts_at).num_microseconds().unwrap_or(0) as f64 / 1_000_000.0).max(0.0)
+    });
+    UpcomingEntry {
+        index: 0,
+        is_current: false,
+        starts_at: format_dt(spec.starts_at),
+        ends_at: spec.ends_at.map(format_dt),
+        duration_sec: dur,
+        duration_estimated: spec.estimated,
+        truncated: spec.truncated,
+        title: spec.title,
+        source_id: spec.source.id.clone(),
+        source_name: spec.source.name.clone(),
+        source_type: spec.source.source_type.clone(),
+        file_path: None,
+        episode_guid: None,
+        slot_id: spec.slot_match.map(|m| m.slot.id.clone()),
+        slot_name: spec.slot_match.map(|m| m.slot.name.clone()),
+        slot_window_start: spec.slot_match.map(|m| m.window_start.clone()),
+        slot_selection_mode: spec.slot_match.map(|m| m.slot.selection_mode.clone()),
+        on_fallback: spec.on_fallback,
+        deck_index: None,
+        can_reorder: false,
+        can_remove: false,
+        can_skip_slot: spec.slot_match.is_some(),
+    }
+}
+
+fn active_duration(data: &ProjectionData, snap: &ActiveSnapshot) -> (Option<f64>, bool) {
+    if let Some(d) = snap.duration_sec {
+        if d > 0.0 {
+            return (Some(d), false);
+        }
+    }
+    if snap.source.source_type == SourceType::File {
+        if let Some(fp) = snap.file_path.as_deref() {
+            let (d, est) = file_duration(data, fp);
+            return (Some(d), est);
+        }
+    }
+    if snap.source.source_type == SourceType::Podcast {
+        return (Some(DEFAULT_PODCAST_DURATION_SEC), true);
+    }
+    (None, false)
+}
+
+fn active_podcast_slot_end(
+    program: &ProgramDetail,
+    now: DateTime<FixedOffset>,
+    overrun_cap_sec: f64,
+    state: &mut SimState,
+    snap: &ActiveSnapshot,
+    slot_match: &SlotMatch,
+    total_dur: Option<f64>,
+) -> (Option<DateTime<FixedOffset>>, bool) {
+    if let Some(ref ep) = snap.episode {
+        state
+            .played_guids
+            .entry(snap.source.id.clone())
+            .or_default()
+            .insert(ep.guid.clone());
+    }
+    let rem = (total_dur.unwrap_or(DEFAULT_PODCAST_DURATION_SEC) - snap.elapsed_sec)
+        .max(MIN_REMAINING_SEC);
+    let nat = add_secs(now, rem);
+    if !slot_match.slot.end_on_episode_conclude {
+        let lim = next_interrupt_time(&program.slots, now, slot_match, &state.skipped);
+        let (end, trunc) = clamp_end(nat, lim);
+        return (Some(end), trunc);
+    }
+    let Some(win_end) = parse_dt(&slot_match.window_end) else {
+        return (Some(nat), false);
+    };
+    if now < win_end {
+        if let Some(pre) = next_preempt_start(&program.slots, now, slot_match, &state.skipped) {
+            if pre < nat {
+                return (Some(pre), true);
+            }
+        }
+        state
+            .skipped
+            .insert((slot_match.slot.id.clone(), slot_match.window_start.clone()));
+        let (end, trunc) = clamp_end(nat, Some(add_secs(win_end, overrun_cap_sec)));
+        (Some(end), trunc)
+    } else {
+        let rem_cap = (overrun_cap_sec - snap.overrun_elapsed_sec).max(0.0);
+        state
+            .skipped
+            .insert((slot_match.slot.id.clone(), slot_match.window_start.clone()));
+        let (end, trunc) = clamp_end(nat, Some(add_secs(now, rem_cap)));
+        (Some(end), trunc)
+    }
+}
+
+pub fn build_active_entry(
+    program: &ProgramDetail,
+    data: &ProjectionData,
+    now: DateTime<FixedOffset>,
+    overrun_cap_sec: f64,
+    state: &mut SimState,
+    snap: &ActiveSnapshot,
+) -> UpcomingEntry {
+    let (total_dur, estimated) = active_duration(data, snap);
+    let (ends_at, truncated) = if snap.source.source_type == SourceType::Podcast {
+        if let Some(ref slot_match) = snap.slot_match {
+            active_podcast_slot_end(
+                program,
+                now,
+                overrun_cap_sec,
+                state,
+                snap,
+                slot_match,
+                total_dur,
+            )
+        } else {
+            let boundary = next_any_slot_start(&program.slots, now, &state.skipped);
+            let rem = (total_dur.unwrap_or(DEFAULT_PODCAST_DURATION_SEC) - snap.elapsed_sec)
+                .max(MIN_REMAINING_SEC);
+            let (end, trunc) = clamp_end(add_secs(now, rem), boundary);
+            (Some(end), trunc)
+        }
+    } else {
+        let boundary = match snap.slot_match.as_ref() {
+            Some(m) => {
+                if parse_dt(&m.window_end).map(|we| now >= we).unwrap_or(false) {
+                    Some(add_secs(now, MIN_REMAINING_SEC))
+                } else {
+                    next_interrupt_time(&program.slots, now, m, &state.skipped)
+                }
+            }
+            None => next_any_slot_start(&program.slots, now, &state.skipped),
+        };
+        match total_dur {
+            None => (boundary, false),
+            Some(d) => {
+                let rem = (d - snap.elapsed_sec).max(MIN_REMAINING_SEC);
+                let (end, trunc) = clamp_end(add_secs(now, rem), boundary);
+                (Some(end), trunc)
+            }
+        }
+    };
+
+    let mut entry = build_entry(EntrySpec {
+        starts_at: add_secs(now, -snap.elapsed_sec.max(0.0)),
+        ends_at,
+        source: &snap.source,
+        slot_match: snap.slot_match.as_ref(),
+        on_fallback: snap.on_fallback,
+        title: snap.title.clone(),
+        estimated,
+        truncated,
+    });
+    entry.is_current = true;
+    entry.file_path = snap.file_path.clone();
+    entry.episode_guid = snap.episode.as_ref().map(|e| e.guid.clone());
+    entry
+}
+
+pub fn eval_sim_source(data: &ProjectionData, state: &SimState, src: &Source) -> SlotCandidate {
+    match src.source_type {
+        SourceType::File => {
+            let playable = data
+                .peeked_decks
+                .get(&src.id)
+                .map(|d| !d.is_empty())
+                .unwrap_or(false);
+            SlotCandidate {
+                source: src.clone(),
+                playable,
+                episode: None,
+            }
+        }
+        SourceType::Podcast => {
+            let eps = data
+                .episodes_by_source
+                .get(&src.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let empty_set = HashSet::new();
+            let played = state.played_guids.get(&src.id).unwrap_or(&empty_set);
+            let first = filter_episodes_at(
+                eps,
+                &src.podcast_age_filter,
+                &src.podcast_order,
+                played,
+                state.cursor,
+            )
+            .into_iter()
+            .next();
+            SlotCandidate {
+                source: src.clone(),
+                playable: first.is_some(),
+                episode: first,
+            }
+        }
+        SourceType::Radio => SlotCandidate {
+            source: src.clone(),
+            playable: true,
+            episode: None,
+        },
+    }
+}
+
+pub fn emit_file(
+    state: &mut SimState,
+    data: &ProjectionData,
+    source: &Source,
+    slot_match: Option<&SlotMatch>,
+    on_fallback: bool,
+    boundary: Option<DateTime<FixedOffset>>,
+) -> bool {
+    let Some(deck) = data.peeked_decks.get(&source.id) else {
+        return false;
+    };
+    let idx = *state.deck_offsets.get(&source.id).unwrap_or(&0);
+    if idx >= deck.len() {
+        return false;
+    }
+    state.deck_offsets.insert(source.id.clone(), idx + 1);
+    let file_path = deck[idx].clone();
+    let (dur, estimated) = file_duration(data, &file_path);
+    let (ends_at, truncated) = clamp_end(add_secs(state.cursor, dur), boundary);
+    if ends_at <= state.cursor {
+        return false;
+    }
+    let mut entry = build_entry(EntrySpec {
+        starts_at: state.cursor,
+        ends_at: Some(ends_at),
+        source,
+        slot_match,
+        on_fallback,
+        title: file_stem(&file_path),
+        estimated,
+        truncated,
+    });
+    entry.file_path = Some(file_path);
+    entry.deck_index = Some(idx as i32);
+    entry.can_reorder = true;
+    entry.can_remove = true;
+    state.items.push(entry);
+    state.cursor = ends_at;
+    true
+}
+
+pub fn emit_podcast(
+    program: &ProgramDetail,
+    overrun_cap_sec: f64,
+    state: &mut SimState,
+    source: &Source,
+    slot_match: Option<&SlotMatch>,
+    on_fallback: bool,
+    ep: &EpisodeInfo,
+    boundary: Option<DateTime<FixedOffset>>,
+) -> bool {
+    state
+        .played_guids
+        .entry(source.id.clone())
+        .or_default()
+        .insert(ep.guid.clone());
+    let (dur, estimated) = episode_duration(ep);
+    let nat_end = add_secs(state.cursor, dur);
+    let (ends_at, truncated) = if let Some(m) = slot_match {
+        if !m.slot.end_on_episode_conclude {
+            let lim = next_interrupt_time(&program.slots, state.cursor, m, &state.skipped);
+            clamp_end(nat_end, lim)
+        } else if let Some(pre) =
+            next_preempt_start(&program.slots, state.cursor, m, &state.skipped)
+        {
+            if pre < nat_end {
+                (pre, true)
+            } else {
+                state
+                    .skipped
+                    .insert((m.slot.id.clone(), m.window_start.clone()));
+                let cap = parse_dt(&m.window_end).map(|we| add_secs(we, overrun_cap_sec));
+                clamp_end(nat_end, cap)
+            }
+        } else {
+            state
+                .skipped
+                .insert((m.slot.id.clone(), m.window_start.clone()));
+            let cap = parse_dt(&m.window_end).map(|we| add_secs(we, overrun_cap_sec));
+            clamp_end(nat_end, cap)
+        }
+    } else {
+        clamp_end(nat_end, boundary)
+    };
+    if ends_at <= state.cursor {
+        return false;
+    }
+    let mut entry = build_entry(EntrySpec {
+        starts_at: state.cursor,
+        ends_at: Some(ends_at),
+        source,
+        slot_match,
+        on_fallback,
+        title: ep.title.clone(),
+        estimated,
+        truncated,
+    });
+    entry.episode_guid = Some(ep.guid.clone());
+    state.items.push(entry);
+    state.cursor = ends_at;
+    true
+}
+
+pub fn emit_radio(
+    state: &mut SimState,
+    source: &Source,
+    slot_match: Option<&SlotMatch>,
+    on_fallback: bool,
+    ends_at: Option<DateTime<FixedOffset>>,
+) -> bool {
+    if let Some(e) = ends_at {
+        if e <= state.cursor {
+            return false;
+        }
+    }
+    let entry = build_entry(EntrySpec {
+        starts_at: state.cursor,
+        ends_at,
+        source,
+        slot_match,
+        on_fallback,
+        title: source.name.clone(),
+        estimated: false,
+        truncated: false,
+    });
+    state.items.push(entry);
+    if let Some(e) = ends_at {
+        state.cursor = e;
+    }
+    true
+}
