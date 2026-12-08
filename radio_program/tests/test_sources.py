@@ -228,3 +228,18 @@ async def test_nas_folders_cache_and_stale_refresh(tmp_path: Path) -> None:
         await asyncio.sleep(0.05)
         assert await res.list_folders() == ["", "jazz", "rock"]
         await res.shutdown()
+
+
+async def test_scan_audio_files_detects_opus_and_extended_formats(
+    tmp_path: Path,
+) -> None:
+    """NAS scanner indexes .opus/.OPUS/.aac/.oga/.m4b/.weba and skips text."""
+    for name in ("track.opus", "LOUD.OPUS", "clip.aac", "notes.txt", ".h.opus"):
+        (tmp_path / name).write_bytes(b"data")
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(404))
+    ) as client:
+        res = SourceResolver(tmp_path, BERLIN_TZ, client, probe_fn=_ok_probe)
+        found = await res.list_nas_files("", bypass_cache=True)
+        assert found == ["LOUD.OPUS", "clip.aac", "track.opus"]
+        await res.shutdown()

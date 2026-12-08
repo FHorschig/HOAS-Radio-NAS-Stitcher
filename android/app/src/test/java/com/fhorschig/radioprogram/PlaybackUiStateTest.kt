@@ -149,4 +149,17 @@ class PlaybackUiStateTest {
         assertEquals("Ordner neu scannen", Strings.de.rescanFolder)
         assertEquals("Rescan folder", Strings.en.rescanFolder)
     }
+
+    @Test
+    fun audioFilenameDetectionIncludesOpusAndExcludesNonAudio() {
+        assertTrue(SafMediaLibrary.isAudioFilename("song.opus"))
+        assertTrue(SafMediaLibrary.isAudioFilename("Podcast_01.OPUS"))
+        assertTrue(SafMediaLibrary.isAudioFilename("track.m4a"))
+        assertTrue(SafMediaLibrary.isAudioFilename("track.aac"))
+        assertTrue(SafMediaLibrary.isAudioFilename("track.oga"))
+        assertTrue(SafMediaLibrary.isAudioFilename("track.weba"))
+        assertFalse(SafMediaLibrary.isAudioFilename(".hidden.opus"))
+        assertFalse(SafMediaLibrary.isAudioFilename("cover.jpg"))
+        assertFalse(SafMediaLibrary.isAudioFilename("notes.txt"))
+    }
 }

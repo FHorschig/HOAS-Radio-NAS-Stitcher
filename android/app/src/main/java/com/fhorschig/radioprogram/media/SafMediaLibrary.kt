@@ -25,8 +25,29 @@ class SafMediaLibrary(
     companion object {
         internal const val FOLDER_CACHE_TTL_MS = 5 * 60_000L
 
+        internal val AUDIO_EXTENSIONS = setOf(
+            ".mp3",
+            ".flac",
+            ".m4a",
+            ".m4b",
+            ".aac",
+            ".ogg",
+            ".oga",
+            ".opus",
+            ".wav",
+            ".weba",
+            ".webm",
+        )
+
         internal fun isCacheFresh(expiresAtMs: Long, nowMs: Long, fileCount: Int): Boolean =
             fileCount > 0 && nowMs < expiresAtMs
+
+        internal fun isAudioFilename(name: String): Boolean {
+            if (name.startsWith(".")) return false
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0) return false
+            return name.substring(dot).lowercase() in AUDIO_EXTENSIONS
+        }
     }
 
     private data class FolderCacheEntry(
@@ -34,7 +55,6 @@ class SafMediaLibrary(
         val files: List<LocalAudioFile>,
     )
 
-    private val audioExtensions = setOf(".mp3", ".flac", ".m4a", ".ogg", ".wav")
     private val uriIndex = ConcurrentHashMap<String, LocalAudioFile>()
     private val folderCache = ConcurrentHashMap<String, FolderCacheEntry>()
 
@@ -116,7 +136,7 @@ class SafMediaLibrary(
             val rel = if (prefix.isEmpty()) name else "$prefix/$name"
             if (child.isDirectory) {
                 walkTree(child, rel, out)
-            } else if (child.isFile && isAudioFilename(name)) {
+            } else if (isAudioFilename(name)) {
                 out.add(
                     LocalAudioFile(
                         relPath = rel,
@@ -127,12 +147,6 @@ class SafMediaLibrary(
                 )
             }
         }
-    }
-
-    private fun isAudioFilename(name: String): Boolean {
-        val dot = name.lastIndexOf('.')
-        if (dot < 0) return false
-        return name.substring(dot).lowercase() in audioExtensions
     }
 
     fun resolveContentUri(relPath: String): Uri? = uriIndex[relPath]?.contentUri

@@ -8,7 +8,21 @@ from pathlib import Path
 from app.core_bridge import rc
 from app.proc_utils import USER_AGENT, AsyncProcess, kill_proc
 
-AUDIO_EXTENSIONS = frozenset({".mp3", ".flac", ".m4a", ".ogg", ".wav"})
+AUDIO_EXTENSIONS = frozenset(
+    {
+        ".mp3",
+        ".flac",
+        ".m4a",
+        ".m4b",
+        ".aac",
+        ".ogg",
+        ".oga",
+        ".opus",
+        ".wav",
+        ".weba",
+        ".webm",
+    }
+)
 MAX_FOLDER_DEPTH = 3
 
 
