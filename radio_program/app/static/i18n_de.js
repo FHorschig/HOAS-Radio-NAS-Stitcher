@@ -146,4 +146,10 @@ export const DE = {
   rescan_folder: "Neu scannen",
   rescanning: "Scanne …",
   rescanned_files: "{count} Dateien gefunden",
+  export_json: "Export JSON",
+  export_short: "Export",
+  import_json: "Import JSON",
+  import_summary:
+    "Importiert: +{sc} Quellen ({sd} dedup., {sl} lokal), " +
+    "+{pc} / ~{pu} Programme",
 };

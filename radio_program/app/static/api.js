@@ -111,6 +111,15 @@ export const api = {
     request(`./api/sources/${encodeURIComponent(id)}/rescan`, {
       method: "POST",
     }),
+  exportConfigUrl: (programId = null) =>
+    programId
+      ? `./api/config/export?program_id=${encodeURIComponent(programId)}`
+      : "./api/config/export",
+  importConfig: (jsonText) =>
+    request("./api/config/import", {
+      method: "POST",
+      body: jsonText,
+    }),
   listMediaFolders: () => request("./api/media-folders"),
   listCastDevices: () => request("./api/cast/devices"),
   discoverCast: () => request("./api/cast/discover", { method: "POST" }),

@@ -133,6 +133,21 @@ impl RadioCore {
         Ok(switched)
     }
 
+    pub fn export_config_json(&self, program_id: Option<String>) -> Result<String, CoreError> {
+        crate::config_io::export_config_json(&self.db, program_id)
+    }
+
+    pub fn import_config_json(
+        &self,
+        json_text: String,
+    ) -> Result<crate::models::ImportSummary, CoreError> {
+        let summary = crate::config_io::import_config_json(&self.db, &json_text)?;
+        if summary.programs_updated > 0 || summary.programs_created > 0 {
+            self.on_program_changed();
+        }
+        Ok(summary)
+    }
+
     pub fn start_radio_history(
         &self,
         program_id: String,

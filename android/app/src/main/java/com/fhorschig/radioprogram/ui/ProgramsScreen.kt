@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -64,6 +66,9 @@ fun ProgramsScreen(
     onEdit: (String) -> Unit,
     onCreate: (ProgramCreateInput) -> Unit,
     onDelete: (String) -> Unit,
+    onExportAll: () -> Unit,
+    onExportProgram: (ProgramSummary) -> Unit,
+    onImportJson: () -> Unit,
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ProgramSummary?>(null) }
@@ -80,7 +85,7 @@ fun ProgramsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp),
+                .padding(top = 12.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -95,6 +100,28 @@ fun ProgramsScreen(
             ) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Text(" ${strings.newProgram}")
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onExportAll,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.FileUpload, contentDescription = null)
+                Text(" ${strings.exportJson}")
+            }
+            OutlinedButton(
+                onClick = onImportJson,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.FileDownload, contentDescription = null)
+                Text(" ${strings.importJson}")
             }
         }
 
@@ -179,6 +206,12 @@ fun ProgramsScreen(
                                 Text(" ${strings.edit}")
                             }
                             Spacer(Modifier.weight(1f))
+                            IconButton(onClick = { onExportProgram(prog) }) {
+                                Icon(
+                                    Icons.Default.FileUpload,
+                                    contentDescription = strings.exportProgram,
+                                )
+                            }
                             if (programs.size > 1) {
                                 IconButton(onClick = { deleteTarget = prog }) {
                                     Icon(

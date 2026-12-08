@@ -227,3 +227,29 @@ async def test_ingress_source_rescan_picks_up_new_files(tmp_path: Path) -> None:
             )
             bad = await client.post("/api/sources/br3_live/rescan")
             assert bad.status_code == HTTP_BAD_REQUEST
+
+
+async def test_ingress_config_export_and_import_dedup(tmp_path: Path) -> None:
+    """Export skips file sources; import deduplicates URLs and updates."""
+    spawns: list[int] = []
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+    ) as http_client:
+        svc, _ = _build_test_services(tmp_path, http_client, spawns)
+        app = create_ingress_app(svc)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            exp = await client.get("/api/config/export")
+            assert exp.status_code == HTTP_OK
+            data = exp.json()
+            assert all(s["type"] != "file" for s in data["sources"])
+            imp = await client.post("/api/config/import", content=exp.text)
+            assert imp.status_code == HTTP_OK
+            body = imp.json()
+            assert (
+                body["sources_created"] == 0
+                and body["sources_deduplicated"] >= 1
+                and body["programs_updated"] >= 1
+            )

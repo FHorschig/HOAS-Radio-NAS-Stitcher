@@ -113,6 +113,11 @@ data class AppStrings(
     val updateOpenBrowser: String,
     val updateEnableUnknownSources: String,
     val updateClose: String,
+    val exportJson: String,
+    val importJson: String,
+    val exportProgram: String,
+    val exportSaved: String,
+    val importDoneLabel: String,
 )
 
 object Strings {
@@ -229,6 +234,11 @@ object Strings {
         updateOpenBrowser = "Im Browser öffnen",
         updateEnableUnknownSources = "Bitte „Aus dieser Quelle zulassen“ aktivieren und danach erneut auf Installieren tippen.",
         updateClose = "Schließen",
+        exportJson = "Export JSON",
+        importJson = "Import JSON",
+        exportProgram = "Programm exportieren",
+        exportSaved = "JSON exportiert",
+        importDoneLabel = "Importiert",
     )
 
     val en = AppStrings(
@@ -344,6 +354,11 @@ object Strings {
         updateOpenBrowser = "Open in Browser",
         updateEnableUnknownSources = "Enable 'Allow from this source' in Settings, then tap Install now.",
         updateClose = "Close",
+        exportJson = "Export JSON",
+        importJson = "Import JSON",
+        exportProgram = "Export program",
+        exportSaved = "JSON exported",
+        importDoneLabel = "Imported",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

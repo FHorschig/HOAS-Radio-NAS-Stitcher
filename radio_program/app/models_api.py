@@ -179,3 +179,15 @@ class SourceRescanResponse(BaseModel):
     ok: bool = True
     source_id: str
     file_count: int
+
+
+class ConfigImportResponse(BaseModel):
+    """Response model for POST /api/config/import."""
+
+    ok: bool = True
+    sources_created: int
+    sources_deduplicated: int
+    sources_skipped_local: int
+    programs_created: int
+    programs_updated: int
+    slots_skipped: int

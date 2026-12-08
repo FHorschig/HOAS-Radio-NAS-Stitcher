@@ -1,5 +1,8 @@
 package com.fhorschig.radioprogram.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,6 +81,7 @@ import uniffi.radio_core.SourceType
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RadioApp(container: AppContainer) {
+    val context = LocalContext.current
     val core = container.core
     val engine = container.playbackEngine
     val library = container.library
@@ -94,6 +99,7 @@ fun RadioApp(container: AppContainer) {
     var editingProgram by remember { mutableStateOf<ProgramDetail?>(null) }
     var showUpcoming by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var pendingExportProgramId by remember { mutableStateOf<String?>(null) }
 
     val strings = Strings.forLang(lang)
 
@@ -139,6 +145,47 @@ fun RadioApp(container: AppContainer) {
             else -> err.message ?: "Error"
         }
         scope.launch { snackbar.showSnackbar(msg) }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        val progId = pendingExportProgramId
+        pendingExportProgramId = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val json = withContext(Dispatchers.IO) { core.exportConfigJson(progId) }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Cannot open output file")
+                }
+            }.onSuccess {
+                snackbar.showSnackbar(strings.exportSaved)
+            }.onFailure(::showError)
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() } ?: error("Cannot read file")
+                }
+                withContext(Dispatchers.IO) { core.importConfigJson(raw) }
+            }.onSuccess { res ->
+                reloadAll()
+                engine.onProgramOrConfigChanged()
+                snackbar.showSnackbar(
+                    "${strings.importDoneLabel}: +${res.sourcesCreated} (${res.sourcesDeduplicated} dedup, ${res.sourcesSkippedLocal} local) · +${res.programsCreated}/~${res.programsUpdated}"
+                )
+            }.onFailure(::showError)
+        }
     }
 
     Scaffold(
@@ -273,6 +320,18 @@ fun RadioApp(container: AppContainer) {
                                 if (switched) engine.onProgramOrConfigChanged()
                             }.onFailure(::showError)
                         }
+                    },
+                    onExportAll = {
+                        pendingExportProgramId = null
+                        exportLauncher.launch("radio-program-config.json")
+                    },
+                    onExportProgram = { prog ->
+                        pendingExportProgramId = prog.id
+                        val safe = prog.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                        exportLauncher.launch("radio-${safe.ifBlank { "program" }}.json")
+                    },
+                    onImportJson = {
+                        importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     },
                 )
 

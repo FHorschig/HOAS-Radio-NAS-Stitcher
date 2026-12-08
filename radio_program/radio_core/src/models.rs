@@ -345,3 +345,13 @@ pub struct NextPlayDecision {
     pub error_code: Option<String>,
     pub error_detail: Option<String>,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ImportSummary {
+    pub sources_created: u32,
+    pub sources_deduplicated: u32,
+    pub sources_skipped_local: u32,
+    pub programs_created: u32,
+    pub programs_updated: u32,
+    pub slots_skipped: u32,
+}

@@ -144,4 +144,10 @@ export const EN = {
   rescan_folder: "Rescan",
   rescanning: "Scanning …",
   rescanned_files: "{count} files found",
+  export_json: "Export JSON",
+  export_short: "Export",
+  import_json: "Import JSON",
+  import_summary:
+    "Imported: +{sc} sources ({sd} dedup, {sl} local skipped), " +
+    "+{pc} / ~{pu} programs",
 };

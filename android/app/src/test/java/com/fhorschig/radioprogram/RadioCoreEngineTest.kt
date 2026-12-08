@@ -264,4 +264,61 @@ class RadioCoreEngineTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun exportAndImportConfigJsonDeduplicatesAndSkipsLocalFolders() {
+        val dbFileA = File.createTempFile("radio_export_a_", ".db")
+        val dbFileB = File.createTempFile("radio_import_b_", ".db")
+        try {
+            val coreA = RadioCore.open(dbFileA.absolutePath, 3u)
+            val coreB = RadioCore.open(dbFileB.absolutePath, 4u)
+
+            val localSrc = coreA.createSource(
+                SourceInput(
+                    name = "Phone Folder",
+                    sourceType = SourceType.FILE,
+                    url = null,
+                    path = "content://com.android.externalstorage/tree/primary%3AMusic",
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                )
+            )
+            val radioSrc = coreA.createSource(
+                SourceInput(
+                    name = "Chill Radio",
+                    sourceType = SourceType.RADIO,
+                    url = "https://Chill.Example.com/stream/",
+                    path = null,
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                )
+            )
+            coreA.createProgram(
+                ProgramCreateInput(
+                    name = "Evening",
+                    defaultSourceId = localSrc.id,
+                    fallbackSourceId = radioSrc.id,
+                    crossfadeMs = 600,
+                )
+            )
+
+            val json = coreA.exportConfigJson(null)
+            assertFalse(json.contains("content://com.android.externalstorage"))
+            assertTrue(json.contains("Chill Radio"))
+
+            val first = coreB.importConfigJson(json)
+            assertEquals(1u, first.sourcesCreated)
+            assertEquals(1u, first.programsCreated)
+            assertEquals(1u, first.programsUpdated)
+
+            val second = coreB.importConfigJson(json)
+            assertEquals(0u, second.sourcesCreated)
+            assertTrue(second.sourcesDeduplicated >= 1u)
+            assertEquals(0u, second.programsCreated)
+            assertEquals(2u, second.programsUpdated)
+        } finally {
+            dbFileA.delete()
+            dbFileB.delete()
+        }
+    }
 }

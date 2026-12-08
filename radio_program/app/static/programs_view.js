@@ -1,14 +1,64 @@
+import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { buildSearchableSourceSelect } from "./source_filter.js";
 
+function triggerDownload(url) {
+  const link = el("a", { href: url, download: "radio-program-config.json" });
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function buildImportButton(actions) {
+  const fileIn = el("input", {
+    type: "file",
+    accept: ".json,application/json",
+    style: "display:none",
+    onChange: async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) {
+        return;
+      }
+      try {
+        const res = await api.importConfig(await file.text());
+        await actions.goPrograms();
+        window.alert(
+          t("import_summary", {
+            sc: res.sources_created,
+            sd: res.sources_deduplicated,
+            sl: res.sources_skipped_local,
+            pc: res.programs_created,
+            pu: res.programs_updated,
+          })
+        );
+      } catch (err) {
+        window.alert(err.message || "Import failed");
+      }
+    },
+  });
+  const btn = el("button", {
+    text: t("import_json"),
+    onClick: () => fileIn.click(),
+  });
+  return [fileIn, btn];
+}
+
 export function renderProgramsView(root, state, actions) {
   clearEl(root);
   const srcMap = new Map(state.sources.map((s) => [s.id, s.name]));
+  const [fileIn, importBtn] = buildImportButton(actions);
   root.appendChild(
     el("div", { className: "toolbar" }, [
       el("h2", { text: t("programs_heading") }),
       el("div", { className: "row" }, [
+        fileIn,
+        el("button", {
+          text: t("export_json"),
+          onClick: () => triggerDownload(api.exportConfigUrl()),
+        }),
+        importBtn,
         el("button", {
           text: t("manage_sources"),
           onClick: () => actions.openSourcesModal(),
@@ -59,6 +109,10 @@ function renderProgramCard(prog, isActive, srcMap, actions) {
       el("button", {
         text: t("edit"),
         onClick: () => actions.openProgram(prog.id),
+      }),
+      el("button", {
+        text: t("export_short"),
+        onClick: () => triggerDownload(api.exportConfigUrl(prog.id)),
       }),
       el("button", {
         className: "btn-danger",
