@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,10 +26,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -72,12 +75,14 @@ fun SourcesScreen(
     onUpdate: (String, SourceInput) -> Unit,
     onDelete: (String) -> Unit,
     onTestSource: suspend (Source) -> Pair<Boolean, String>,
+    onRescanSource: suspend (Source) -> Pair<Boolean, Int>,
 ) {
     var search by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<SourceType?>(null) }
     var editingSource by remember { mutableStateOf<Source?>(null) }
     var addingSource by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<Pair<String, Pair<Boolean, String>>?>(null) }
+    var rescanningId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     val filtered = remember(sources, search, filterType) {
@@ -190,10 +195,41 @@ fun SourcesScreen(
                                 )
                             }
                             Row {
+                                if (src.sourceType == SourceType.FILE) {
+                                    val isScanning = rescanningId == src.id
+                                    IconButton(
+                                        enabled = rescanningId == null,
+                                        onClick = {
+                                            rescanningId = src.id
+                                            scope.launch {
+                                                try {
+                                                    val (ok, count) = onRescanSource(src)
+                                                    val summary = "${strings.rescanDone}: $count ${strings.audioFilesUnit}"
+                                                    testMessage = src.id to (ok to summary)
+                                                } finally {
+                                                    rescanningId = null
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        if (isScanning) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.Refresh,
+                                                contentDescription = strings.rescanFolder,
+                                            )
+                                        }
+                                    }
+                                }
                                 IconButton(onClick = {
                                     scope.launch {
-                                        val res = onTestSource(src)
-                                        testMessage = src.id to res
+                                        val (ok, detail) = onTestSource(src)
+                                        val prefix = if (ok) strings.testOk else strings.testFailed
+                                        testMessage = src.id to (ok to "$prefix: $detail")
                                     }
                                 }) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = strings.testSource)
@@ -211,7 +247,7 @@ fun SourcesScreen(
                             val (ok, detail) = testMessage!!.second
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "${if (ok) strings.testOk else strings.testFailed}: $detail",
+                                text = detail,
                                 color = if (ok) EmeraldOk else RoseErr,
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -229,6 +265,7 @@ fun SourcesScreen(
             initial = null,
             formatFolderLabel = formatFolderLabel,
             onPersistFolderUri = onPersistFolderUri,
+            onRescanSource = null,
             onDismiss = { addingSource = false },
             onConfirm = { input ->
                 addingSource = false
@@ -244,6 +281,13 @@ fun SourcesScreen(
             initial = src,
             formatFolderLabel = formatFolderLabel,
             onPersistFolderUri = onPersistFolderUri,
+            onRescanSource = if (src.sourceType == SourceType.FILE) {
+                { updatedPath ->
+                    onRescanSource(src.copy(path = updatedPath))
+                }
+            } else {
+                null
+            },
             onDismiss = { editingSource = null },
             onConfirm = { input ->
                 editingSource = null
@@ -261,6 +305,7 @@ private fun SourceEditorDialog(
     initial: Source?,
     formatFolderLabel: (String?) -> String,
     onPersistFolderUri: (Uri) -> Unit,
+    onRescanSource: (suspend (String) -> Pair<Boolean, Int>)?,
     onDismiss: () -> Unit,
     onConfirm: (SourceInput) -> Unit,
 ) {
@@ -270,6 +315,9 @@ private fun SourceEditorDialog(
     var folderUri by remember { mutableStateOf(initial?.path.orEmpty()) }
     var order by remember { mutableStateOf(initial?.podcastOrder ?: PodcastOrder.NEWEST_FIRST) }
     var age by remember { mutableStateOf(initial?.podcastAgeFilter ?: PodcastAgeFilter.ALL) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val scope = rememberCoroutineScope()
 
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -277,6 +325,7 @@ private fun SourceEditorDialog(
         if (uri != null) {
             onPersistFolderUri(uri)
             folderUri = uri.toString()
+            scanResult = null
             if (name.isBlank()) {
                 name = formatFolderLabel(folderUri)
             }
@@ -336,6 +385,33 @@ private fun SourceEditorDialog(
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Text(" ${strings.pickFolder}")
+                    }
+                    if (onRescanSource != null && folderUri.isNotBlank()) {
+                        OutlinedButton(
+                            enabled = !scanning,
+                            onClick = {
+                                scanning = true
+                                scope.launch {
+                                    try {
+                                        val (ok, count) = onRescanSource(folderUri)
+                                        scanResult = ok to "${strings.rescanDone}: $count ${strings.audioFilesUnit}"
+                                    } finally {
+                                        scanning = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Text(" ${if (scanning) strings.rescanning else strings.rescanFolder}")
+                        }
+                        scanResult?.let { (ok, msg) ->
+                            Text(
+                                text = msg,
+                                color = if (ok) EmeraldOk else RoseErr,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                     }
                 } else {
                     OutlinedTextField(

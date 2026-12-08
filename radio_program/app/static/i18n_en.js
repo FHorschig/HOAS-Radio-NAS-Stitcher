@@ -141,4 +141,7 @@ export const EN = {
   queue_remove: "Remove from queue",
   queue_skip_slot: "Skip slot occurrence",
   err_queue_item_changed: "Queue changed — please try again.",
+  rescan_folder: "Rescan",
+  rescanning: "Scanning …",
+  rescanned_files: "{count} files found",
 };

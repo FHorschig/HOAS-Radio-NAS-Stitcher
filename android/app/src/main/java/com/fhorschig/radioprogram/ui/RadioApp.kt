@@ -305,6 +305,9 @@ fun RadioApp(container: AppContainer) {
                             runCatching {
                                 withContext(Dispatchers.IO) { core.updateSource(sid, input) }
                             }.onSuccess {
+                                if (input.sourceType == SourceType.FILE) {
+                                    library.invalidateFolder(input.path)
+                                }
                                 reloadAll()
                                 engine.onProgramOrConfigChanged()
                                 snackbar.showSnackbar(strings.savedMsg)
@@ -321,6 +324,15 @@ fun RadioApp(container: AppContainer) {
                         }
                     },
                     onTestSource = { src -> engine.testSource(src) },
+                    onRescanSource = { src ->
+                        engine.rescanFolderSource(src).also { (_, count) ->
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    "${strings.rescanDone}: $count ${strings.audioFilesUnit}"
+                                )
+                            }
+                        }
+                    },
                 )
             }
         }

@@ -963,11 +963,40 @@ class PlaybackEngine(
         }
     }
 
+    suspend fun rescanFolderSource(source: Source): Pair<Boolean, Int> {
+        if (source.sourceType != SourceType.FILE) {
+            return false to 0
+        }
+        val files = library.scanFolder(source.path, forceRefresh = true)
+        if (files.isNotEmpty()) {
+            library.getDurations(files, probeMissingLimit = 50)
+        }
+        val sm = activeItem?.slotMatch
+        withContext(Dispatchers.IO) {
+            runCatching {
+                core.reshuffleUpcoming(source.id, sm?.slot?.id, sm?.windowStart)
+            }
+        }
+        refreshUpcoming()
+        if (files.isNotEmpty()) {
+            val cur = activeItem
+            if (_uiState.value.state == UiStreamState.ERROR && cur == null) {
+                withContext(Dispatchers.IO) { runCatching { core.clearFailedSources() } }
+                switchToPlanned(crossfade = false)
+            } else if (cur != null && cur.onFallback) {
+                tryRecoverFromFallback()
+            }
+        }
+        return files.isNotEmpty() to files.size
+    }
+
     suspend fun testSource(source: Source): Pair<Boolean, String> {
         return when (source.sourceType) {
             SourceType.FILE -> {
                 val files = library.scanFolder(source.path, forceRefresh = true)
                 if (files.isNotEmpty()) {
+                    library.getDurations(files, probeMissingLimit = 50)
+                    refreshUpcoming()
                     true to "${files.size} audio files"
                 } else {
                     false to "0 files"

@@ -107,6 +107,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  rescanSource: (id) =>
+    request(`./api/sources/${encodeURIComponent(id)}/rescan`, {
+      method: "POST",
+    }),
   listMediaFolders: () => request("./api/media-folders"),
   listCastDevices: () => request("./api/cast/devices"),
   discoverCast: () => request("./api/cast/discover", { method: "POST" }),

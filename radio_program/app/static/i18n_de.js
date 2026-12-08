@@ -143,4 +143,7 @@ export const DE = {
   queue_skip_slot: "Slot-Termin überspringen",
   err_queue_item_changed:
     "Warteschlange hat sich geändert – bitte erneut versuchen.",
+  rescan_folder: "Neu scannen",
+  rescanning: "Scanne …",
+  rescanned_files: "{count} Dateien gefunden",
 };

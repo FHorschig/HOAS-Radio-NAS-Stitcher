@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 
 use crate::models::{SelectionMode, SlotCandidate, SlotMatch};
 
@@ -15,6 +15,7 @@ type SlotChoiceKey = (String, String, String);
 struct QueueState {
     rng: StdRng,
     queues: HashMap<DeckKey, Vec<String>>,
+    known_files: HashMap<DeckKey, HashSet<String>>,
     last_track: HashMap<DeckKey, String>,
     slot_choices: HashMap<SlotChoiceKey, Vec<String>>,
     slot_choice_order: VecDeque<SlotChoiceKey>,
@@ -29,6 +30,7 @@ impl QueueState {
         Self {
             rng,
             queues: HashMap::new(),
+            known_files: HashMap::new(),
             last_track: HashMap::new(),
             slot_choices: HashMap::new(),
             slot_choice_order: VecDeque::new(),
@@ -58,6 +60,25 @@ impl QueueState {
             .into_iter()
             .filter(|f| valid.contains(f.as_str()))
             .collect();
+
+        if let Some(prev_known) = self.known_files.get(key) {
+            if !queue.is_empty() {
+                let mut added: Vec<String> = files
+                    .iter()
+                    .filter(|f| !prev_known.contains(f.as_str()))
+                    .cloned()
+                    .collect();
+                if !added.is_empty() {
+                    added.shuffle(&mut self.rng);
+                    for path in added {
+                        let pos = self.rng.gen_range(0..=queue.len());
+                        queue.insert(pos, path);
+                    }
+                }
+            }
+        }
+        self.known_files
+            .insert(key.clone(), files.iter().cloned().collect());
 
         while queue.len() < count {
             let last_owned = queue
@@ -219,6 +240,9 @@ impl TrackQueueManager {
         state.queues.retain(|k, _| {
             !(k.0 == program_id && (source_id.is_none() || source_id.as_deref() == Some(&k.1)))
         });
+        state.known_files.retain(|k, _| {
+            !(k.0 == program_id && (source_id.is_none() || source_id.as_deref() == Some(&k.1)))
+        });
         if source_id.is_none() {
             let keep_key = keep_slot_id
                 .zip(keep_slot_start)
@@ -321,5 +345,19 @@ mod tests {
             .unwrap();
         mgr.reshuffle("p1".into(), Some("s1".into()), None, None);
         assert_ne!(mgr.peek("p1".into(), "s1".into(), files, 1)[0], last);
+    }
+
+    #[test]
+    fn newly_added_files_enter_active_queue_immediately() {
+        let mgr = TrackQueueManager::new(Some(99));
+        let initial: Vec<String> = (1..=10).map(|i| format!("old_{i}.mp3")).collect();
+        let before = mgr.peek("p1".into(), "s1".into(), initial.clone(), 10);
+        assert_eq!(before.len(), 10);
+        assert!(!before.contains(&"brand_new.mp3".to_string()));
+
+        let mut expanded = initial;
+        expanded.push("brand_new.mp3".into());
+        let after = mgr.peek("p1".into(), "s1".into(), expanded, 11);
+        assert!(after.contains(&"brand_new.mp3".to_string()));
     }
 }

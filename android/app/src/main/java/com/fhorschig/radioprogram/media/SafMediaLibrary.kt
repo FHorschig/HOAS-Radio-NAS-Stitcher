@@ -22,9 +22,21 @@ class SafMediaLibrary(
     private val context: Context,
     private val core: RadioCore,
 ) {
+    companion object {
+        internal const val FOLDER_CACHE_TTL_MS = 5 * 60_000L
+
+        internal fun isCacheFresh(expiresAtMs: Long, nowMs: Long, fileCount: Int): Boolean =
+            fileCount > 0 && nowMs < expiresAtMs
+    }
+
+    private data class FolderCacheEntry(
+        val expiresAtMs: Long,
+        val files: List<LocalAudioFile>,
+    )
+
     private val audioExtensions = setOf(".mp3", ".flac", ".m4a", ".ogg", ".wav")
     private val uriIndex = ConcurrentHashMap<String, LocalAudioFile>()
-    private val folderCache = ConcurrentHashMap<String, List<LocalAudioFile>>()
+    private val folderCache = ConcurrentHashMap<String, FolderCacheEntry>()
 
     fun takePersistentPermission(treeUri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -46,13 +58,24 @@ class SafMediaLibrary(
         }
     }
 
+    fun invalidateFolder(treeUriString: String?) {
+        if (!treeUriString.isNullOrBlank()) {
+            folderCache.remove(treeUriString)
+        }
+    }
+
     suspend fun scanFolder(
         treeUriString: String?,
         forceRefresh: Boolean = false,
     ): List<LocalAudioFile> = withContext(Dispatchers.IO) {
         if (treeUriString.isNullOrBlank()) return@withContext emptyList()
+        val nowMs = System.currentTimeMillis()
         if (!forceRefresh) {
-            folderCache[treeUriString]?.let { return@withContext it }
+            folderCache[treeUriString]?.let { entry ->
+                if (isCacheFresh(entry.expiresAtMs, nowMs, entry.files.size)) {
+                    return@withContext entry.files
+                }
+            }
         }
         val treeUri = try {
             Uri.parse(treeUriString)
@@ -64,7 +87,16 @@ class SafMediaLibrary(
         val found = mutableListOf<LocalAudioFile>()
         walkTree(root, "", found)
         found.sortBy { it.relPath }
-        folderCache[treeUriString] = found
+        val previous = folderCache.put(
+            treeUriString,
+            FolderCacheEntry(System.currentTimeMillis() + FOLDER_CACHE_TTL_MS, found),
+        )
+        val newPaths = found.mapTo(HashSet(found.size)) { it.relPath }
+        previous?.files?.forEach { old ->
+            if (old.relPath !in newPaths) {
+                uriIndex.remove(old.relPath, old)
+            }
+        }
         for (item in found) {
             uriIndex[item.relPath] = item
         }

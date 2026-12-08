@@ -171,3 +171,11 @@ class ProgramHistoryResponse(BaseModel):
     radio: list[RadioHistoryEntry]
     music: list[MusicPlayCountEntry]
     podcasts: list[PodcastPlayedEntry]
+
+
+class SourceRescanResponse(BaseModel):
+    """Response model for POST /api/sources/{id}/rescan."""
+
+    ok: bool = True
+    source_id: str
+    file_count: int

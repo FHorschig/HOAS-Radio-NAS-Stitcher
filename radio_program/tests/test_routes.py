@@ -202,3 +202,28 @@ async def test_ingress_sources_test_and_delete_guard(tmp_path: Path) -> None:
             in_use = await client.delete("/api/sources/nas_default")
             assert in_use.status_code == HTTP_BAD_REQUEST
             assert in_use.json()["code"] == "source_in_use"
+
+
+async def test_ingress_source_rescan_picks_up_new_files(tmp_path: Path) -> None:
+    """POST /api/sources/{id}/rescan bypasses cache and indexes added files."""
+    spawns: list[int] = []
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+    ) as http_client:
+        svc, _ = _build_test_services(tmp_path, http_client, spawns)
+        app = create_ingress_app(svc)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            first = await client.post("/api/sources/nas_default/rescan")
+            initial = first.json()["file_count"]
+            assert first.status_code == HTTP_OK and initial == 1
+            (tmp_path / "media" / "added.mp3").write_bytes(b"mp3")
+            second = await client.post("/api/sources/nas_default/rescan")
+            assert (
+                second.status_code == HTTP_OK
+                and second.json()["file_count"] == initial + 1
+            )
+            bad = await client.post("/api/sources/br3_live/rescan")
+            assert bad.status_code == HTTP_BAD_REQUEST

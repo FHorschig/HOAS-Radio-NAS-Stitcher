@@ -124,6 +124,10 @@ class NasScanCache:
             self._ensure_inflight(path)
         self._ensure_folders_inflight()
 
+    def invalidate_folders(self) -> None:
+        """Clear cached folder list so new subdirectories are discovered."""
+        self._folders_entry = None
+
     async def get_folders(self) -> list[str]:
         """Return cached subdirectory list, refreshing expired cache async."""
         entry = self._folders_entry

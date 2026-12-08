@@ -233,4 +233,35 @@ class RadioCoreEngineTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun newlyAddedFilesEnterUpcomingQueueAfterRescan() {
+        val dbFile = File.createTempFile("radio_rescan_queue_", ".db")
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 21u)
+            val initial = (1..10).map { "song_$it.mp3" }
+            val before = core.projectUpcomingItems(
+                nowIso = "2026-04-06T08:00:00+02:00",
+                limit = 10u,
+                filesBySource = mapOf("nas_default" to initial),
+                episodesBySource = emptyMap(),
+                durations = emptyMap(),
+                active = null,
+            )
+            assertFalse(before.items.any { it.filePath == "new_addition.mp3" })
+
+            val expanded = initial + "new_addition.mp3"
+            val after = core.projectUpcomingItems(
+                nowIso = "2026-04-06T08:00:00+02:00",
+                limit = 11u,
+                filesBySource = mapOf("nas_default" to expanded),
+                episodesBySource = emptyMap(),
+                durations = emptyMap(),
+                active = null,
+            )
+            assertTrue(after.items.any { it.filePath == "new_addition.mp3" })
+        } finally {
+            dbFile.delete()
+        }
+    }
 }

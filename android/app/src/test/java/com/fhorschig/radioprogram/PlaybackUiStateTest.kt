@@ -1,6 +1,7 @@
 package com.fhorschig.radioprogram
 
 import com.fhorschig.radioprogram.i18n.Strings
+import com.fhorschig.radioprogram.media.SafMediaLibrary
 import com.fhorschig.radioprogram.playback.PlaybackEngine
 import com.fhorschig.radioprogram.playback.PlaybackUiState
 import com.fhorschig.radioprogram.playback.RadioPlaybackService
@@ -138,5 +139,14 @@ class PlaybackUiStateTest {
             PlaybackEngine.FALLBACK_RETRY_MS,
             PlaybackEngine.fallbackRetryDelayMs("no_eligible_episodes", "rss_fetch_failed"),
         )
+    }
+
+    @Test
+    fun folderCacheFreshnessRespectsTtlAndNonEmpty() {
+        assertTrue(SafMediaLibrary.isCacheFresh(expiresAtMs = 10_000L, nowMs = 9_999L, fileCount = 3))
+        assertFalse(SafMediaLibrary.isCacheFresh(expiresAtMs = 10_000L, nowMs = 10_000L, fileCount = 3))
+        assertFalse(SafMediaLibrary.isCacheFresh(expiresAtMs = 10_000L, nowMs = 5_000L, fileCount = 0))
+        assertEquals("Ordner neu scannen", Strings.de.rescanFolder)
+        assertEquals("Rescan folder", Strings.en.rescanFolder)
     }
 }

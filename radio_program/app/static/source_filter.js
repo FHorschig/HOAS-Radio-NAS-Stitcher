@@ -1,3 +1,4 @@
+import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 
@@ -132,4 +133,23 @@ export function makeSelect(pairs, selected, onChange) {
   );
   sel.value = selected;
   return sel;
+}
+
+export function buildRescanButton(src) {
+  const btn = el("button", {
+    text: t("rescan_folder"),
+    onClick: async () => {
+      btn.disabled = true;
+      btn.textContent = t("rescanning");
+      try {
+        const res = await api.rescanSource(src.id);
+        btn.textContent = t("rescanned_files", { count: res.file_count });
+      } catch (err) {
+        btn.textContent = err.message || t("rescan_folder");
+      } finally {
+        btn.disabled = false;
+      }
+    },
+  });
+  return btn;
 }

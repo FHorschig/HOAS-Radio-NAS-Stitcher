@@ -3,6 +3,7 @@ import { clearEl, el } from "./dom.js";
 import { buildSearchableFolderField } from "./folder_picker.js";
 import { formatTestPreview, t } from "./i18n.js";
 import {
+  buildRescanButton,
   buildSourceFilterBar,
   defaultSourceFilter,
   filterAndSortSources,
@@ -55,22 +56,24 @@ function buildSourceListRow(src, actions) {
   const sub = detail
     ? `${sourceTypeLabel(src.type)} · ${detail}`
     : sourceTypeLabel(src.type);
+  const btns = src.type === "file" ? [buildRescanButton(src)] : [];
+  btns.push(
+    el("button", {
+      text: t("edit"),
+      onClick: () => actions.openSourceForm(src),
+    }),
+    el("button", {
+      className: "btn-danger",
+      text: t("delete"),
+      onClick: () => actions.deleteSource(src),
+    })
+  );
   return el("div", { className: "list-item" }, [
     el("div", { className: "list-item-main" }, [
       el("strong", { text: src.name }),
       el("div", { className: "muted list-sub", text: sub }),
     ]),
-    el("div", { className: "row" }, [
-      el("button", {
-        text: t("edit"),
-        onClick: () => actions.openSourceForm(src),
-      }),
-      el("button", {
-        className: "btn-danger",
-        text: t("delete"),
-        onClick: () => actions.deleteSource(src),
-      }),
-    ]),
+    el("div", { className: "row" }, btns),
   ]);
 }
 
