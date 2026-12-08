@@ -1,5 +1,9 @@
 # HOAS-Radio-NAS-Stitcher (`radio_program`)
 
+<p align="center">
+  <img src="radio_program/logo.png" alt="Radio Program Stitcher logo" width="160" />
+</p>
+
 A cross-platform scheduled radio, podcast, and local-music stitcher built around a **shared Rust core (`radio_program/radio_core/`, exposed via UniFFI)**:
 
 - **Home Assistant OS (HAOS) Add-on (`radio_program/`):** Stitches local router NAS music (`/media`), live radio streams (direct MP3/AAC, `.m3u`, `.pls`, HLS `.m3u8`), and RSS podcasts into one continuous Cast-compatible MP3 stream (`http://<YOUR-HA-IP>:8000/stream.mp3`), with a German-by-default (`DE | EN`) Web GUI via HA Ingress (`:8099`) and Google Cast control.

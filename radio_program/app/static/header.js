@@ -12,11 +12,10 @@ export function renderHeader(root, state, actions) {
 function renderLeft(st, actions) {
   const progName = st ? st.active_program_name : t("app_title");
   return el("div", { className: "header-left" }, [
-    el("span", {
-      className: "brand",
-      text: t("app_title"),
-      onClick: () => actions.goPrograms(),
-    }),
+    el("span", { className: "brand", onClick: () => actions.goPrograms() }, [
+      el("img", { className: "brand-logo", src: "./logo.png", alt: "" }),
+      el("span", { text: t("app_title") }),
+    ]),
     el("button", {
       className: "program-pill",
       text: progName,
