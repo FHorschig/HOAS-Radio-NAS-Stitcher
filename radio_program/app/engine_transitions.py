@@ -68,7 +68,11 @@ def is_overrunning_podcast(
 ) -> bool:
     """Return True if a podcast slot is actively overrunning within cap."""
     match = active.plan.details.slot_match
-    if match is None or active.plan.source.type != "podcast":
+    if (
+        match is None
+        or active.plan.details.on_fallback
+        or active.plan.source.type != "podcast"
+    ):
         return False
     if not match.slot.end_on_episode_conclude or now < match.window_end:
         return False

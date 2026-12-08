@@ -324,42 +324,36 @@ impl RadioCore {
         durations: HashMap<String, f64>,
         source_errors: HashMap<String, String>,
     ) -> Result<NextPlayDecision, CoreError> {
-        let program = self.db.get_active_program()?;
-        let sources = source_map(&self.db)?;
-        let now_dt = parse_dt(&now_iso).ok_or_else(|| {
-            CoreError::validation("invalid_timestamp", "Invalid ISO-8601 timestamp")
-        })?;
-        let env = ResolveEnv {
-            sources: &sources,
-            files_by_source: &files_by_source,
-            episodes_by_source: &episodes_by_source,
-            durations: &durations,
-            source_errors: &source_errors,
-        };
-        let (skipped, mut failed) = {
-            let rt = self.runtime.lock().unwrap();
-            (
-                rt.skipped_slots
-                    .get(&program.id)
-                    .cloned()
-                    .unwrap_or_default(),
-                rt.failed_sources.clone(),
-            )
-        };
+        self.resolve_item_inner(
+            now_iso,
+            files_by_source,
+            episodes_by_source,
+            durations,
+            source_errors,
+            true,
+        )
+    }
 
-        let matches = active_slot_matches_at(&program.slots, now_dt, &skipped);
-        if let Some(m) = matches.into_iter().next() {
-            return Ok(self.resolve_slot_match(&program, &m, now_dt, &mut failed, &env));
+    pub fn resolve_primary_recovery(
+        &self,
+        now_iso: String,
+        files_by_source: HashMap<String, Vec<String>>,
+        episodes_by_source: HashMap<String, Vec<EpisodeInfo>>,
+        durations: HashMap<String, f64>,
+        source_errors: HashMap<String, String>,
+    ) -> Result<NextPlayDecision, CoreError> {
+        let dec = self.resolve_item_inner(
+            now_iso,
+            files_by_source,
+            episodes_by_source,
+            durations,
+            source_errors,
+            false,
+        )?;
+        if dec.item.is_some() {
+            self.clear_failed_sources();
         }
-
-        Ok(resolve_default_or_fallback(
-            &self.db,
-            &self.picker,
-            &program,
-            &failed,
-            now_dt,
-            &env,
-        ))
+        Ok(dec)
     }
 
     pub fn resolve_source_item(
@@ -525,6 +519,77 @@ impl RadioCore {
 }
 
 impl RadioCore {
+    fn resolve_item_inner(
+        &self,
+        now_iso: String,
+        files_by_source: HashMap<String, Vec<String>>,
+        episodes_by_source: HashMap<String, Vec<EpisodeInfo>>,
+        durations: HashMap<String, f64>,
+        source_errors: HashMap<String, String>,
+        allow_fallback: bool,
+    ) -> Result<NextPlayDecision, CoreError> {
+        let program = self.db.get_active_program()?;
+        let sources = source_map(&self.db)?;
+        let now_dt = parse_dt(&now_iso).ok_or_else(|| {
+            CoreError::validation("invalid_timestamp", "Invalid ISO-8601 timestamp")
+        })?;
+        let env = ResolveEnv {
+            sources: &sources,
+            files_by_source: &files_by_source,
+            episodes_by_source: &episodes_by_source,
+            durations: &durations,
+            source_errors: &source_errors,
+        };
+        let (skipped, mut failed) = {
+            let rt = self.runtime.lock().unwrap();
+            let skip = rt
+                .skipped_slots
+                .get(&program.id)
+                .cloned()
+                .unwrap_or_default();
+            let fail = if allow_fallback {
+                rt.failed_sources.clone()
+            } else {
+                HashSet::new()
+            };
+            (skip, fail)
+        };
+
+        let matches = active_slot_matches_at(&program.slots, now_dt, &skipped);
+        if let Some(m) = matches.into_iter().next() {
+            return Ok(self.resolve_slot_match(
+                &program,
+                &m,
+                now_dt,
+                &mut failed,
+                &env,
+                allow_fallback,
+            ));
+        }
+
+        if allow_fallback {
+            Ok(resolve_default_or_fallback(
+                &self.db,
+                &self.picker,
+                &program,
+                &failed,
+                now_dt,
+                &env,
+            ))
+        } else {
+            Ok(resolve_standalone_source(
+                &self.db,
+                &self.picker,
+                &program.id,
+                &program.default_source_id,
+                false,
+                None,
+                now_dt,
+                &env,
+            ))
+        }
+    }
+
     fn resolve_slot_match(
         &self,
         program: &ProgramDetail,
@@ -532,6 +597,7 @@ impl RadioCore {
         now_dt: chrono::DateTime<chrono::FixedOffset>,
         failed: &mut HashSet<String>,
         env: &ResolveEnv<'_>,
+        allow_fallback: bool,
     ) -> NextPlayDecision {
         let mut candidates: Vec<SlotCandidate> = Vec::new();
         let mut had_error = false;
@@ -651,17 +717,40 @@ impl RadioCore {
                 key.slot_id.clone(),
                 key.window_start.clone(),
             );
-            let mut def = resolve_default_or_fallback(
-                &self.db,
-                &self.picker,
-                program,
-                &HashSet::new(),
-                now_dt,
-                env,
-            );
+            let mut def = if allow_fallback {
+                resolve_default_or_fallback(
+                    &self.db,
+                    &self.picker,
+                    program,
+                    &HashSet::new(),
+                    now_dt,
+                    env,
+                )
+            } else {
+                resolve_standalone_source(
+                    &self.db,
+                    &self.picker,
+                    &program.id,
+                    &program.default_source_id,
+                    false,
+                    None,
+                    now_dt,
+                    env,
+                )
+            };
             def.completed_slot_key = Some(key);
             def.status_note_code = Some("no_eligible_episodes".into());
             return def;
+        }
+
+        if !allow_fallback {
+            return NextPlayDecision {
+                item: None,
+                completed_slot_key: None,
+                status_note_code: None,
+                error_code: err_code,
+                error_detail: err_detail,
+            };
         }
 
         let fb = resolve_standalone_source(
@@ -670,7 +759,7 @@ impl RadioCore {
             &program.id,
             &program.fallback_source_id,
             true,
-            None,
+            Some(m.clone()),
             now_dt,
             env,
         );
@@ -882,6 +971,167 @@ mod tests {
                 .unwrap(),
             1
         );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn primary_recovery_preserves_fallback_and_recovers() {
+        let (path, core) = temp_core("recovery");
+        core.update_program(
+            "standardprogramm".into(),
+            ProgramUpdateInput {
+                name: "Standardprogramm".into(),
+                default_source_id: "ard_0630".into(),
+                fallback_source_id: "nas_default".into(),
+                crossfade_ms: 500,
+                slots: vec![ProgramSlotInput {
+                    id: Some("slot-pod".into()),
+                    name: "Podcast Slot".into(),
+                    enabled: true,
+                    selection_mode: SelectionMode::Queue,
+                    start_minute: 9 * 60,
+                    end_minute: 9 * 60 + 30,
+                    repeat_hourly: false,
+                    weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+                    end_on_episode_conclude: true,
+                    sort_order: 0,
+                    source_ids: vec!["ard_0630".into()],
+                }],
+            },
+        )
+        .unwrap();
+
+        let files_vec = vec!["a.mp3".into(), "b.mp3".into(), "c.mp3".into()];
+        let files = HashMap::from([("nas_default".into(), files_vec.clone())]);
+
+        // 1. Default podcast empty -> falls back to nas_default track #1
+        let fb = core
+            .resolve_next_item(
+                "2026-04-06T08:00:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        let fb_item = fb.item.unwrap();
+        assert!(fb_item.on_fallback);
+        assert_eq!(fb_item.source.id, "nas_default");
+        let peek_before = core.picker().peek(
+            "standardprogramm".into(),
+            "nas_default".into(),
+            files_vec.clone(),
+            3,
+        );
+
+        // 2. Recovery check while podcast still empty -> None and deck untouched
+        let miss = core
+            .resolve_primary_recovery(
+                "2026-04-06T08:02:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        assert!(miss.item.is_none());
+        assert_eq!(
+            miss.status_note_code.as_deref(),
+            Some("no_eligible_episodes")
+        );
+        let peek_after = core.picker().peek(
+            "standardprogramm".into(),
+            "nas_default".into(),
+            files_vec,
+            3,
+        );
+        assert_eq!(peek_before, peek_after);
+
+        // 3. New episode arrives -> recovery succeeds with on_fallback = false
+        let new_eps = HashMap::from([(
+            "ard_0630".into(),
+            vec![EpisodeInfo {
+                guid: "ep-new".into(),
+                title: "Fresh Episode".into(),
+                url: "https://cdn.example.com/fresh.mp3".into(),
+                published_at: Some("2026-04-06T08:01:00+02:00".into()),
+                duration_sec: Some(300.0),
+            }],
+        )]);
+        let recovered = core
+            .resolve_primary_recovery(
+                "2026-04-06T08:03:00+02:00".into(),
+                files.clone(),
+                new_eps.clone(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        let rec_item = recovered.item.unwrap();
+        assert!(!rec_item.on_fallback);
+        assert_eq!(rec_item.source.id, "ard_0630");
+
+        // 4. Failing active slot falls back with slot_match intact (no 1 s thrash)
+        let errs = HashMap::from([("ard_0630".into(), "HTTP 503".into())]);
+        let slot_fb = core
+            .resolve_next_item(
+                "2026-04-06T09:05:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                errs.clone(),
+            )
+            .unwrap();
+        let slot_fb_item = slot_fb.item.unwrap();
+        assert!(slot_fb_item.on_fallback);
+        let sm = slot_fb_item
+            .slot_match
+            .expect("slot fallback keeps slot_match");
+        assert!(!core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                Some(sm.slot.id.clone()),
+                Some(sm.window_start.clone()),
+                "2026-04-06T09:06:00+02:00".into(),
+            )
+            .unwrap());
+        assert!(core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                Some(sm.slot.id),
+                Some(sm.window_start),
+                "2026-04-06T09:31:00+02:00".into(),
+            )
+            .unwrap());
+
+        // Slot still failing -> recovery returns None without touching fallback
+        let slot_miss = core
+            .resolve_primary_recovery(
+                "2026-04-06T09:07:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                errs,
+            )
+            .unwrap();
+        assert!(slot_miss.item.is_none());
+        assert_eq!(slot_miss.error_code.as_deref(), Some("rss_fetch_failed"));
+
+        // Slot feed recovers -> recovery returns slot podcast item
+        let slot_rec = core
+            .resolve_primary_recovery(
+                "2026-04-06T09:08:00+02:00".into(),
+                files,
+                new_eps,
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        let slot_rec_item = slot_rec.item.unwrap();
+        assert!(!slot_rec_item.on_fallback);
+        assert_eq!(slot_rec_item.source.id, "ard_0630");
+        assert!(slot_rec_item.slot_match.is_some());
 
         let _ = std::fs::remove_file(path);
     }

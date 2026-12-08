@@ -93,13 +93,14 @@ def mark_podcast_slot_done(
     active: ActivePlayback,
 ) -> None:
     """Mark podcast slot completed when end_on_episode_conclude is True."""
-    match = active.plan.details.slot_match
+    det = active.plan.details
     if (
         active.plan.source.type == "podcast"
-        and match is not None
-        and match.slot.end_on_episode_conclude
+        and not det.on_fallback
+        and det.slot_match is not None
+        and det.slot_match.slot.end_on_episode_conclude
     ):
-        runtime.skipped_for(program_id).add(match.instance_key)
+        runtime.skipped_for(program_id).add(det.slot_match.instance_key)
 
 
 def record_outcome_meta(
@@ -115,6 +116,20 @@ def record_outcome_meta(
     runtime.set_note(outcome.status_note_code, mono, ttl_sec)
     if outcome.error_code:
         runtime.set_error(outcome.error_code, outcome.error_detail)
+
+
+def record_recovery_miss(
+    runtime: EngineRuntime,
+    program_id: str,
+    outcome: PlanOutcome,
+    mono: float,
+    cfg: EngineConfig,
+) -> None:
+    """Record failed/empty recovery probe metadata and arm next retry."""
+    record_outcome_meta(
+        runtime, program_id, outcome, mono, cfg.retries.status_note_ttl_sec
+    )
+    runtime.next_retry_mono = mono + cfg.retries.fallback_retry_sec
 
 
 def require_skippable_slot(active: ActivePlayback | None) -> ActivePlayback:

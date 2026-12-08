@@ -14,6 +14,7 @@ from app.models import ProgramSlotInput, ProgramUpdate, SourcePayload
 from app.pcm import CHUNK_BYTES
 from app.sources import SourceResolver
 from app.sources_media import ProbeResult
+from app.sources_rss import RssFeedClient
 from tests.helpers import BERLIN_TZ, HTTP_CONFLICT, FakeProcess, berlin_dt
 
 RSS_EMPTY = "<rss><channel></channel></rss>"
@@ -86,12 +87,16 @@ def _make_engine(
     client: httpx.AsyncClient,
     factory: object,
     clock: _Clock,
+    rss_ttl_sec: float = 120.0,
 ) -> tuple[Database, StreamEngine]:
     """Build Database + StreamEngine wired to fake subprocesses and clock."""
     db = Database(tmp_path / "radio.db")
     media_dir = tmp_path / "media"
     media_dir.mkdir(exist_ok=True)
     resolver = SourceResolver(media_dir, BERLIN_TZ, client, probe_fn=_probe_60s)
+    resolver.rss = RssFeedClient(
+        client, BERLIN_TZ, mono_fn=clock.get_mono, ttl_sec=rss_ttl_sec
+    )
     opts = EngineOptions(
         config=FAST_CFG,
         subprocess_factory=factory,  # type: ignore[arg-type]
@@ -285,3 +290,62 @@ async def _verify_overrun_then_eof(
     assert (await engine.get_status()).active_source_id == "nas_default"
     prog_id = db.get_active_program().id
     assert db.history.get_played_guids(prog_id, pod_id) == {"e1"}
+
+
+async def test_empty_default_podcast_fallback_does_not_restart_worker(
+    tmp_path: Path,
+) -> None:
+    """Fallback stream stays uninterrupted across empty-primary retries."""
+    spawned: list[FakeProcess] = []
+    feed_xml = [RSS_EMPTY]
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+    tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=feed_xml[0]))
+    async with httpx.AsyncClient(transport=tr) as client:
+        db, engine = _make_engine(
+            tmp_path, client, _make_pcm_factory(spawned), clock, rss_ttl_sec=0.5
+        )
+        prog = db.get_active_program()
+        db.update_program(
+            prog.id,
+            ProgramUpdate(
+                name=prog.name,
+                default_source_id="ard_0630",
+                fallback_source_id="br3_live",
+            ),
+        )
+        gen = await _start_stream(engine)
+        await _verify_stable_fallback_then_recovery(
+            engine, clock, spawned, feed_xml
+        )
+        await _close_stream(engine, gen)
+
+
+async def _advance_healthy(
+    clock: _Clock, spawned: list[FakeProcess], steps: int
+) -> None:
+    """Advance monotonic clock in healthy PCM-fed steps below watchdog."""
+    for _ in range(steps):
+        spawned[-1].push_pcm(PCM_BLOCK)
+        await asyncio.sleep(0.01)
+        clock.offset += 0.1
+        await asyncio.sleep(0.02)
+
+
+async def _verify_stable_fallback_then_recovery(
+    engine: StreamEngine,
+    clock: _Clock,
+    spawned: list[FakeProcess],
+    feed_xml: list[str],
+) -> None:
+    """Assert retries do not respawn fallback worker, then recover on new ep."""
+    st = await engine.get_status()
+    assert st.on_fallback is True and st.active_source_id == "br3_live"
+    initial_spawns = len(spawned)
+    await _advance_healthy(clock, spawned, 5)
+    assert len(spawned) == initial_spawns
+    assert (await engine.get_status()).active_source_id == "br3_live"
+    feed_xml[0] = RSS_TWO_EPS
+    await _advance_healthy(clock, spawned, 4)
+    rec = await engine.get_status()
+    assert rec.on_fallback is False and rec.active_source_id == "ard_0630"
+    assert rec.current_title in ("Ep One", "Ep Two")

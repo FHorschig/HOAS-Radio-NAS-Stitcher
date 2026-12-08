@@ -1,6 +1,7 @@
 package com.fhorschig.radioprogram
 
 import com.fhorschig.radioprogram.i18n.Strings
+import com.fhorschig.radioprogram.playback.PlaybackEngine
 import com.fhorschig.radioprogram.playback.PlaybackUiState
 import com.fhorschig.radioprogram.playback.RadioPlaybackService
 import com.fhorschig.radioprogram.playback.UiStreamState
@@ -121,5 +122,21 @@ class PlaybackUiStateTest {
         assertEquals("Pause", Strings.en.pause)
         assertEquals("Paused", Strings.en.statusPaused)
         assertEquals("Skip", Strings.en.skip)
+    }
+
+    @Test
+    fun fallbackRetryDelayUsesLongerIntervalForEmptyPodcast() {
+        assertEquals(
+            PlaybackEngine.EMPTY_PRIMARY_RETRY_MS,
+            PlaybackEngine.fallbackRetryDelayMs("no_eligible_episodes", null),
+        )
+        assertEquals(
+            PlaybackEngine.FALLBACK_RETRY_MS,
+            PlaybackEngine.fallbackRetryDelayMs(null, "rss_fetch_failed"),
+        )
+        assertEquals(
+            PlaybackEngine.FALLBACK_RETRY_MS,
+            PlaybackEngine.fallbackRetryDelayMs("no_eligible_episodes", "rss_fetch_failed"),
+        )
     }
 }

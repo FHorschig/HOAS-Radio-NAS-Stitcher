@@ -199,6 +199,36 @@ class RadioCoreEngineTest {
                 sourceErrors = emptyMap(),
             ).item!!
             assertTrue(afterSkip.onFallback)
+
+            // Fallback recovery probe returns null while primary podcast stays empty
+            val stillEmpty = core.resolvePrimaryRecovery(
+                nowIso = "2026-04-06T08:17:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf("ard_0630" to listOf(ep)),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            )
+            assertEquals(null, stillEmpty.item)
+            assertEquals("no_eligible_episodes", stillEmpty.statusNoteCode)
+
+            // Once a new episode arrives, recovery returns it with onFallback = false
+            val newEp = EpisodeInfo(
+                guid = "ep-resume-2",
+                title = "0630 Follow-up",
+                url = "https://cdn.example.com/0630-2.mp3",
+                publishedAt = "2026-04-06T08:16:00+02:00",
+                durationSec = 420.0,
+            )
+            val recovered = core.resolvePrimaryRecovery(
+                nowIso = "2026-04-06T08:18:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf("ard_0630" to listOf(ep, newEp)),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertFalse(recovered.onFallback)
+            assertEquals("ard_0630", recovered.source.id)
+            assertEquals("https://cdn.example.com/0630-2.mp3", recovered.mediaTarget)
         } finally {
             dbFile.delete()
         }

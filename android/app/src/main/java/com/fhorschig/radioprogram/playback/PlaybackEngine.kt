@@ -110,10 +110,18 @@ class PlaybackEngine(
     companion object {
         private const val TAG = "PlaybackEngine"
         private const val OVERRUN_CAP_SEC = 1800.0
-        private const val FALLBACK_RETRY_MS = 30_000L
+        internal const val FALLBACK_RETRY_MS = 30_000L
+        internal const val EMPTY_PRIMARY_RETRY_MS = 120_000L
         private const val SILENT_RETRY_MS = 5_000L
         private const val RADIO_HEARTBEAT_SEC = 30.0
         private const val PODCAST_PROGRESS_FLUSH_SEC = 5.0
+
+        internal fun fallbackRetryDelayMs(statusNoteCode: String?, errorCode: String?): Long =
+            if (statusNoteCode == "no_eligible_episodes" && errorCode == null) {
+                EMPTY_PRIMARY_RETRY_MS
+            } else {
+                FALLBACK_RETRY_MS
+            }
     }
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -443,9 +451,11 @@ class PlaybackEngine(
         }
 
         val retryDue = cur.onFallback && nextRetryAtMs > 0L && nowMs >= nextRetryAtMs
-        if (needsSwitch || retryDue) {
+        if (needsSwitch) {
             core.clearFailedSources()
             switchToPlanned(crossfade = true)
+        } else if (retryDue) {
+            tryRecoverFromFallback()
         }
     }
 
@@ -468,7 +478,7 @@ class PlaybackEngine(
 
     private fun isOverrunningPodcast(cur: PlaybackItem, nowMs: Long): Boolean {
         val sm = cur.slotMatch ?: return false
-        if (cur.source.sourceType != SourceType.PODCAST || !sm.slot.endOnEpisodeConclude) {
+        if (cur.onFallback || cur.source.sourceType != SourceType.PODCAST || !sm.slot.endOnEpisodeConclude) {
             return false
         }
         val winEnd = runCatching { ZonedDateTime.parse(sm.windowEnd) }.getOrNull() ?: return false
@@ -614,7 +624,7 @@ class PlaybackEngine(
             return
         }
         cur.slotMatch?.let { sm ->
-            if (cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
+            if (!cur.onFallback && cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
                 withContext(Dispatchers.IO) {
                     core.markSlotCompleted(prog.id, sm.slot.id, sm.windowStart)
                 }
@@ -651,6 +661,39 @@ class PlaybackEngine(
                 )
             }
             applyDecision(dec, crossfade = crossfade)
+        } finally {
+            switchLock = false
+        }
+    }
+
+    private suspend fun tryRecoverFromFallback() {
+        if (switchLock) return
+        switchLock = true
+        try {
+            syncActiveProgramMeta()
+            val env = gatherEnv(includeAllSources = false)
+            val dec = withContext(Dispatchers.IO) {
+                core.resolvePrimaryRecovery(
+                    nowIso = nowIso(),
+                    filesBySource = env.filesBySource,
+                    episodesBySource = env.episodesBySource,
+                    durations = env.durations,
+                    sourceErrors = env.sourceErrors,
+                )
+            }
+            if (dec.item != null) {
+                applyDecision(dec, crossfade = true)
+            } else {
+                nextRetryAtMs = System.currentTimeMillis() + fallbackRetryDelayMs(
+                    dec.statusNoteCode,
+                    dec.errorCode,
+                )
+                _uiState.value = _uiState.value.copy(
+                    statusNoteCode = dec.statusNoteCode ?: _uiState.value.statusNoteCode,
+                    errorCode = dec.errorCode,
+                    errorDetail = dec.errorDetail,
+                )
+            }
         } finally {
             switchLock = false
         }
@@ -701,7 +744,11 @@ class PlaybackEngine(
         historyRecorded = false
         lastRadioHeartbeatSec = 0.0
         lastPodcastProgressFlushSec = item.resumePositionSec
-        nextRetryAtMs = if (item.onFallback) System.currentTimeMillis() + FALLBACK_RETRY_MS else 0L
+        nextRetryAtMs = if (item.onFallback) {
+            System.currentTimeMillis() + fallbackRetryDelayMs(dec.statusNoteCode, dec.errorCode)
+        } else {
+            0L
+        }
 
         if (item.source.sourceType == SourceType.RADIO && prog != null) {
             radioHistoryRowId = withContext(Dispatchers.IO) {

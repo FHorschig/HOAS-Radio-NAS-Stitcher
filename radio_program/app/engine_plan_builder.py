@@ -43,6 +43,7 @@ class SlotEvalState:
     had_error: bool = False
     error_code: str | None = None
     error_detail: str | None = None
+    allow_fallback: bool = True
 
     def record_error(self, code: str | None, detail: str | None) -> None:
         """Record a source evaluation or startup error."""

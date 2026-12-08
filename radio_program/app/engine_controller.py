@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from app import engine_actions
 from app.engine_actions import ClockPair, ControllerDeps
 from app.engine_resolve import PlanOutcome, PlaybackPlanner
@@ -46,10 +48,7 @@ class PlaybackController:
         await self._evaluate_running(program, self.active, mono)
 
     async def _evaluate_running(
-        self,
-        program: ProgramDetail,
-        active: ActivePlayback,
-        mono: float,
+        self, program: ProgramDetail, active: ActivePlayback, mono: float
     ) -> None:
         """Check PCM arrival, history ticks, worker health, and schedule."""
         if active.worker.has_pcm and self.state != "playing":
@@ -61,9 +60,7 @@ class PlaybackController:
             await self._check_schedule(program, active, mono)
 
     async def _check_worker_health(
-        self,
-        program: ProgramDetail,
-        active: ActivePlayback,
+        self, program: ProgramDetail, active: ActivePlayback
     ) -> bool:
         """Handle stall watchdog or EOF; return True if handled."""
         if active.worker.is_stalled(self._deps.cfg.watchdog_sec):
@@ -75,27 +72,39 @@ class PlaybackController:
         return False
 
     async def _check_schedule(
-        self,
-        program: ProgramDetail,
-        active: ActivePlayback,
-        mono: float,
+        self, program: ProgramDetail, active: ActivePlayback, mono: float
     ) -> None:
         """Switch tracks if schedule window changed or fallback retry is due."""
         now = self._deps.clocks.now_fn()
-        cap = self._deps.cfg.retries.overrun_cap_sec
-        if is_overrunning_podcast(active, now, mono, cap):
+        if is_overrunning_podcast(
+            active, now, mono, self._deps.cfg.retries.overrun_cap_sec
+        ):
             return
-        skipped = self.runtime.skipped_for(program.id)
-        if needs_schedule_switch(active, program, now, skipped) or (
-            should_retry_recovery(active, self.runtime, mono)
+        if needs_schedule_switch(
+            active, program, now, self.runtime.skipped_for(program.id)
         ):
             self.runtime.failed_sources.clear()
             await self.switch_to_planned(program, crossfade=True)
+        elif should_retry_recovery(active, self.runtime, mono):
+            await self._retry_recovery(program, now, mono)
+
+    async def _retry_recovery(
+        self, program: ProgramDetail, now: datetime, mono: float
+    ) -> None:
+        """Probe primary source; only switch if it actually became playable."""
+        out = await self._deps.planner.resolve_primary(
+            program, now, self.runtime.skipped_for(program.id)
+        )
+        if out.plan is not None:
+            self.runtime.failed_sources.clear()
+            await self._apply_outcome(program, out, crossfade=True)
+            return
+        engine_actions.record_recovery_miss(
+            self.runtime, program.id, out, mono, self._deps.cfg
+        )
 
     async def _handle_eof(
-        self,
-        program: ProgramDetail,
-        active: ActivePlayback,
+        self, program: ProgramDetail, active: ActivePlayback
     ) -> None:
         """Advance track/episode on clean EOF or treat dirty EOF as failure."""
         if not active.worker.clean_eof:
@@ -106,9 +115,7 @@ class PlaybackController:
         await self._advance_after_eof(program, active)
 
     async def _advance_after_eof(
-        self,
-        program: ProgramDetail,
-        active: ActivePlayback,
+        self, program: ProgramDetail, active: ActivePlayback
     ) -> None:
         """Handle post-EOF transition for podcast slots or NAS file sources."""
         plan = active.plan
@@ -123,10 +130,7 @@ class PlaybackController:
         await self.switch_to_planned(program, crossfade=True)
 
     async def _handle_failure(
-        self,
-        program: ProgramDetail,
-        active: ActivePlayback,
-        error_code: str,
+        self, program: ProgramDetail, active: ActivePlayback, error_code: str
     ) -> None:
         """Record failure, apply 3-error NAS threshold, and switch/fallback."""
         engine_actions.record_worker_failure(self.runtime, active, error_code)
@@ -146,9 +150,7 @@ class PlaybackController:
         await self.switch_to_planned(program, crossfade=False)
 
     async def switch_to_planned(
-        self,
-        program: ProgramDetail,
-        crossfade: bool,
+        self, program: ProgramDetail, crossfade: bool
     ) -> None:
         """Resolve next TrackPlan via PlaybackPlanner and activate it."""
         out = await self._deps.planner.resolve_next(
@@ -160,10 +162,7 @@ class PlaybackController:
         await self._apply_outcome(program, out, crossfade=crossfade)
 
     async def _apply_outcome(
-        self,
-        program: ProgramDetail,
-        outcome: PlanOutcome,
-        crossfade: bool,
+        self, program: ProgramDetail, outcome: PlanOutcome, crossfade: bool
     ) -> None:
         """Apply PlanOutcome: mark completed slot, set notes/errors, start."""
         mono = self._deps.clocks.mono_fn()
@@ -188,10 +187,7 @@ class PlaybackController:
         schedule_next_retry(self.runtime, None, mono, self._deps.cfg)
 
     async def _start_plan(
-        self,
-        program: ProgramDetail,
-        plan: TrackPlan,
-        crossfade: bool,
+        self, program: ProgramDetail, plan: TrackPlan, crossfade: bool
     ) -> None:
         """Spawn InputWorker for plan and crossfade from previous worker."""
         old, self.active = self.active, None

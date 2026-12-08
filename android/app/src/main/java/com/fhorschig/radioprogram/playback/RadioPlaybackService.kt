@@ -88,13 +88,21 @@ class RadioPlaybackService : Service() {
             }
         }
         mediaSession = MediaSession.Builder(this, sessionPlayer).build()
+        var lastPostedKey: String? = null
         observeJob = serviceScope.launch {
             engine.uiState.collectLatest { state ->
                 if (state.isActive) {
-                    runCatching {
-                        val nm = getSystemService(NotificationManager::class.java)
-                        nm?.notify(NOTIFICATION_ID, buildNotification(state))
+                    val (title, subtitle) = formatNotificationText(state)
+                    val key = "$title|$subtitle|${state.activeProgramName}|${state.isPaused}"
+                    if (key != lastPostedKey) {
+                        lastPostedKey = key
+                        runCatching {
+                            val nm = getSystemService(NotificationManager::class.java)
+                            nm?.notify(NOTIFICATION_ID, buildNotification(state))
+                        }
                     }
+                } else {
+                    lastPostedKey = null
                 }
             }
         }
