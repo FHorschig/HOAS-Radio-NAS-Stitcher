@@ -1,9 +1,9 @@
 {
-  "versionCode": 12,
-  "versionName": "1.0.11",
-  "apkFile": "RadioProgram-v1.0.11-debug.apk",
-  "sha256": "d5f1fbc8f6d8123acce38da3cd9deb760ee2fe305cea772306f41688ddbb2331",
-  "sizeBytes": 33662212,
-  "commit": "1bf42e3",
-  "notes": "Redesigns default/fallback and slot source selection across HAOS and Android: search & add sources into a drag-and-drop priority list where the topmost source is Default and entries below cascade as Fallback."
+  "versionCode": 13,
+  "versionName": "1.0.12",
+  "apkFile": "RadioProgram-v1.0.12-debug.apk",
+  "sha256": "66a18b3267f3a8071b6934f52d695c98d01f87e49a082e0687af5661e59aa2b1",
+  "sizeBytes": 34362291,
+  "commit": "d510c19",
+  "notes": "Adds custom stitched green & blue fabric radio logo as the Android adaptive/legacy launcher icon, TopAppBar emblem, HAOS add-on icon/logo, and Web UI favicon/header logo."
 }
