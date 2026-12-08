@@ -1,9 +1,9 @@
 {
-  "versionCode": 8,
-  "versionName": "1.0.7",
-  "apkFile": "RadioProgram-v1.0.7-debug.apk",
-  "sha256": "c09e352cee9440e0e280988c6a63d28da3be338990f1dfbbc85fa913c2249e0a",
-  "sizeBytes": 33216984,
-  "commit": "01f797f",
-  "notes": "In-app GitHub update checker, SHA-256 verified APK downloader, and package installer."
+  "versionCode": 9,
+  "versionName": "1.0.8",
+  "apkFile": "RadioProgram-v1.0.8-debug.apk",
+  "sha256": "fc70b296949072e7fbfe0234a58aaca1616215d4f5145a1d36649041ad9740bb",
+  "sizeBytes": 33217004,
+  "commit": "4652dbc",
+  "notes": "Adds ExoPlayer WAKE_LOCK + WAKE_MODE_NETWORK for uninterrupted screen-off playback, exponential backoff and reachability checks before interrupting fallback songs, switchLock on EOF/skip, and 3-track local file retry."
 }

@@ -2,13 +2,12 @@
 
 Standalone native Android app (Kotlin + Jetpack Compose + Media3 + Storage Access Framework) backed by the shared Rust UniFFI core (`libradio_core.so` for `arm64-v8a` and `x86_64`).
 
-- **Version:** `1.0.7` (versionCode `8`) — adds in-app Update button in the top bar that checks `latest.json` on `android-apk`, downloads newer APKs with progress + SHA-256 verification, and launches the Android installer (supports private-repo read-only GitHub PAT or browser fallback)
-- **Built from commit:** `01f797f` (`main`)
-- **File:** [`RadioProgram-v1.0.7-debug.apk`](./RadioProgram-v1.0.7-debug.apk) (32 MB, debug-signed for sideloading)
+- **Version:** `1.0.8` (versionCode `9`) — adds `WAKE_LOCK` + `ExoPlayer.setWakeMode(C.WAKE_MODE_NETWORK)` so screen-off doesn't pause/cut playback, guards fallback recovery with reachability checks & exponential backoff (30 s → 5 min) so broken primary streams don't interrupt playing songs, adds `switchLock` around EOF/skip, and retries up to 3 local tracks before folder failover
+- **Built from commit:** `4652dbc` (`main`)
+- **File:** [`RadioProgram-v1.0.8-debug.apk`](./RadioProgram-v1.0.8-debug.apk) (32 MB, debug-signed for sideloading)
 - **Manifest:** [`latest.json`](./latest.json)
-- **SHA-256:** `c09e352cee9440e0e280988c6a63d28da3be338990f1dfbbc85fa913c2249e0a`
+- **SHA-256:** `fc70b296949072e7fbfe0234a58aaca1616215d4f5145a1d36649041ad9740bb`
 
 ## Install / Update
-1. Download `RadioProgram-v1.0.7-debug.apk` directly on your Android device (click the file → **Download raw file**), or install over USB via `adb install -r RadioProgram-v1.0.7-debug.apk`.
-2. Allow **Install unknown apps** when prompted (upgrades cleanly over v1.0.6 without losing your saved programs/sources).
-3. From v1.0.7 onward, tap the **Update** icon in the top bar to check and install newer releases directly from inside the app.
+1. If you already have v1.0.7 installed, tap the **Update** icon in the top bar to download and install v1.0.8 directly.
+2. Otherwise download `RadioProgram-v1.0.8-debug.apk` directly on your Android device (click the file → **Download raw file**), or install over USB via `adb install -r RadioProgram-v1.0.8-debug.apk`.
