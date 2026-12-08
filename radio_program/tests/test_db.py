@@ -143,3 +143,32 @@ def test_history_and_votes_are_per_program(tmp_path: Path) -> None:
     assert len(hist.radio) == 1
     assert hist.music[0].play_count == EXPECTED_TWO
     assert db.history.get_played_guids(prog.id, "ard_0630") == {"guid-1"}
+
+
+def test_program_sources_order_backfill_and_in_use(tmp_path: Path) -> None:
+    """Multi-source list persists order, blocks delete, and backfills."""
+    db_path = tmp_path / "radio.db"
+    db = Database(db_path)
+    extra = db.create_source(
+        SourcePayload(name="B3", type="radio", url="https://ex.com/b3.mp3")
+    )
+    prog = db.create_program(
+        ProgramCreate(
+            name="Cascade",
+            source_ids=["antenne_bayern", "br3_live", extra.id],
+        )
+    )
+    assert prog.source_ids == ["antenne_bayern", "br3_live", extra.id]
+    with pytest.raises(ApiError) as exc_info:
+        db.delete_source(extra.id)
+    assert exc_info.value.code == "source_in_use"
+    with db._connect() as conn:  # pylint: disable=protected-access
+        conn.execute(
+            "DELETE FROM program_sources WHERE program_id = ?", (prog.id,)
+        )
+    reopened = Database(db_path)
+    assert reopened.get_program(prog.id).source_ids == [
+        "antenne_bayern",
+        "br3_live",
+    ]
+    reopened.delete_source(extra.id)

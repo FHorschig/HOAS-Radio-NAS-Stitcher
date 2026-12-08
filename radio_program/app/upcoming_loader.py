@@ -51,8 +51,8 @@ class FetchedInputs:
 
 
 def needed_source_ids(program: ProgramDetail) -> set[str]:
-    """Collect source IDs referenced by defaults and enabled slots."""
-    ids = {program.default_source_id, program.fallback_source_id}
+    """Collect source IDs referenced by program chain and enabled slots."""
+    ids = set(program.effective_source_ids())
     for slot in program.slots:
         if slot.enabled:
             ids.update(slot.source_ids)

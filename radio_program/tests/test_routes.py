@@ -253,3 +253,36 @@ async def test_ingress_config_export_and_import_dedup(tmp_path: Path) -> None:
                 and body["sources_deduplicated"] >= 1
                 and body["programs_updated"] >= 1
             )
+
+
+async def test_ingress_program_multi_source_priority_list(
+    tmp_path: Path,
+) -> None:
+    """POST and PUT /api/programs persist ordered 3-source lists."""
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+    ) as http_client:
+        svc, _ = _build_test_services(tmp_path, http_client, [])
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_ingress_app(svc)),
+            base_url="http://test",
+        ) as client:
+            chain = ["nas_default", "antenne_bayern", "br3_live"]
+            created = await client.post(
+                "/api/programs", json={"name": "Multi", "source_ids": chain}
+            )
+            assert created.status_code == HTTP_CREATED
+            assert created.json()["source_ids"] == chain
+            reordered = ["br3_live", "antenne_bayern", "nas_default"]
+            upd = await client.put(
+                f"/api/programs/{created.json()['id']}",
+                json={"name": "Multi", "source_ids": reordered},
+            )
+            body = upd.json()
+            assert (
+                upd.status_code == HTTP_OK and body["source_ids"] == reordered
+            )
+            assert (
+                body["default_source_id"] == "br3_live"
+                and body["fallback_source_id"] == "antenne_bayern"
+            )

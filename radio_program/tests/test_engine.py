@@ -326,9 +326,9 @@ async def _advance_healthy(
     """Advance monotonic clock in healthy PCM-fed steps below watchdog."""
     for _ in range(steps):
         spawned[-1].push_pcm(PCM_BLOCK)
-        await asyncio.sleep(0.01)
-        clock.offset += 0.1
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.015)
+        clock.offset += 0.05
+        await asyncio.sleep(0.015)
 
 
 async def _verify_stable_fallback_then_recovery(
@@ -341,11 +341,39 @@ async def _verify_stable_fallback_then_recovery(
     st = await engine.get_status()
     assert st.on_fallback is True and st.active_source_id == "br3_live"
     initial_spawns = len(spawned)
-    await _advance_healthy(clock, spawned, 5)
+    await _advance_healthy(clock, spawned, 10)
     assert len(spawned) == initial_spawns
     assert (await engine.get_status()).active_source_id == "br3_live"
     feed_xml[0] = RSS_TWO_EPS
-    await _advance_healthy(clock, spawned, 4)
+    await _advance_healthy(clock, spawned, 8)
     rec = await engine.get_status()
     assert rec.on_fallback is False and rec.active_source_id == "ard_0630"
     assert rec.current_title in ("Ep One", "Ep Two")
+
+
+async def test_three_source_fallback_cascade(tmp_path: Path) -> None:
+    """Stalling S0 then S1 cascades through to S2 cleanly."""
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+    tr = httpx.MockTransport(
+        lambda _r: httpx.Response(200, text="https://br.de/live.mp3\n")
+    )
+    async with httpx.AsyncClient(transport=tr) as client:
+        db, engine = _make_engine(
+            tmp_path, client, _make_pcm_factory([], True), clock
+        )
+        db.update_program(
+            "standardprogramm",
+            ProgramUpdate(
+                name="Standardprogramm",
+                source_ids=["antenne_bayern", "br24_live", "br3_live"],
+            ),
+        )
+        gen = await _start_stream(engine)
+        clock.offset += 0.2
+        await asyncio.sleep(0.04)
+        assert (await engine.get_status()).active_source_id == "br24_live"
+        clock.offset += 0.2
+        await asyncio.sleep(0.04)
+        st = await engine.get_status()
+        assert st.on_fallback is True and st.active_source_id == "br3_live"
+        await _close_stream(engine, gen)

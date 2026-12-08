@@ -147,13 +147,50 @@ class ProgramSlot(ProgramSlotInput):
     id: str  # type: ignore[assignment]
 
 
+def _from_legacy_pair(
+    default_id: str, fallback_id: str
+) -> tuple[list[str], str, str]:
+    """Build ordered source list from default_source_id/fallback_source_id."""
+    if not default_id:
+        raise ValueError("At least one program source is required")
+    fb_id = fallback_id or default_id
+    ids = [default_id, fb_id] if fb_id != default_id else [default_id]
+    return ids, default_id, fb_id
+
+
+def _reconcile_program_sources(
+    source_ids: list[str],
+    default_id: str,
+    fallback_id: str,
+) -> tuple[list[str], str, str]:
+    """Normalize source_ids or synthesize from default/fallback IDs."""
+    if not source_ids:
+        return _from_legacy_pair(default_id, fallback_id)
+    if len(set(source_ids)) != len(source_ids):
+        raise ValueError("source_ids must be unique")
+    fb = source_ids[1] if len(source_ids) > 1 else source_ids[0]
+    return list(source_ids), source_ids[0], fb
+
+
 class ProgramCreate(BaseModel):
     """Request body for creating a new program."""
 
     name: str = Field(min_length=1, max_length=120)
-    default_source_id: str
-    fallback_source_id: str
+    default_source_id: str = ""
+    fallback_source_id: str = ""
+    source_ids: list[str] = Field(default_factory=list)
     crossfade_ms: int = Field(default=500, ge=0, le=5000)
+
+    @model_validator(mode="after")
+    def check_sources(self) -> "ProgramCreate":
+        """Reconcile ordered source_ids with legacy default/fallback IDs."""
+        ids, def_id, fb_id = _reconcile_program_sources(
+            self.source_ids, self.default_source_id, self.fallback_source_id
+        )
+        self.source_ids = ids
+        self.default_source_id = def_id
+        self.fallback_source_id = fb_id
+        return self
 
 
 class ProgramUpdate(ProgramCreate):
@@ -169,6 +206,7 @@ class ProgramSummary(BaseModel):
     name: str
     default_source_id: str
     fallback_source_id: str
+    source_ids: list[str] = Field(default_factory=list)
     crossfade_ms: int
     slot_count: int
 
@@ -180,7 +218,25 @@ class ProgramDetail(BaseModel):
     name: str
     default_source_id: str
     fallback_source_id: str
+    source_ids: list[str] = Field(default_factory=list)
     crossfade_ms: int
     created_at: str
     updated_at: str
     slots: list[ProgramSlot]
+
+    def effective_source_ids(self) -> list[str]:
+        """Return ordered priority list matching default/fallback fields."""
+        if self.source_ids and self.source_ids[0] == self.default_source_id:
+            return list(self.source_ids)
+        out = [self.default_source_id] if self.default_source_id else []
+        extras = self.source_ids or (
+            [self.fallback_source_id] if self.fallback_source_id else []
+        )
+        return out + [s for s in extras if s and s not in out]
+
+    def fallback_source_ids(self) -> list[str]:
+        """Return ordered fallback chain for failed scheduled slots."""
+        all_ids = self.effective_source_ids()
+        if len(all_ids) <= 1:
+            return all_ids
+        return [*all_ids[1:], all_ids[0]]

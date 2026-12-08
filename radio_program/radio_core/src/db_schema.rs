@@ -34,6 +34,14 @@ CREATE TABLE IF NOT EXISTS programs (
     updated_at         TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS program_sources (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+    source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    position   INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (program_id, source_id)
+);
+
 CREATE TABLE IF NOT EXISTS program_slots (
     id                      TEXT PRIMARY KEY,
     program_id              TEXT NOT NULL

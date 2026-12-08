@@ -150,4 +150,11 @@ export const EN = {
   import_summary:
     "Imported: +{sc} sources ({sd} dedup, {sl} local skipped), " +
     "+{pc} / ~{pu} programs",
+  program_sources: "Program Sources & Fallback Order",
+  program_sources_hint:
+    "Top source is Default; entries below act as Fallback order. " +
+    "Drag to reorder.",
+  default_badge: "Default",
+  fallback_n: "Fallback {n}",
+  drag_to_reorder: "Drag to reorder",
 };

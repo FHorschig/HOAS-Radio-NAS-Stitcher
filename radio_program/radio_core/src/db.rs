@@ -7,8 +7,9 @@ use uuid::Uuid;
 
 use crate::db_history;
 use crate::db_queries::{
-    backfill_seed_urls, ensure_sources_exist, fetch_program_detail_conn, fetch_source_conn,
-    is_constraint_err, open_connection, row_to_source, seed_if_empty, utc_now_iso,
+    backfill_program_sources, backfill_seed_urls, ensure_sources_exist, fetch_program_detail_conn,
+    fetch_program_sources, fetch_source_conn, is_constraint_err, normalize_program_sources,
+    open_connection, replace_program_sources, row_to_source, seed_if_empty, utc_now_iso,
     validate_slot_input, validate_source_input,
 };
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
@@ -50,6 +51,7 @@ impl RadioDb {
         let now = utc_now_iso();
         seed_if_empty(&conn, &now)?;
         backfill_seed_urls(&conn, &now)?;
+        backfill_program_sources(&conn)?;
         Ok(())
     }
 }
@@ -204,18 +206,29 @@ impl RadioDb {
              GROUP BY p.id ORDER BY p.created_at ASC, p.name ASC",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(ProgramSummary {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                default_source_id: r.get(2)?,
-                fallback_source_id: r.get(3)?,
-                crossfade_ms: r.get(4)?,
-                slot_count: r.get(5)?,
-            })
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i32>(4)?,
+                r.get::<_, i32>(5)?,
+            ))
         })?;
         let mut programs = Vec::new();
         for item in rows {
-            programs.push(item?);
+            let (id, name, default_source_id, fallback_source_id, crossfade_ms, slot_count) = item?;
+            let source_ids =
+                fetch_program_sources(&conn, &id, &default_source_id, &fallback_source_id)?;
+            programs.push(ProgramSummary {
+                id,
+                name,
+                default_source_id,
+                fallback_source_id,
+                source_ids,
+                crossfade_ms,
+                slot_count,
+            });
         }
         let active_id: Option<String> = conn
             .query_row(
@@ -268,31 +281,35 @@ impl RadioDb {
                 "crossfade_ms must be in 0..=10000",
             ));
         }
+        let normalized = normalize_program_sources(&input.source_ids)?;
+        let default_source_id = normalized[0].clone();
+        let fallback_source_id = normalized
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| default_source_id.clone());
+
         let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
-        ensure_sources_exist(
-            &conn,
-            &[
-                input.default_source_id.clone(),
-                input.fallback_source_id.clone(),
-            ],
-        )?;
+        let mut conn = open_connection(&self.path)?;
+        let tx = conn.transaction()?;
+        ensure_sources_exist(&tx, &normalized)?;
         let prog_id = Uuid::new_v4().to_string();
         let now = utc_now_iso();
-        conn.execute(
+        tx.execute(
             "INSERT INTO programs (id, name, default_source_id, \
              fallback_source_id, crossfade_ms, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 prog_id,
                 input.name.trim(),
-                input.default_source_id,
-                input.fallback_source_id,
+                default_source_id,
+                fallback_source_id,
                 input.crossfade_ms,
                 now,
                 now
             ],
         )?;
+        replace_program_sources(&tx, &prog_id, &normalized)?;
+        tx.commit()?;
         fetch_program_detail_conn(&conn, &prog_id)?.ok_or_else(|| CoreError::Db {
             detail: "Insert program failed".to_string(),
         })
@@ -315,10 +332,13 @@ impl RadioDb {
                 "crossfade_ms must be in 0..=10000",
             ));
         }
-        let mut refs = vec![
-            input.default_source_id.clone(),
-            input.fallback_source_id.clone(),
-        ];
+        let normalized = normalize_program_sources(&input.source_ids)?;
+        let default_source_id = normalized[0].clone();
+        let fallback_source_id = normalized
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| default_source_id.clone());
+        let mut refs = normalized.clone();
         for slot in &input.slots {
             validate_slot_input(slot)?;
             refs.extend(slot.source_ids.iter().cloned());
@@ -335,8 +355,8 @@ impl RadioDb {
              WHERE id = ?6",
             params![
                 input.name.trim(),
-                input.default_source_id,
-                input.fallback_source_id,
+                default_source_id,
+                fallback_source_id,
                 input.crossfade_ms,
                 now,
                 program_id
@@ -345,6 +365,7 @@ impl RadioDb {
         if changed == 0 {
             return Err(CoreError::not_found("program_not_found", program_id));
         }
+        replace_program_sources(&tx, &program_id, &normalized)?;
         tx.execute(
             "DELETE FROM program_slots WHERE program_id = ?1",
             params![program_id],
@@ -681,18 +702,17 @@ mod tests {
         let p2 = db
             .create_program(ProgramCreateInput {
                 name: "Evening".into(),
-                default_source_id: "nas_default".into(),
-                fallback_source_id: "br3_live".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
                 crossfade_ms: 800,
             })
             .unwrap();
+        assert_eq!(p2.source_ids, vec!["nas_default", "br3_live"]);
         let updated = db
             .update_program(
                 p2.id.clone(),
                 ProgramUpdateInput {
                     name: "Evening v2".into(),
-                    default_source_id: "nas_default".into(),
-                    fallback_source_id: "br3_live".into(),
+                    source_ids: vec!["nas_default".into(), "br3_live".into()],
                     crossfade_ms: 1000,
                     slots: vec![ProgramSlotInput {
                         id: Some("slot-1".into()),
@@ -766,6 +786,71 @@ mod tests {
         assert_eq!(db.get_active_program_id().unwrap(), "standardprogramm");
         db.delete_source(custom.id).unwrap();
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn program_sources_preserve_order_backfill_and_block_delete() {
+        let (path, db) = temp_db("prog_sources");
+        let s3 = db
+            .create_source(SourceInput {
+                name: "Backup Three".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://example.com/backup3.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+            })
+            .unwrap();
+
+        let created = db
+            .create_program(ProgramCreateInput {
+                name: "Cascade".into(),
+                source_ids: vec![
+                    "antenne_bayern".into(),
+                    "br3_live".into(),
+                    s3.id.clone(),
+                    "br3_live".into(),
+                ],
+                crossfade_ms: 400,
+            })
+            .unwrap();
+        assert_eq!(
+            created.source_ids,
+            vec!["antenne_bayern", "br3_live", s3.id.as_str()]
+        );
+        assert_eq!(created.default_source_id, "antenne_bayern");
+        assert_eq!(created.fallback_source_id, "br3_live");
+
+        // 3rd source in chain cannot be deleted while referenced
+        assert!(matches!(
+            db.delete_source(s3.id.clone()).unwrap_err(),
+            CoreError::InUse { .. }
+        ));
+
+        let listed = db.list_programs().unwrap();
+        let summary = listed
+            .programs
+            .into_iter()
+            .find(|p| p.id == created.id)
+            .unwrap();
+        assert_eq!(summary.source_ids, created.source_ids);
+
+        // Simulated legacy row without program_sources gets backfilled on reopen
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "DELETE FROM program_sources WHERE program_id = ?1",
+            params![created.id],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        let migrated = reopened.get_program(created.id).unwrap();
+        assert_eq!(migrated.source_ids, vec!["antenne_bayern", "br3_live"]);
+
+        // Now s3 is no longer referenced and can be deleted cleanly
+        reopened.delete_source(s3.id).unwrap();
         let _ = std::fs::remove_file(path);
     }
 }

@@ -143,3 +143,26 @@ def test_open_ended_radio_projection() -> None:
     )
     assert cur is None and len(items) == OPEN_ENDED_COUNT
     assert items[0].ends_at is None
+
+
+def test_third_fallback_when_first_two_empty() -> None:
+    """When default and first fallback are empty, projection uses 3rd."""
+    prog, picker, data = _simple_data()
+    empty_pod = make_source("pod", "podcast", url="https://ex.com/feed.xml")
+    data.sources["pod"] = empty_pod
+    data.peeked_decks["nas"] = []
+    cascade_prog = prog.model_copy(
+        update={
+            "default_source_id": "nas",
+            "fallback_source_id": "pod",
+            "source_ids": ["nas", "pod", "rad"],
+        }
+    )
+    now = berlin_dt(2026, 3, 2, 10, 0)
+    cur, items = project_upcoming(
+        ProjectionInput(
+            cascade_prog, picker, data, ProjectionRuntime(now, THIRTY, set())
+        )
+    )
+    assert cur is None and len(items) == OPEN_ENDED_COUNT
+    assert items[0].source_id == "rad" and items[0].on_fallback is True

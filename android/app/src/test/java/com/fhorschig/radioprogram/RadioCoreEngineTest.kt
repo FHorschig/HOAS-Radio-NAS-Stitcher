@@ -51,8 +51,7 @@ class RadioCoreEngineTest {
             val prog = core.createProgram(
                 ProgramCreateInput(
                     name = "Workday",
-                    defaultSourceId = createdSrc.id,
-                    fallbackSourceId = "br3_live",
+                    sourceIds = listOf(createdSrc.id, "br3_live"),
                     crossfadeMs = 600,
                 )
             )
@@ -60,8 +59,7 @@ class RadioCoreEngineTest {
                 prog.id,
                 ProgramUpdateInput(
                     name = "Workday v2",
-                    defaultSourceId = createdSrc.id,
-                    fallbackSourceId = "br3_live",
+                    sourceIds = listOf(createdSrc.id, "br3_live"),
                     crossfadeMs = 600,
                     slots = listOf(
                         ProgramSlotInput(
@@ -152,8 +150,7 @@ class RadioCoreEngineTest {
                 "standardprogramm",
                 ProgramUpdateInput(
                     name = "Standardprogramm",
-                    defaultSourceId = "ard_0630",
-                    fallbackSourceId = "br3_live",
+                    sourceIds = listOf("ard_0630", "br3_live"),
                     crossfadeMs = 500,
                     slots = emptyList(),
                 ),
@@ -296,8 +293,7 @@ class RadioCoreEngineTest {
             coreA.createProgram(
                 ProgramCreateInput(
                     name = "Evening",
-                    defaultSourceId = localSrc.id,
-                    fallbackSourceId = radioSrc.id,
+                    sourceIds = listOf(localSrc.id, radioSrc.id, "br3_live"),
                     crossfadeMs = 600,
                 )
             )
@@ -311,6 +307,11 @@ class RadioCoreEngineTest {
             assertEquals(1u, first.programsCreated)
             assertEquals(1u, first.programsUpdated)
 
+            val eveningSummary = coreB.listPrograms().programs.first { it.name == "Evening" }
+            assertEquals(3, eveningSummary.sourceIds.size)
+            assertEquals("nas_default", eveningSummary.sourceIds[0])
+            assertEquals("br3_live", eveningSummary.sourceIds[2])
+
             val second = coreB.importConfigJson(json)
             assertEquals(0u, second.sourcesCreated)
             assertTrue(second.sourcesDeduplicated >= 1u)
@@ -319,6 +320,48 @@ class RadioCoreEngineTest {
         } finally {
             dbFileA.delete()
             dbFileB.delete()
+        }
+    }
+
+    @Test
+    fun threeSourceFallbackCascadeWorksViaUniffi() {
+        val dbFile = File.createTempFile("radio_cascade_3_", ".db")
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 5u)
+            core.updateProgram(
+                "standardprogramm",
+                ProgramUpdateInput(
+                    name = "Standardprogramm",
+                    sourceIds = listOf("nas_default", "antenne_bayern", "br3_live"),
+                    crossfadeMs = 500,
+                    slots = emptyList(),
+                ),
+            )
+            val files = mapOf("nas_default" to listOf("song.mp3"))
+
+            core.markSourceFailed("nas_default")
+            val firstFb = core.resolveNextItem(
+                nowIso = "2026-04-06T08:00:00+02:00",
+                filesBySource = files,
+                episodesBySource = emptyMap(),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertEquals("antenne_bayern", firstFb.source.id)
+            assertTrue(firstFb.onFallback)
+
+            core.markSourceFailed("antenne_bayern")
+            val secondFb = core.resolveNextItem(
+                nowIso = "2026-04-06T08:01:00+02:00",
+                filesBySource = files,
+                episodesBySource = emptyMap(),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertEquals("br3_live", secondFb.source.id)
+            assertTrue(secondFb.onFallback)
+        } finally {
+            dbFile.delete()
         }
     }
 }

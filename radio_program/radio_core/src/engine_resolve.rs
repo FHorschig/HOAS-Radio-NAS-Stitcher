@@ -195,6 +195,70 @@ pub fn resolve_standalone_source(
     }
 }
 
+fn resolve_cascade(
+    db: &RadioDb,
+    picker: &TrackQueueManager,
+    program_id: &str,
+    candidates: Vec<(String, bool)>,
+    failed: &HashSet<String>,
+    slot_match: Option<SlotMatch>,
+    now_dt: DateTime<FixedOffset>,
+    env: &ResolveEnv<'_>,
+) -> NextPlayDecision {
+    let mut note: Option<String> = None;
+    let mut err_code: Option<String> = None;
+    let mut err_detail: Option<String> = None;
+    let mut skipped_any = false;
+
+    for (sid, on_fb) in candidates {
+        if failed.contains(&sid) {
+            skipped_any = true;
+            continue;
+        }
+        let out = resolve_standalone_source(
+            db,
+            picker,
+            program_id,
+            &sid,
+            on_fb,
+            slot_match.clone(),
+            now_dt,
+            env,
+        );
+        if out.item.is_some() {
+            return NextPlayDecision {
+                item: out.item,
+                completed_slot_key: None,
+                status_note_code: note.or(out.status_note_code),
+                error_code: err_code.or(out.error_code),
+                error_detail: err_detail.or(out.error_detail),
+            };
+        }
+        if note.is_none() {
+            note = out.status_note_code;
+        }
+        if err_code.is_none() {
+            err_code = out.error_code;
+            err_detail = out.error_detail;
+        } else if err_detail.is_none() {
+            err_detail = out.error_detail;
+        }
+    }
+
+    let final_err = if err_code.is_none() && note.is_none() && skipped_any {
+        Some("all_sources_failed".into())
+    } else {
+        err_code
+    };
+    NextPlayDecision {
+        item: None,
+        completed_slot_key: None,
+        status_note_code: note,
+        error_code: final_err,
+        error_detail: err_detail,
+    }
+}
+
 pub fn resolve_default_or_fallback(
     db: &RadioDb,
     picker: &TrackQueueManager,
@@ -203,45 +267,45 @@ pub fn resolve_default_or_fallback(
     now_dt: DateTime<FixedOffset>,
     env: &ResolveEnv<'_>,
 ) -> NextPlayDecision {
-    if !failed.contains(&program.default_source_id) {
-        let def_out = resolve_standalone_source(
-            db,
-            picker,
-            &program.id,
-            &program.default_source_id,
-            false,
-            None,
-            now_dt,
-            env,
-        );
-        if def_out.item.is_some() {
-            return def_out;
-        }
-        let fb_out = resolve_standalone_source(
-            db,
-            picker,
-            &program.id,
-            &program.fallback_source_id,
-            true,
-            None,
-            now_dt,
-            env,
-        );
-        return NextPlayDecision {
-            item: fb_out.item,
-            completed_slot_key: None,
-            status_note_code: def_out.status_note_code.or(fb_out.status_note_code),
-            error_code: def_out.error_code.or(fb_out.error_code),
-            error_detail: def_out.error_detail.or(fb_out.error_detail),
-        };
-    }
-    resolve_standalone_source(
+    let candidates: Vec<(String, bool)> = program
+        .effective_source_ids()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, sid)| (sid, idx > 0))
+        .collect();
+    resolve_cascade(
         db,
         picker,
         &program.id,
-        &program.fallback_source_id,
-        true,
+        candidates,
+        failed,
         None,
+        now_dt,
+        env,
+    )
+}
+
+pub fn resolve_slot_fallback(
+    db: &RadioDb,
+    picker: &TrackQueueManager,
+    program: &ProgramDetail,
+    failed: &HashSet<String>,
+    slot_match: &SlotMatch,
+    now_dt: DateTime<FixedOffset>,
+    env: &ResolveEnv<'_>,
+) -> NextPlayDecision {
+    let candidates: Vec<(String, bool)> = program
+        .fallback_source_ids()
+        .into_iter()
+        .map(|sid| (sid, true))
+        .collect();
+    resolve_cascade(
+        db,
+        picker,
+        &program.id,
+        candidates,
+        failed,
+        Some(slot_match.clone()),
         now_dt,
         env,
     )

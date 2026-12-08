@@ -138,6 +138,23 @@ def _row_to_slot(
     )
 
 
+def _program_sources(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+) -> list[str]:
+    """Fetch ordered source IDs belonging to a program."""
+    rows = conn.execute(
+        "SELECT source_id FROM program_sources "
+        "WHERE program_id = ? ORDER BY position ASC, id ASC",
+        (str(row["id"]),),
+    ).fetchall()
+    if rows:
+        return [str(r["source_id"]) for r in rows]
+    def_id = str(row["default_source_id"])
+    fb_id = str(row["fallback_source_id"])
+    return [def_id, fb_id] if fb_id and fb_id != def_id else [def_id]
+
+
 def fetch_program_detail(
     conn: sqlite3.Connection,
     program_id: str,
@@ -160,6 +177,7 @@ def fetch_program_detail(
         name=str(row["name"]),
         default_source_id=str(row["default_source_id"]),
         fallback_source_id=str(row["fallback_source_id"]),
+        source_ids=_program_sources(conn, row),
         crossfade_ms=int(row["crossfade_ms"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
@@ -168,14 +186,17 @@ def fetch_program_detail(
 
 
 def fetch_program_summaries(conn: sqlite3.Connection) -> list[ProgramSummary]:
-    """Fetch all programs with slot counts."""
+    """Fetch all programs with slot counts and ordered source lists."""
     rows = conn.execute(
         "SELECT p.id, p.name, p.default_source_id, p.fallback_source_id, "
         "p.crossfade_ms, COUNT(s.id) AS slot_count "
         "FROM programs p LEFT JOIN program_slots s ON s.program_id = p.id "
         "GROUP BY p.id ORDER BY p.created_at ASC, p.name ASC"
     ).fetchall()
-    return [ProgramSummary(**dict(row)) for row in rows]
+    return [
+        ProgramSummary(**dict(row), source_ids=_program_sources(conn, row))
+        for row in rows
+    ]
 
 
 def _insert_slot(

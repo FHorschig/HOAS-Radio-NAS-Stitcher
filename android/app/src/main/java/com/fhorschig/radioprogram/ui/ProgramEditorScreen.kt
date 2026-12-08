@@ -25,7 +25,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -85,15 +84,17 @@ fun ProgramEditorScreen(
     }
 
     var name by remember(program.id) { mutableStateOf(program.name) }
-    var defaultId by remember(program.id) { mutableStateOf(program.defaultSourceId) }
-    var fallbackId by remember(program.id) { mutableStateOf(program.fallbackSourceId) }
+    val programSources = remember(program.id) { mutableStateListOf<String>() }
     var crossfade by remember(program.id) { mutableStateOf(program.crossfadeMs.toString()) }
     val slots = remember(program.id) { mutableStateListOf<ProgramSlotInput>() }
 
     LaunchedEffect(program) {
         name = program.name
-        defaultId = program.defaultSourceId
-        fallbackId = program.fallbackSourceId
+        programSources.clear()
+        val initialSources = program.sourceIds.ifEmpty {
+            listOf(program.defaultSourceId, program.fallbackSourceId).distinct()
+        }
+        programSources.addAll(initialSources)
         crossfade = program.crossfadeMs.toString()
         slots.clear()
         program.slots.forEach { s ->
@@ -138,15 +139,14 @@ fun ProgramEditorScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Button(
-                    enabled = name.isNotBlank(),
+                    enabled = name.isNotBlank() && programSources.isNotEmpty(),
                     onClick = {
                         val ms = crossfade.toIntOrNull()?.coerceIn(0, 10_000) ?: 500
                         onSave(
                             program.id,
                             ProgramUpdateInput(
                                 name = name.trim(),
-                                defaultSourceId = defaultId,
-                                fallbackSourceId = fallbackId,
+                                sourceIds = programSources.toList(),
                                 crossfadeMs = ms,
                                 slots = slots.mapIndexed { idx, s -> s.copy(sortOrder = idx) },
                             ),
@@ -175,24 +175,27 @@ fun ProgramEditorScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    SourceDropdown(
-                        label = strings.defaultSource,
-                        sources = sources,
-                        selectedId = defaultId,
-                        onSelected = { defaultId = it },
-                    )
-                    SourceDropdown(
-                        label = strings.fallbackSource,
-                        sources = sources,
-                        selectedId = fallbackId,
-                        onSelected = { fallbackId = it },
-                    )
                     OutlinedTextField(
                         value = crossfade,
                         onValueChange = { crossfade = it.filter(Char::isDigit) },
                         label = { Text(strings.crossfadeMs) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = strings.programSources,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        text = strings.programSourcesHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ReorderableSourceList(
+                        strings = strings,
+                        allSources = sources,
+                        selectedIds = programSources,
+                        showDefaultFallbackBadges = true,
                     )
                 }
             }
@@ -434,25 +437,12 @@ private fun SlotEditorDialog(
                     }
                 }
                 Text(strings.slotSources, style = MaterialTheme.typography.labelLarge)
-                sources.forEach { src ->
-                    val checked = src.id in selectedSources
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = { isChecked ->
-                                if (isChecked && src.id !in selectedSources) {
-                                    selectedSources.add(src.id)
-                                } else if (!isChecked) {
-                                    selectedSources.remove(src.id)
-                                }
-                            },
-                        )
-                        Text(src.name, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
+                ReorderableSourceList(
+                    strings = strings,
+                    allSources = sources,
+                    selectedIds = selectedSources,
+                    showDefaultFallbackBadges = mode == SelectionMode.QUEUE,
+                )
             }
         },
         confirmButton = {

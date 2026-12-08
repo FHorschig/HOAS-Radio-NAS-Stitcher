@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::db::RadioDb;
 use crate::engine_resolve::{
-    build_item_for_candidate, resolve_default_or_fallback, resolve_standalone_source, ResolveEnv,
+    build_item_for_candidate, resolve_default_or_fallback, resolve_slot_fallback,
+    resolve_standalone_source, ResolveEnv,
 };
 use crate::error::CoreError;
 use crate::models::{
@@ -592,11 +593,16 @@ impl RadioCore {
                 &env,
             ))
         } else {
+            let def_id = program
+                .effective_source_ids()
+                .into_iter()
+                .next()
+                .unwrap_or(program.default_source_id);
             Ok(resolve_standalone_source(
                 &self.db,
                 &self.picker,
                 &program.id,
-                &program.default_source_id,
+                &def_id,
                 false,
                 None,
                 now_dt,
@@ -732,6 +738,11 @@ impl RadioCore {
                 key.slot_id.clone(),
                 key.window_start.clone(),
             );
+            let def_id = program
+                .effective_source_ids()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| program.default_source_id.clone());
             let mut def = if allow_fallback {
                 resolve_default_or_fallback(
                     &self.db,
@@ -746,7 +757,7 @@ impl RadioCore {
                     &self.db,
                     &self.picker,
                     &program.id,
-                    &program.default_source_id,
+                    &def_id,
                     false,
                     None,
                     now_dt,
@@ -768,16 +779,7 @@ impl RadioCore {
             };
         }
 
-        let fb = resolve_standalone_source(
-            &self.db,
-            &self.picker,
-            &program.id,
-            &program.fallback_source_id,
-            true,
-            Some(m.clone()),
-            now_dt,
-            env,
-        );
+        let fb = resolve_slot_fallback(&self.db, &self.picker, program, failed, m, now_dt, env);
         NextPlayDecision {
             item: fb.item,
             completed_slot_key: None,
@@ -869,8 +871,7 @@ mod tests {
             "standardprogramm".into(),
             ProgramUpdateInput {
                 name: "Standardprogramm".into(),
-                default_source_id: "ard_0630".into(),
-                fallback_source_id: "br3_live".into(),
+                source_ids: vec!["ard_0630".into(), "br3_live".into()],
                 crossfade_ms: 500,
                 slots: vec![ProgramSlotInput {
                     id: Some("slot-radio".into()),
@@ -997,8 +998,7 @@ mod tests {
             "standardprogramm".into(),
             ProgramUpdateInput {
                 name: "Standardprogramm".into(),
-                default_source_id: "ard_0630".into(),
-                fallback_source_id: "nas_default".into(),
+                source_ids: vec!["ard_0630".into(), "nas_default".into()],
                 crossfade_ms: 500,
                 slots: vec![ProgramSlotInput {
                     id: Some("slot-pod".into()),
@@ -1147,6 +1147,76 @@ mod tests {
         assert!(!slot_rec_item.on_fallback);
         assert_eq!(slot_rec_item.source.id, "ard_0630");
         assert!(slot_rec_item.slot_match.is_some());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn three_source_fallback_cascade_and_recovery() {
+        let (path, core) = temp_core("cascade3");
+        core.update_program(
+            "standardprogramm".into(),
+            ProgramUpdateInput {
+                name: "Standardprogramm".into(),
+                source_ids: vec![
+                    "nas_default".into(),
+                    "antenne_bayern".into(),
+                    "br3_live".into(),
+                ],
+                crossfade_ms: 500,
+                slots: vec![],
+            },
+        )
+        .unwrap();
+
+        let files = HashMap::from([("nas_default".into(), vec!["song.mp3".into()])]);
+
+        // S0 failing -> plays S1 with on_fallback = true
+        core.mark_source_failed("nas_default".into());
+        let step1 = core
+            .resolve_next_item(
+                "2026-04-06T08:00:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(step1.source.id, "antenne_bayern");
+        assert!(step1.on_fallback);
+
+        // S1 also fails -> cascades to S2 (br3_live) with on_fallback = true
+        core.mark_source_failed("antenne_bayern".into());
+        let step2 = core
+            .resolve_next_item(
+                "2026-04-06T08:01:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(step2.source.id, "br3_live");
+        assert!(step2.on_fallback);
+
+        // Recovery switches back to S0 (nas_default) with on_fallback = false
+        let rec = core
+            .resolve_primary_recovery(
+                "2026-04-06T08:02:00+02:00".into(),
+                files,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(rec.source.id, "nas_default");
+        assert!(!rec.on_fallback);
 
         let _ = std::fs::remove_file(path);
     }

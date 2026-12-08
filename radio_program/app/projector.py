@@ -123,11 +123,8 @@ def _step_default(inp: ProjectionInput, state: SimState) -> bool:
     boundary = next_any_slot_start(
         inp.program.slots, state.cursor, state.skipped
     )
-    for src_id, on_fb in (
-        (inp.program.default_source_id, False),
-        (inp.program.fallback_source_id, True),
-    ):
-        if _try_emit_bg(inp, state, src_id, (on_fb, boundary)):
+    for idx, src_id in enumerate(inp.program.effective_source_ids()):
+        if _try_emit_bg(inp, state, src_id, (idx > 0, boundary)):
             return bool(state.items and state.items[-1].ends_at is not None)
     return False
 

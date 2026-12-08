@@ -69,6 +69,95 @@ fn fetch_slot_sources(conn: &Connection, slot_id: &str) -> Result<Vec<String>, C
     Ok(out)
 }
 
+pub fn normalize_program_sources(source_ids: &[String]) -> Result<Vec<String>, CoreError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in source_ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err(CoreError::validation(
+            "empty_program_sources",
+            "Program must reference at least one source",
+        ));
+    }
+    Ok(out)
+}
+
+pub fn fetch_program_sources(
+    conn: &Connection,
+    program_id: &str,
+    default_id: &str,
+    fallback_id: &str,
+) -> Result<Vec<String>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT source_id FROM program_sources \
+         WHERE program_id = ?1 ORDER BY position ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![program_id], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    if out.is_empty() {
+        if !default_id.is_empty() {
+            out.push(default_id.to_string());
+        }
+        if !fallback_id.is_empty() && fallback_id != default_id {
+            out.push(fallback_id.to_string());
+        }
+    }
+    Ok(out)
+}
+
+pub fn replace_program_sources(
+    conn: &Connection,
+    program_id: &str,
+    source_ids: &[String],
+) -> Result<(), CoreError> {
+    conn.execute(
+        "DELETE FROM program_sources WHERE program_id = ?1",
+        params![program_id],
+    )?;
+    for (pos, src_id) in source_ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO program_sources (program_id, source_id, position) \
+             VALUES (?1, ?2, ?3)",
+            params![program_id, src_id, pos as i32],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn backfill_program_sources(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, default_source_id, fallback_source_id FROM programs \
+         WHERE NOT EXISTS (SELECT 1 FROM program_sources ps WHERE ps.program_id = programs.id)",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut legacy = Vec::new();
+    for item in rows {
+        legacy.push(item?);
+    }
+    for (pid, def_id, fb_id) in legacy {
+        let mut ids = vec![def_id.clone()];
+        if fb_id != def_id && !fb_id.is_empty() {
+            ids.push(fb_id);
+        }
+        replace_program_sources(conn, &pid, &ids)?;
+    }
+    Ok(())
+}
+
 pub fn fetch_program_detail_conn(
     conn: &Connection,
     program_id: &str,
@@ -102,6 +191,8 @@ pub fn fetch_program_detail_conn(
     else {
         return Ok(None);
     };
+
+    let source_ids = fetch_program_sources(conn, &id, &default_source_id, &fallback_source_id)?;
 
     let mut slot_stmt = conn.prepare(
         "SELECT id, name, enabled, selection_mode, start_minute, end_minute, \
@@ -139,7 +230,7 @@ pub fn fetch_program_detail_conn(
         ) = row?;
         let weekdays: Vec<i32> =
             serde_json::from_str(&weekdays_raw).unwrap_or_else(|_| vec![0, 1, 2, 3, 4, 5, 6]);
-        let source_ids = fetch_slot_sources(conn, &slot_id)?;
+        let slot_source_ids = fetch_slot_sources(conn, &slot_id)?;
         slots.push(ProgramSlot {
             id: slot_id,
             name: slot_name,
@@ -151,7 +242,7 @@ pub fn fetch_program_detail_conn(
             weekdays,
             end_on_episode_conclude: end_on_ep != 0,
             sort_order,
-            source_ids,
+            source_ids: slot_source_ids,
         });
     }
     Ok(Some(ProgramDetail {
@@ -159,6 +250,7 @@ pub fn fetch_program_detail_conn(
         name,
         default_source_id,
         fallback_source_id,
+        source_ids,
         crossfade_ms,
         created_at,
         updated_at,
@@ -292,6 +384,14 @@ pub fn seed_if_empty(conn: &Connection, now: &str) -> Result<(), CoreError> {
             FALLBACK_SOURCE_ID,
             now,
             now
+        ],
+    )?;
+    replace_program_sources(
+        conn,
+        DEFAULT_PROGRAM_ID,
+        &[
+            DEFAULT_SOURCE_ID.to_string(),
+            FALLBACK_SOURCE_ID.to_string(),
         ],
     )?;
     conn.execute(

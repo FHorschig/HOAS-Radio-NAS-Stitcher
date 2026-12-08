@@ -118,6 +118,14 @@ data class AppStrings(
     val exportProgram: String,
     val exportSaved: String,
     val importDoneLabel: String,
+    val programSources: String,
+    val programSourcesHint: String,
+    val defaultBadge: String,
+    val fallbackPrefix: String,
+    val needSourceHint: String,
+    val addedBadge: String,
+    val noMatchingSources: String,
+    val dragToReorder: String,
 )
 
 object Strings {
@@ -239,6 +247,14 @@ object Strings {
         exportProgram = "Programm exportieren",
         exportSaved = "JSON exportiert",
         importDoneLabel = "Importiert",
+        programSources = "Programmquellen & Fallback-Reihenfolge",
+        programSourcesHint = "Oberste Quelle ist Standard; Einträge darunter sind Fallback. Per Ziehen sortieren.",
+        defaultBadge = "Standard",
+        fallbackPrefix = "Fallback",
+        needSourceHint = "Mindestens eine Quelle erforderlich.",
+        addedBadge = "Hinzugefügt",
+        noMatchingSources = "Keine passenden Quellen.",
+        dragToReorder = "Zum Sortieren ziehen",
     )
 
     val en = AppStrings(
@@ -359,6 +375,14 @@ object Strings {
         exportProgram = "Export program",
         exportSaved = "JSON exported",
         importDoneLabel = "Imported",
+        programSources = "Program Sources & Fallback Order",
+        programSourcesHint = "Top source is Default; entries below act as Fallback order. Drag to reorder.",
+        defaultBadge = "Default",
+        fallbackPrefix = "Fallback",
+        needSourceHint = "At least one source is required.",
+        addedBadge = "Added",
+        noMatchingSources = "No matching sources.",
+        dragToReorder = "Drag to reorder",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

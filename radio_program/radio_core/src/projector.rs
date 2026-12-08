@@ -106,10 +106,9 @@ fn step_default(
     state: &mut SimState,
 ) -> bool {
     let boundary = next_any_slot_start(&program.slots, state.cursor, &state.skipped);
-    for (src_id, on_fb) in [
-        (program.default_source_id.as_str(), false),
-        (program.fallback_source_id.as_str(), true),
-    ] {
+    let source_ids = program.effective_source_ids();
+    for (idx, src_id) in source_ids.iter().enumerate() {
+        let on_fb = idx > 0;
         if try_emit_bg(
             program,
             data,
@@ -279,6 +278,7 @@ mod tests {
             name: "Mixed".into(),
             default_source_id: "nas".into(),
             fallback_source_id: "hr_radio".into(),
+            source_ids: vec!["nas".into(), "hr_radio".into()],
             crossfade_ms: 500,
             created_at: "2026-01-01T00:00:00+00:00".into(),
             updated_at: "2026-01-01T00:00:00+00:00".into(),
@@ -349,6 +349,7 @@ mod tests {
             name: "RadioOnly".into(),
             default_source_id: "rad".into(),
             fallback_source_id: "rad".into(),
+            source_ids: vec!["rad".into()],
             crossfade_ms: 500,
             created_at: "2026-01-01T00:00:00+00:00".into(),
             updated_at: "2026-01-01T00:00:00+00:00".into(),
@@ -403,5 +404,48 @@ mod tests {
         let cur = active_res.current.unwrap();
         assert!(cur.is_current);
         assert_eq!(Some(active_res.items[0].starts_at.clone()), cur.ends_at);
+    }
+
+    #[test]
+    fn projects_third_fallback_when_first_two_are_empty() {
+        let empty_nas = mk_source("nas", SourceType::File);
+        let empty_pod = mk_source("pod", SourceType::Podcast);
+        let rad = mk_source("rad", SourceType::Radio);
+        let prog = ProgramDetail {
+            id: "p1".into(),
+            name: "Cascade".into(),
+            default_source_id: "nas".into(),
+            fallback_source_id: "pod".into(),
+            source_ids: vec!["nas".into(), "pod".into(), "rad".into()],
+            crossfade_ms: 500,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+            slots: vec![],
+        };
+        let picker = Arc::new(TrackQueueManager::new(Some(1)));
+        let data = ProjectionData {
+            sources: HashMap::from([
+                ("nas".into(), empty_nas),
+                ("pod".into(), empty_pod),
+                ("rad".into(), rad),
+            ]),
+            peeked_decks: HashMap::new(),
+            durations: HashMap::new(),
+            episodes_by_source: HashMap::new(),
+            played_guids: HashMap::new(),
+        };
+        let res = project_upcoming(
+            prog,
+            picker,
+            data,
+            "2026-03-02T10:00:00+01:00".into(),
+            10,
+            vec![],
+            None,
+            1800.0,
+        );
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(res.items[0].source_id, "rad");
+        assert!(res.items[0].on_fallback);
     }
 }

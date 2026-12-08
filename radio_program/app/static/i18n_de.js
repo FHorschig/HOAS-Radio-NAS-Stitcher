@@ -123,7 +123,7 @@ export const DE = {
   folders_shown: "{shown} von {total} Ordnern (zum Filtern tippen)",
   folders_count: "{total} Ordner",
   add_short: "+ Hinzufügen",
-  added_badge: "Im Slot",
+  added_badge: "Hinzugefügt",
   upcoming_btn: "Nächste 30",
   upcoming_title: "Nächste 30 Einträge",
   upcoming_now: "Läuft gerade",
@@ -152,4 +152,11 @@ export const DE = {
   import_summary:
     "Importiert: +{sc} Quellen ({sd} dedup., {sl} lokal), " +
     "+{pc} / ~{pu} Programme",
+  program_sources: "Programmquellen & Fallback-Reihenfolge",
+  program_sources_hint:
+    "Oberste Quelle ist Standard; Einträge darunter sind Fallback. " +
+    "Per Ziehen sortieren.",
+  default_badge: "Standard",
+  fallback_n: "Fallback {n}",
+  drag_to_reorder: "Zum Sortieren ziehen",
 };

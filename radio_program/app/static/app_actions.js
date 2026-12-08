@@ -63,8 +63,7 @@ function buildNavActions(ctx) {
         const p = state.editorProgram;
         state.editorProgram = await api.updateProgram(p.id, {
           name: p.name,
-          default_source_id: p.default_source_id,
-          fallback_source_id: p.fallback_source_id,
+          source_ids: p.source_ids,
           crossfade_ms: p.crossfade_ms,
           slots: p.slots,
         });

@@ -108,6 +108,7 @@ def to_rc_program(prog: ProgramDetail) -> Any:
         name=prog.name,
         default_source_id=prog.default_source_id,
         fallback_source_id=prog.fallback_source_id,
+        source_ids=prog.effective_source_ids(),
         crossfade_ms=prog.crossfade_ms,
         created_at=prog.created_at,
         updated_at=prog.updated_at,

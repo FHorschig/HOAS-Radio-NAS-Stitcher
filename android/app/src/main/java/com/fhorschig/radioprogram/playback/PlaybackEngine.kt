@@ -945,6 +945,7 @@ class PlaybackEngine(
             sources.map { it.id }.toSet()
         } else {
             buildSet {
+                addAll(prog.sourceIds)
                 add(prog.defaultSourceId)
                 add(prog.fallbackSourceId)
                 prog.slots.filter { it.enabled }.forEach { addAll(it.sourceIds) }

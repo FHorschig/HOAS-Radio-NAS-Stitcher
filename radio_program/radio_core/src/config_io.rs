@@ -54,6 +54,8 @@ struct ExportProgram {
     default_source_id: Option<String>,
     #[serde(default)]
     fallback_source_id: Option<String>,
+    #[serde(default)]
+    source_ids: Vec<String>,
     #[serde(default = "default_crossfade")]
     crossfade_ms: i32,
     #[serde(default)]
@@ -178,6 +180,11 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
             })
         })
         .collect();
+    let portable_prog_sources: Vec<String> = prog
+        .effective_source_ids()
+        .into_iter()
+        .filter(|sid| exported_ids.contains(sid))
+        .collect();
     ExportProgram {
         name: prog.name.clone(),
         default_source_id: exported_ids
@@ -186,6 +193,7 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
         fallback_source_id: exported_ids
             .contains(&prog.fallback_source_id)
             .then(|| prog.fallback_source_id.clone()),
+        source_ids: portable_prog_sources,
         crossfade_ms: prog.crossfade_ms,
         slots,
     }
@@ -346,16 +354,11 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
         if name.is_empty() {
             continue;
         }
-        let default_source_id = resolve_mapped_source(
-            prog.default_source_id.as_deref(),
+        let source_ids = resolve_program_sources(
+            prog,
             &id_map,
             &non_local_ids,
             &fallback_local,
-        );
-        let fallback_source_id = resolve_mapped_source(
-            prog.fallback_source_id.as_deref(),
-            &id_map,
-            &non_local_ids,
             &fallback_radio,
         );
         let mut slots = Vec::new();
@@ -409,8 +412,7 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
                 existing_id,
                 ProgramUpdateInput {
                     name: name.to_string(),
-                    default_source_id,
-                    fallback_source_id,
+                    source_ids,
                     crossfade_ms: crossfade,
                     slots,
                 },
@@ -419,8 +421,7 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
         } else {
             let created = db.create_program(ProgramCreateInput {
                 name: name.to_string(),
-                default_source_id: default_source_id.clone(),
-                fallback_source_id: fallback_source_id.clone(),
+                source_ids: source_ids.clone(),
                 crossfade_ms: crossfade,
             })?;
             if !slots.is_empty() {
@@ -428,8 +429,7 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
                     created.id.clone(),
                     ProgramUpdateInput {
                         name: name.to_string(),
-                        default_source_id,
-                        fallback_source_id,
+                        source_ids,
                         crossfade_ms: crossfade,
                         slots,
                     },
@@ -459,6 +459,65 @@ fn resolve_mapped_source(
         return sid.to_string();
     }
     default_id.to_string()
+}
+
+fn push_unique_source(out: &mut Vec<String>, seen: &mut HashSet<String>, sid: String) {
+    if !sid.is_empty() && seen.insert(sid.clone()) {
+        out.push(sid);
+    }
+}
+
+fn resolve_program_sources(
+    prog: &ExportProgram,
+    id_map: &HashMap<String, String>,
+    non_local_ids: &HashSet<String>,
+    fallback_local: &str,
+    fallback_radio: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    if !prog.source_ids.is_empty() {
+        if prog.default_source_id.is_none() {
+            push_unique_source(&mut out, &mut seen, fallback_local.to_string());
+        }
+        for sid in &prog.source_ids {
+            let resolved = id_map
+                .get(sid)
+                .cloned()
+                .or_else(|| non_local_ids.contains(sid).then(|| sid.clone()));
+            if let Some(target_sid) = resolved {
+                push_unique_source(&mut out, &mut seen, target_sid);
+            }
+        }
+    } else {
+        push_unique_source(
+            &mut out,
+            &mut seen,
+            resolve_mapped_source(
+                prog.default_source_id.as_deref(),
+                id_map,
+                non_local_ids,
+                fallback_local,
+            ),
+        );
+        push_unique_source(
+            &mut out,
+            &mut seen,
+            resolve_mapped_source(
+                prog.fallback_source_id.as_deref(),
+                id_map,
+                non_local_ids,
+                fallback_radio,
+            ),
+        );
+    }
+
+    if out.is_empty() {
+        push_unique_source(&mut out, &mut seen, fallback_local.to_string());
+        push_unique_source(&mut out, &mut seen, fallback_radio.to_string());
+    }
+    out
 }
 
 #[uniffi::export]
@@ -530,8 +589,11 @@ mod tests {
         let prog = db_a
             .create_program(ProgramCreateInput {
                 name: "Workday".into(),
-                default_source_id: local_folder.id.clone(),
-                fallback_source_id: custom_radio.id.clone(),
+                source_ids: vec![
+                    local_folder.id.clone(),
+                    custom_radio.id.clone(),
+                    "br3_live".into(),
+                ],
                 crossfade_ms: 750,
             })
             .unwrap();
@@ -539,8 +601,11 @@ mod tests {
             prog.id.clone(),
             ProgramUpdateInput {
                 name: "Workday".into(),
-                default_source_id: local_folder.id.clone(),
-                fallback_source_id: custom_radio.id.clone(),
+                source_ids: vec![
+                    local_folder.id.clone(),
+                    custom_radio.id.clone(),
+                    "br3_live".into(),
+                ],
                 crossfade_ms: 750,
                 slots: vec![
                     ProgramSlotInput {
@@ -607,26 +672,41 @@ mod tests {
         assert_eq!(second.programs_created, 0);
         assert_eq!(second.programs_updated, 1);
 
-        // Verify imported Workday points to nas_default (device B local folder) + existing_jazz
+        // Verify imported Workday points to nas_default (device B local folder) -> existing_jazz -> br3_live
         let progs_b = db_b.list_programs().unwrap().programs;
         let workday = progs_b.iter().find(|p| p.name == "Workday").unwrap();
         let detail = db_b.get_program(workday.id.clone()).unwrap();
         assert_eq!(detail.default_source_id, "nas_default");
         assert_eq!(detail.fallback_source_id, existing_jazz.id);
+        assert_eq!(
+            detail.source_ids,
+            vec!["nas_default", existing_jazz.id.as_str(), "br3_live"]
+        );
         assert_eq!(detail.slots.len(), 1);
         assert_eq!(detail.slots[0].name, "Tech Briefing");
 
-        // Explicit file source inside hand-crafted JSON is skipped cleanly
-        let with_local = r#"{
+        // Legacy schema_version=1 JSON without source_ids array still imports cleanly
+        let legacy_json = r#"{
             "schema_version": 1,
             "sources": [
                 {"id": "loc1", "name": "USB", "type": "file", "path": "/mnt/usb"}
             ],
-            "programs": []
+            "programs": [
+                {
+                    "name": "Legacy",
+                    "default_source_id": "antenne_bayern",
+                    "fallback_source_id": "br3_live",
+                    "crossfade_ms": 500,
+                    "slots": []
+                }
+            ]
         }"#;
-        let local_sum = import_config_json(&db_b, with_local).unwrap();
-        assert_eq!(local_sum.sources_skipped_local, 1);
-        assert_eq!(local_sum.sources_created, 0);
+        let legacy_sum = import_config_json(&db_b, legacy_json).unwrap();
+        assert_eq!(legacy_sum.sources_skipped_local, 1);
+        assert_eq!(legacy_sum.sources_created, 0);
+        let progs_after = db_b.list_programs().unwrap().programs;
+        let legacy_prog = progs_after.iter().find(|p| p.name == "Legacy").unwrap();
+        assert_eq!(legacy_prog.source_ids, vec!["antenne_bayern", "br3_live"]);
 
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);

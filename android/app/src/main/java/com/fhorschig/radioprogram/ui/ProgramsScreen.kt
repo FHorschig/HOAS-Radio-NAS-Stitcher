@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -23,15 +25,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -39,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -177,15 +175,23 @@ fun ProgramsScreen(
                         }
 
                         Spacer(Modifier.height(6.dp))
-                        val defName = sourceById[prog.defaultSourceId]?.name ?: prog.defaultSourceId
-                        val fbName = sourceById[prog.fallbackSourceId]?.name ?: prog.fallbackSourceId
+                        val chain = prog.sourceIds.ifEmpty {
+                            listOf(prog.defaultSourceId, prog.fallbackSourceId).distinct()
+                        }
+                        val defName = chain.firstOrNull()?.let { sourceById[it]?.name ?: it }.orEmpty()
+                        val fbNames = chain.drop(1).map { sourceById[it]?.name ?: it }
+                        val fbText = if (fbNames.isNotEmpty()) {
+                            "${strings.fallbackSource}: ${fbNames.joinToString(" → ")} · "
+                        } else {
+                            ""
+                        }
                         Text(
                             text = "${strings.defaultSource}: $defName",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "${strings.fallbackSource}: $fbName · ${prog.slotCount} ${strings.slotsCount} · ${prog.crossfadeMs} ms",
+                            text = "$fbText${prog.slotCount} ${strings.slotsCount} · ${prog.crossfadeMs} ms",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -262,50 +268,6 @@ fun ProgramsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SourceDropdown(
-    label: String,
-    sources: List<Source>,
-    selectedId: String,
-    onSelected: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selectedName = sources.firstOrNull { it.id == selectedId }?.name ?: selectedId
-
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = !expanded },
-        modifier = modifier,
-    ) {
-        OutlinedTextField(
-            value = selectedName,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                .fillMaxWidth(),
-        )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            sources.forEach { src ->
-                DropdownMenuItem(
-                    text = { Text(src.name) },
-                    onClick = {
-                        onSelected(src.id)
-                        expanded = false
-                    },
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun CreateProgramDialog(
     strings: AppStrings,
@@ -314,33 +276,27 @@ private fun CreateProgramDialog(
     onConfirm: (ProgramCreateInput) -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
-    var defId by remember { mutableStateOf(sources.firstOrNull()?.id.orEmpty()) }
-    var fbId by remember { mutableStateOf(sources.getOrNull(1)?.id ?: defId) }
+    val programSources = remember {
+        mutableStateListOf<String>().apply {
+            addAll(sources.take(2).map { it.id }.distinct())
+        }
+    }
     var crossfade by remember { mutableStateOf("500") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(strings.createProgramTitle) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text(strings.programName) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                )
-                SourceDropdown(
-                    label = strings.defaultSource,
-                    sources = sources,
-                    selectedId = defId,
-                    onSelected = { defId = it },
-                )
-                SourceDropdown(
-                    label = strings.fallbackSource,
-                    sources = sources,
-                    selectedId = fbId,
-                    onSelected = { fbId = it },
                 )
                 OutlinedTextField(
                     value = crossfade,
@@ -349,18 +305,32 @@ private fun CreateProgramDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Text(
+                    text = strings.programSources,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Text(
+                    text = strings.programSourcesHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ReorderableSourceList(
+                    strings = strings,
+                    allSources = sources,
+                    selectedIds = programSources,
+                    showDefaultFallbackBadges = true,
+                )
             }
         },
         confirmButton = {
             Button(
-                enabled = name.isNotBlank() && defId.isNotBlank() && fbId.isNotBlank(),
+                enabled = name.isNotBlank() && programSources.isNotEmpty(),
                 onClick = {
                     val ms = crossfade.toIntOrNull()?.coerceIn(0, 10_000) ?: 500
                     onConfirm(
                         ProgramCreateInput(
                             name = name.trim(),
-                            defaultSourceId = defId,
-                            fallbackSourceId = fbId,
+                            sourceIds = programSources.toList(),
                             crossfadeMs = ms,
                         )
                     )

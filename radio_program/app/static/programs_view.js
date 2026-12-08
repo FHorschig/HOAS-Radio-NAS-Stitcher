@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { buildSearchableSourceSelect } from "./source_filter.js";
+import { buildSourceOrderList } from "./source_order_list.js";
 
 function triggerDownload(url) {
   const link = el("a", { href: url, download: "radio-program-config.json" });
@@ -77,9 +77,24 @@ export function renderProgramsView(root, state, actions) {
   root.appendChild(el("div", { className: "card-grid" }, cards));
 }
 
+function resolveCardChain(prog) {
+  if (prog.source_ids?.length) {
+    return prog.source_ids;
+  }
+  const out = [prog.default_source_id];
+  if (prog.fallback_source_id && prog.fallback_source_id !== out[0]) {
+    out.push(prog.fallback_source_id);
+  }
+  return out.filter(Boolean);
+}
+
 function renderProgramCard(prog, isActive, srcMap, actions) {
-  const defName = srcMap.get(prog.default_source_id) || prog.default_source_id;
-  const fbName = srcMap.get(prog.fallback_source_id) || prog.fallback_source_id;
+  const chain = resolveCardChain(prog);
+  const defName = srcMap.get(chain[0]) || chain[0] || "";
+  const fbChain = chain
+    .slice(1)
+    .map((id) => srcMap.get(id) || id)
+    .join(" → ");
   return el("article", { className: isActive ? "card active-card" : "card" }, [
     el("div", { className: "toolbar" }, [
       el("strong", { text: prog.name }),
@@ -91,10 +106,12 @@ function renderProgramCard(prog, isActive, srcMap, actions) {
       className: "muted",
       text: `${t("default_source")}: ${defName}`,
     }),
-    el("div", {
-      className: "muted",
-      text: `${t("fallback_source")}: ${fbName}`,
-    }),
+    fbChain
+      ? el("div", {
+          className: "muted",
+          text: `${t("fallback_source")}: ${fbChain}`,
+        })
+      : null,
     el("div", {
       className: "muted",
       text: t("slot_count", { count: prog.slot_count }),
@@ -127,10 +144,10 @@ export function renderNewProgramModal(root, state, actions) {
   clearEl(root);
   const form = {
     name: "",
-    default_source_id: state.sources[0]?.id || "",
-    fallback_source_id: state.sources[1]?.id || state.sources[0]?.id || "",
+    source_ids: state.sources.slice(0, 2).map((s) => s.id),
     crossfade_ms: 500,
   };
+  const errEl = el("div", { className: "badge badge-err", hidden: true });
   const nameIn = el("input", {
     type: "text",
     value: form.name,
@@ -138,20 +155,14 @@ export function renderNewProgramModal(root, state, actions) {
       form.name = e.target.value;
     },
   });
-  const defSel = buildSearchableSourceSelect(
-    state.sources,
-    form.default_source_id,
-    (v) => {
-      form.default_source_id = v;
-    }
-  );
-  const fbSel = buildSearchableSourceSelect(
-    state.sources,
-    form.fallback_source_id,
-    (v) => {
-      form.fallback_source_id = v;
-    }
-  );
+  const listWrap = buildSourceOrderList({
+    ids: form.source_ids,
+    sources: state.sources,
+    showRoleBadges: true,
+    onChange: () => {
+      errEl.hidden = true;
+    },
+  });
   const box = el("div", { className: "modal-box" }, [
     el("h3", { text: t("create_program_heading") }),
     el("div", { className: "field" }, [
@@ -159,21 +170,33 @@ export function renderNewProgramModal(root, state, actions) {
       nameIn,
     ]),
     el("div", { className: "field" }, [
-      el("label", { text: t("default_source") }),
-      defSel,
+      el("label", { text: t("program_sources") }),
+      el("div", { className: "muted", text: t("program_sources_hint") }),
+      listWrap,
     ]),
-    el("div", { className: "field" }, [
-      el("label", { text: t("fallback_source") }),
-      fbSel,
-    ]),
+    errEl,
     el("div", { className: "row" }, [
       el("button", {
         className: "btn-primary",
         text: t("save"),
-        onClick: () => actions.createProgram(form),
+        onClick: () => submitNewProgram(form, errEl, actions),
       }),
       el("button", { text: t("cancel"), onClick: actions.closeModal }),
     ]),
   ]);
   root.appendChild(box);
+}
+
+function submitNewProgram(form, errEl, actions) {
+  if (!form.name.trim()) {
+    errEl.textContent = t("err_validation_error");
+    errEl.hidden = false;
+    return;
+  }
+  if (!form.source_ids.length) {
+    errEl.textContent = t("slot_need_source");
+    errEl.hidden = false;
+    return;
+  }
+  actions.createProgram(form);
 }

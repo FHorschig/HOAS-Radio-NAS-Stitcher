@@ -1,5 +1,5 @@
 import { api } from "./api.js";
-import { clearEl, el } from "./dom.js";
+import { el } from "./dom.js";
 import { t } from "./i18n.js";
 
 export function defaultSourceFilter() {
@@ -93,36 +93,6 @@ function buildSortSelect(filter, onUpdate) {
     filter.sort = v;
     onUpdate();
   });
-}
-
-export function buildSearchableSourceSelect(sources, selected, onChange) {
-  const filter = { query: "", type: "all", sort: "name_asc" };
-  let current = selected;
-  const sel = el("select", {
-    onChange: (e) => {
-      current = e.target.value;
-      onChange(current);
-    },
-  });
-  const populate = () => fillSourceOptions(sel, sources, filter, current);
-  populate();
-  const bar = buildSourceFilterBar(filter, populate, false);
-  bar.className = "filter-bar source-select-bar";
-  return el("div", { className: "source-select-wrap" }, [bar, sel]);
-}
-
-function fillSourceOptions(sel, sources, filter, current) {
-  clearEl(sel);
-  const filtered = filterAndSortSources(sources, filter);
-  const keep = sources.find((s) => s.id === current);
-  if (keep && !filtered.some((s) => s.id === current)) {
-    filtered.unshift(keep);
-  }
-  for (const s of filtered) {
-    const label = `${s.name} (${sourceTypeLabel(s.type)})`;
-    sel.appendChild(el("option", { value: s.id, text: label }));
-  }
-  sel.value = current;
 }
 
 export function makeSelect(pairs, selected, onChange) {

@@ -45,6 +45,11 @@ def _seed_program_and_settings(conn: sqlite3.Connection, now: str) -> None:
             now,
         ),
     )
+    replace_program_sources(
+        conn,
+        db_schema.DEFAULT_PROGRAM_ID,
+        [db_schema.DEFAULT_SOURCE_ID, db_schema.FALLBACK_SOURCE_ID],
+    )
     conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
         ("active_program_id", db_schema.DEFAULT_PROGRAM_ID),
@@ -55,6 +60,37 @@ def _seed_program_and_settings(conn: sqlite3.Connection, now: str) -> None:
     )
 
 
+def replace_program_sources(
+    conn: sqlite3.Connection,
+    program_id: str,
+    source_ids: list[str],
+) -> None:
+    """Replace ordered priority sources for a program."""
+    conn.execute(
+        "DELETE FROM program_sources WHERE program_id = ?", (program_id,)
+    )
+    for pos, src_id in enumerate(source_ids):
+        conn.execute(
+            "INSERT INTO program_sources (program_id, source_id, position) "
+            "VALUES (?, ?, ?)",
+            (program_id, src_id, pos),
+        )
+
+
+def backfill_program_sources(conn: sqlite3.Connection) -> None:
+    """Populate program_sources for legacy rows missing priority entries."""
+    rows = conn.execute(
+        "SELECT id, default_source_id, fallback_source_id FROM programs "
+        "WHERE NOT EXISTS (SELECT 1 FROM program_sources ps "
+        "WHERE ps.program_id = programs.id)"
+    ).fetchall()
+    for row in rows:
+        def_id = str(row["default_source_id"])
+        fb_id = str(row["fallback_source_id"])
+        ids = [def_id, fb_id] if fb_id and fb_id != def_id else [def_id]
+        replace_program_sources(conn, str(row["id"]), ids)
+
+
 def insert_program(
     conn: sqlite3.Connection,
     payload: ProgramCreate,
@@ -62,10 +98,7 @@ def insert_program(
 ) -> ProgramDetail:
     """Validate source references and insert a new program row."""
     prog_id = str(uuid.uuid4())
-    db_queries.ensure_sources_exist(
-        conn,
-        [payload.default_source_id, payload.fallback_source_id],
-    )
+    db_queries.ensure_sources_exist(conn, payload.source_ids)
     conn.execute(
         "INSERT INTO programs (id, name, default_source_id, "
         "fallback_source_id, crossfade_ms, created_at, updated_at) "
@@ -80,6 +113,7 @@ def insert_program(
             now_iso,
         ),
     )
+    replace_program_sources(conn, prog_id, payload.source_ids)
     return db_queries.fetch_program_detail(conn, prog_id)  # type: ignore[return-value]
 
 
@@ -90,8 +124,7 @@ def update_program_txn(
     now_iso: str,
 ) -> ProgramDetail:
     """Validate references, update program row, and replace its slots."""
-    refs = _referenced_source_ids(payload)
-    db_queries.ensure_sources_exist(conn, refs)
+    db_queries.ensure_sources_exist(conn, _referenced_source_ids(payload))
     cur = conn.execute(
         "UPDATE programs SET name = ?, default_source_id = ?, "
         "fallback_source_id = ?, crossfade_ms = ?, updated_at = ? "
@@ -107,13 +140,14 @@ def update_program_txn(
     )
     if cur.rowcount == 0:
         raise ApiError(404, "program_not_found")
+    replace_program_sources(conn, program_id, payload.source_ids)
     db_queries.replace_program_slots(conn, program_id, payload.slots)
     return db_queries.fetch_program_detail(conn, program_id)  # type: ignore[return-value]
 
 
 def _referenced_source_ids(payload: ProgramUpdate) -> list[str]:
     """Collect all source IDs referenced by a program and its slots."""
-    refs = [payload.default_source_id, payload.fallback_source_id]
+    refs = list(payload.source_ids)
     for slot in payload.slots:
         refs.extend(slot.source_ids)
     return refs

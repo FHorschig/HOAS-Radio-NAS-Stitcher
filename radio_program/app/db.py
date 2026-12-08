@@ -68,6 +68,7 @@ class Database:
             conn.executescript(db_schema.SCHEMA_SQL)
             db_programs.seed_if_empty(conn, now)
             db_programs.backfill_seed_urls(conn, now)
+            db_programs.backfill_program_sources(conn)
 
     async def run(self, fn: Callable[..., T], *args: object) -> T:
         """Execute a synchronous DB method off the asyncio event loop."""

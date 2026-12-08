@@ -1,6 +1,7 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { buildSearchableSourceSelect } from "./source_filter.js";
+import { defaultSourceFilter } from "./source_filter.js";
+import { buildSourceOrderList } from "./source_order_list.js";
 import { renderTimeline } from "./timeline.js";
 
 export function renderEditorView(root, state, actions) {
@@ -10,15 +11,54 @@ export function renderEditorView(root, state, actions) {
     root.appendChild(el("div", { className: "muted", text: t("starting") }));
     return;
   }
-  root.appendChild(buildTopToolbar(actions));
-  root.appendChild(buildSettingsForm(prog, state.sources, actions));
+  if (!prog.source_ids || !prog.source_ids.length) {
+    prog.source_ids = [
+      prog.default_source_id,
+      prog.fallback_source_id,
+    ].filter((id, i, arr) => id && arr.indexOf(id) === i);
+  }
+  const saveBtn = el("button", {
+    className: "btn-primary",
+    text: t("save"),
+    onClick: actions.saveProgram,
+  });
   const timelineBox = el("section", { className: "timeline-panel" });
+  const syncSaveState = () => {
+    saveBtn.disabled = !prog.name?.trim() || !prog.source_ids?.length;
+  };
+  const onSourcesChanged = () => {
+    syncSaveState();
+    syncProgramDefaults(prog, state.sources, timelineBox);
+  };
+  syncSaveState();
+  root.appendChild(buildTopToolbar(actions, saveBtn));
+  root.appendChild(
+    buildSettingsForm(prog, state, actions, syncSaveState, onSourcesChanged)
+  );
   root.appendChild(timelineBox);
-  const defSrc = state.sources.find((s) => s.id === prog.default_source_id);
+  renderEditorTimeline(timelineBox, prog, state, actions);
+}
+
+function syncProgramDefaults(prog, sources, timelineBox) {
+  const first = prog.source_ids[0] || "";
+  prog.default_source_id = first;
+  prog.fallback_source_id = prog.source_ids[1] || first;
+  const pill = timelineBox.querySelector(".default-pill");
+  if (pill) {
+    const defSrc = sources.find((s) => s.id === first);
+    pill.textContent = t("default_lane", {
+      name: defSrc ? defSrc.name : first,
+    });
+  }
+}
+
+function renderEditorTimeline(timelineBox, prog, state, actions) {
+  const defId = prog.source_ids[0] || prog.default_source_id;
+  const defSrc = state.sources.find((s) => s.id === defId);
   renderTimeline(timelineBox, {
     slots: prog.slots,
     detailed: state.timelineDetailed,
-    defaultSourceName: defSrc ? defSrc.name : prog.default_source_id,
+    defaultSourceName: defSrc ? defSrc.name : defId,
     onZoom: actions.setTimelineZoom,
     onCreateSlot: actions.createSlotAt,
     onSelectSlot: actions.openSlotModal,
@@ -26,63 +66,30 @@ export function renderEditorView(root, state, actions) {
   });
 }
 
-function buildTopToolbar(actions) {
+function buildTopToolbar(actions, saveBtn) {
   return el("div", { className: "toolbar" }, [
     el("div", { className: "row" }, [
       el("button", { text: t("back"), onClick: actions.goPrograms }),
       el("h2", { text: t("edit_program_heading") }),
     ]),
-    el("button", {
-      className: "btn-primary",
-      text: t("save"),
-      onClick: actions.saveProgram,
-    }),
+    saveBtn,
   ]);
 }
 
-function buildSettingsForm(prog, sources, actions) {
+function buildSettingsForm(prog, state, actions, syncSave, onSourcesChanged) {
+  prog._picker = prog._picker || defaultSourceFilter();
   return el("section", { className: "card" }, [
-    el("div", { className: "form-grid" }, [
-      el("div", { className: "field" }, [
-        el("label", { text: t("program_name") }),
-        el("input", {
-          type: "text",
-          value: prog.name,
-          onInput: (e) => {
-            prog.name = e.target.value;
-          },
-        }),
-      ]),
-      buildSourceField(
-        t("default_source"),
-        sources,
-        prog.default_source_id,
-        (v) => {
-          prog.default_source_id = v;
-          actions.renderMainOnly();
-        }
-      ),
-      buildSourceField(
-        t("fallback_source"),
-        sources,
-        prog.fallback_source_id,
-        (v) => {
-          prog.fallback_source_id = v;
-        }
-      ),
-      el("div", { className: "field" }, [
-        el("label", { text: t("crossfade_ms") }),
-        el("input", {
-          type: "number",
-          min: 0,
-          max: 5000,
-          step: 50,
-          value: prog.crossfade_ms,
-          onInput: (e) => {
-            prog.crossfade_ms = Number(e.target.value) || 0;
-          },
-        }),
-      ]),
+    buildNameCrossfadeGrid(prog, syncSave),
+    el("div", { className: "field" }, [
+      el("label", { text: t("program_sources") }),
+      el("div", { className: "muted", text: t("program_sources_hint") }),
+      buildSourceOrderList({
+        ids: prog.source_ids,
+        sources: state.sources,
+        filter: prog._picker,
+        showRoleBadges: true,
+        onChange: onSourcesChanged,
+      }),
     ]),
     el("div", { className: "row" }, [
       el("button", {
@@ -93,9 +100,31 @@ function buildSettingsForm(prog, sources, actions) {
   ]);
 }
 
-function buildSourceField(label, sources, selected, onChange) {
-  return el("div", { className: "field" }, [
-    el("label", { text: label }),
-    buildSearchableSourceSelect(sources, selected, onChange),
+function buildNameCrossfadeGrid(prog, syncSave) {
+  return el("div", { className: "form-grid" }, [
+    el("div", { className: "field" }, [
+      el("label", { text: t("program_name") }),
+      el("input", {
+        type: "text",
+        value: prog.name,
+        onInput: (e) => {
+          prog.name = e.target.value;
+          syncSave();
+        },
+      }),
+    ]),
+    el("div", { className: "field" }, [
+      el("label", { text: t("crossfade_ms") }),
+      el("input", {
+        type: "number",
+        min: 0,
+        max: 5000,
+        step: 50,
+        value: prog.crossfade_ms,
+        onInput: (e) => {
+          prog.crossfade_ms = Number(e.target.value) || 0;
+        },
+      }),
+    ]),
   ]);
 }

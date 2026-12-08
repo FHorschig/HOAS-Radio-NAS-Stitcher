@@ -68,8 +68,9 @@ class PlaybackPlanner:
         matches = active_slot_matches(program.slots, now, skipped_keys)
         if matches:
             return await self._resolve_slot_primary(program, matches[0], now)
+        def_id = program.effective_source_ids()[0]
         return await self._standalone.resolve(
-            program.id, program.default_source_id, False, (None, now)
+            program.id, def_id, False, (None, now)
         )
 
     async def _resolve_slot_primary(
@@ -84,8 +85,9 @@ class PlaybackPlanner:
         outcome = await self._pick_slot_plan(program, match, state, set())
         if outcome.plan is not None or outcome.error_code is not None:
             return outcome
+        def_id = program.effective_source_ids()[0]
         def_out = await self._standalone.resolve(
-            program.id, program.default_source_id, False, (None, now)
+            program.id, def_id, False, (None, now)
         )
         return PlanOutcome(
             plan=def_out.plan,
@@ -148,13 +150,16 @@ class PlaybackPlanner:
             remaining = [
                 c for c in remaining if c.source.id != chosen.source.id
             ]
-        return await self._no_slot_candidate(program, match, state)
+        return await self._no_slot_candidate(
+            program, match, state, failed_sources
+        )
 
     async def _no_slot_candidate(
         self,
         program: ProgramDetail,
         match: SlotMatch,
         state: SlotEvalState,
+        failed_sources: set[str],
     ) -> PlanOutcome:
         """Decide between clean 0-match completion and fallback on error."""
         if not state.had_error:
@@ -167,12 +172,33 @@ class PlaybackPlanner:
                 error_code=state.error_code,
                 error_detail=state.error_detail,
             )
-        fb = await self.resolve_fallback(program, slot_match=match)
-        return PlanOutcome(
-            plan=fb.plan,
-            error_code=state.error_code or fb.error_code,
-            error_detail=state.error_detail or fb.error_detail,
+        fb = await self.resolve_fallback(
+            program, slot_match=match, failed_sources=failed_sources
         )
+        return merge_fallback_outcome(
+            PlanOutcome(
+                error_code=state.error_code, error_detail=state.error_detail
+            ),
+            fb,
+        )
+
+    async def _resolve_cascade(
+        self,
+        program_id: str,
+        candidates: list[tuple[str, bool]],
+        failed_sources: set[str],
+        opts: tuple[SlotMatch | None, datetime | None],
+    ) -> PlanOutcome:
+        """Try ordered (source_id, on_fallback) pairs until one resolves."""
+        acc = PlanOutcome()
+        for sid, on_fb in [c for c in candidates if c[0] not in failed_sources]:
+            out = await self._standalone.resolve(program_id, sid, on_fb, opts)
+            acc = merge_fallback_outcome(acc, out)
+            if out.plan is not None:
+                return acc
+        if acc.error_code or acc.status_note_code or not candidates:
+            return acc
+        return PlanOutcome(error_code="all_sources_failed")
 
     async def resolve_default_or_fallback(
         self,
@@ -180,26 +206,26 @@ class PlaybackPlanner:
         failed_sources: set[str],
         now: datetime | None = None,
     ) -> PlanOutcome:
-        """Resolve program default source, falling back on failure or empty."""
-        if program.default_source_id in failed_sources:
-            return await self.resolve_fallback(program, now)
-        out = await self._standalone.resolve(
-            program.id, program.default_source_id, False, (None, now)
+        """Resolve program default source, falling back through chain."""
+        pairs = [
+            (sid, idx > 0)
+            for idx, sid in enumerate(program.effective_source_ids())
+        ]
+        return await self._resolve_cascade(
+            program.id, pairs, failed_sources, (None, now)
         )
-        if out.plan is not None:
-            return out
-        fb = await self.resolve_fallback(program, now)
-        return merge_fallback_outcome(out, fb)
 
     async def resolve_fallback(
         self,
         program: ProgramDetail,
         now: datetime | None = None,
         slot_match: SlotMatch | None = None,
+        failed_sources: set[str] | None = None,
     ) -> PlanOutcome:
-        """Resolve the program's configured fallback source."""
-        return await self._standalone.resolve(
-            program.id, program.fallback_source_id, True, (slot_match, now)
+        """Resolve the program's ordered fallback source chain."""
+        pairs = [(sid, True) for sid in program.fallback_source_ids()]
+        return await self._resolve_cascade(
+            program.id, pairs, failed_sources or set(), (slot_match, now)
         )
 
     async def resolve_source_by_id(

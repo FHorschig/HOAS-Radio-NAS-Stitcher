@@ -184,6 +184,7 @@ class PlaybackController:
         """Stop active playback, set error state, and arm 5 s silent retry."""
         await self.teardown(clean_eof=False)
         self.state = "error"
+        self.runtime.failed_sources.clear()
         schedule_next_retry(self.runtime, None, mono, self._deps.cfg)
 
     async def _start_plan(

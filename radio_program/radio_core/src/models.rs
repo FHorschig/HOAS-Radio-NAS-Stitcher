@@ -159,6 +159,7 @@ pub struct ProgramSummary {
     pub name: String,
     pub default_source_id: String,
     pub fallback_source_id: String,
+    pub source_ids: Vec<String>,
     pub crossfade_ms: i32,
     pub slot_count: i32,
 }
@@ -169,25 +170,60 @@ pub struct ProgramDetail {
     pub name: String,
     pub default_source_id: String,
     pub fallback_source_id: String,
+    pub source_ids: Vec<String>,
     pub crossfade_ms: i32,
     pub created_at: String,
     pub updated_at: String,
     pub slots: Vec<ProgramSlot>,
 }
 
+impl ProgramDetail {
+    pub fn effective_source_ids(&self) -> Vec<String> {
+        if !self.source_ids.is_empty() && self.source_ids[0] == self.default_source_id {
+            return self.source_ids.clone();
+        }
+        let mut out = Vec::new();
+        if !self.default_source_id.is_empty() {
+            out.push(self.default_source_id.clone());
+        }
+        if self.source_ids.is_empty() {
+            if !self.fallback_source_id.is_empty()
+                && !out.iter().any(|s| s == &self.fallback_source_id)
+            {
+                out.push(self.fallback_source_id.clone());
+            }
+        } else {
+            for sid in &self.source_ids {
+                if !sid.is_empty() && !out.iter().any(|s| s == sid) {
+                    out.push(sid.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn fallback_source_ids(&self) -> Vec<String> {
+        let all = self.effective_source_ids();
+        if all.len() <= 1 {
+            return all;
+        }
+        let mut out = all[1..].to_vec();
+        out.push(all[0].clone());
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ProgramCreateInput {
     pub name: String,
-    pub default_source_id: String,
-    pub fallback_source_id: String,
+    pub source_ids: Vec<String>,
     pub crossfade_ms: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ProgramUpdateInput {
     pub name: String,
-    pub default_source_id: String,
-    pub fallback_source_id: String,
+    pub source_ids: Vec<String>,
     pub crossfade_ms: i32,
     pub slots: Vec<ProgramSlotInput>,
 }
