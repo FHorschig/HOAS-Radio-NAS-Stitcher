@@ -111,17 +111,24 @@ class PlaybackEngine(
         private const val TAG = "PlaybackEngine"
         private const val OVERRUN_CAP_SEC = 1800.0
         internal const val FALLBACK_RETRY_MS = 30_000L
+        internal const val MAX_FALLBACK_RETRY_MS = 300_000L
         internal const val EMPTY_PRIMARY_RETRY_MS = 120_000L
         private const val SILENT_RETRY_MS = 5_000L
         private const val RADIO_HEARTBEAT_SEC = 30.0
         private const val PODCAST_PROGRESS_FLUSH_SEC = 5.0
+        private const val MAX_FILE_ERRORS = 3
 
-        internal fun fallbackRetryDelayMs(statusNoteCode: String?, errorCode: String?): Long =
+        internal fun fallbackRetryDelayMs(
+            statusNoteCode: String?,
+            errorCode: String?,
+            consecutiveFailures: Int = 0,
+        ): Long {
             if (statusNoteCode == "no_eligible_episodes" && errorCode == null) {
-                EMPTY_PRIMARY_RETRY_MS
-            } else {
-                FALLBACK_RETRY_MS
+                return EMPTY_PRIMARY_RETRY_MS
             }
+            val shift = consecutiveFailures.coerceIn(0, 4)
+            return (FALLBACK_RETRY_MS shl shift).coerceAtMost(MAX_FALLBACK_RETRY_MS)
+        }
     }
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
@@ -159,6 +166,7 @@ class PlaybackEngine(
             true,
         )
         .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
     private var activeItem: PlaybackItem? = null
@@ -170,6 +178,9 @@ class PlaybackEngine(
     private var lastRadioHeartbeatSec: Double = 0.0
     private var lastPodcastProgressFlushSec: Double = 0.0
     private var nextRetryAtMs: Long = 0L
+    private var consecutiveRecoveryFailures: Int = 0
+    private var consecutiveFileErrors: Int = 0
+    private val failedMediaTargets = mutableSetOf<String>()
     private var tickJob: Job? = null
     private var switchLock: Boolean = false
 
@@ -180,6 +191,11 @@ class PlaybackEngine(
                     Player.STATE_READY -> {
                         val cur = activeItem
                         if (cur != null) {
+                            consecutiveFileErrors = 0
+                            if (!cur.onFallback) {
+                                consecutiveRecoveryFailures = 0
+                                failedMediaTargets.remove(cur.mediaTarget)
+                            }
                             val clearErr = !cur.onFallback
                             _uiState.value = _uiState.value.copy(
                                 state = if (player.playWhenReady) UiStreamState.PLAYING else UiStreamState.PAUSED,
@@ -190,6 +206,7 @@ class PlaybackEngine(
                     }
 
                     Player.STATE_ENDED -> {
+                        Log.i(TAG, "Player reached STATE_ENDED for ${activeItem?.title}")
                         scope.launch { handleCleanEof() }
                     }
 
@@ -199,6 +216,7 @@ class PlaybackEngine(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (activeItem == null) return
+                Log.i(TAG, "playWhenReady=$playWhenReady reason=$reason for ${activeItem?.title}")
                 val curState = _uiState.value.state
                 if (curState == UiStreamState.IDLE || curState == UiStreamState.ERROR) return
                 _uiState.value = _uiState.value.copy(
@@ -211,6 +229,7 @@ class PlaybackEngine(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "Player error for ${activeItem?.title}: ${error.errorCodeName}", error)
                 scope.launch {
                     handlePlaybackFailure("decode_failed", error.localizedMessage ?: error.errorCodeName)
                 }
@@ -240,6 +259,9 @@ class PlaybackEngine(
         runCatching { ContextCompat.startForegroundService(context, startIntent) }
             .onFailure { Log.w(TAG, "Failed to start foreground service", it) }
         scope.launch {
+            consecutiveRecoveryFailures = 0
+            consecutiveFileErrors = 0
+            failedMediaTargets.clear()
             withContext(Dispatchers.IO) { runCatching { core.clearFailedSources() } }
             switchToPlanned(crossfade = false)
             startTickLoop()
@@ -329,20 +351,26 @@ class PlaybackEngine(
         val cur = activeItem ?: return
         if (cur.source.sourceType != SourceType.FILE) return
         scope.launch {
-            val env = gatherEnv(includeAllSources = false)
-            val dec = withContext(Dispatchers.IO) {
-                core.resolveSourceItem(
-                    sourceId = cur.source.id,
-                    onFallback = cur.onFallback,
-                    slotMatch = cur.slotMatch,
-                    nowIso = nowIso(),
-                    filesBySource = env.filesBySource,
-                    episodesBySource = env.episodesBySource,
-                    durations = env.durations,
-                    sourceErrors = env.sourceErrors,
-                )
+            if (switchLock) return@launch
+            switchLock = true
+            try {
+                val env = gatherEnv(includeAllSources = false)
+                val dec = withContext(Dispatchers.IO) {
+                    core.resolveSourceItem(
+                        sourceId = cur.source.id,
+                        onFallback = cur.onFallback,
+                        slotMatch = cur.slotMatch,
+                        nowIso = nowIso(),
+                        filesBySource = env.filesBySource,
+                        episodesBySource = env.episodesBySource,
+                        durations = env.durations,
+                        sourceErrors = env.sourceErrors,
+                    )
+                }
+                applyDecision(dec, crossfade = true)
+            } finally {
+                switchLock = false
             }
-            applyDecision(dec, crossfade = true)
         }
     }
 
@@ -393,6 +421,9 @@ class PlaybackEngine(
 
     fun onProgramOrConfigChanged() {
         scope.launch {
+            consecutiveRecoveryFailures = 0
+            consecutiveFileErrors = 0
+            failedMediaTargets.clear()
             syncActiveProgramMeta()
             if (_uiState.value.state != UiStreamState.IDLE) {
                 core.onProgramChanged()
@@ -607,20 +638,26 @@ class PlaybackEngine(
         val prog = activeProgram ?: return
         finalizeHistory(cleanEof = true)
         if (cur.source.sourceType == SourceType.FILE) {
-            val env = gatherEnv(includeAllSources = false)
-            val dec = withContext(Dispatchers.IO) {
-                core.resolveSourceItem(
-                    sourceId = cur.source.id,
-                    onFallback = cur.onFallback,
-                    slotMatch = cur.slotMatch,
-                    nowIso = nowIso(),
-                    filesBySource = env.filesBySource,
-                    episodesBySource = env.episodesBySource,
-                    durations = env.durations,
-                    sourceErrors = env.sourceErrors,
-                )
+            if (switchLock) return
+            switchLock = true
+            try {
+                val env = gatherEnv(includeAllSources = false)
+                val dec = withContext(Dispatchers.IO) {
+                    core.resolveSourceItem(
+                        sourceId = cur.source.id,
+                        onFallback = cur.onFallback,
+                        slotMatch = cur.slotMatch,
+                        nowIso = nowIso(),
+                        filesBySource = env.filesBySource,
+                        episodesBySource = env.episodesBySource,
+                        durations = env.durations,
+                        sourceErrors = env.sourceErrors,
+                    )
+                }
+                applyDecision(dec, crossfade = true)
+            } finally {
+                switchLock = false
             }
-            applyDecision(dec, crossfade = true)
             return
         }
         cur.slotMatch?.let { sm ->
@@ -635,13 +672,44 @@ class PlaybackEngine(
 
     private suspend fun handlePlaybackFailure(code: String, detail: String) {
         val cur = activeItem
-        if (cur != null) {
-            core.markSourceFailed(cur.source.id)
-        }
         _uiState.value = _uiState.value.copy(
             errorCode = code,
             errorDetail = detail,
         )
+        if (cur != null) {
+            failedMediaTargets.add(cur.mediaTarget)
+            if (cur.source.sourceType == SourceType.FILE) {
+                consecutiveFileErrors += 1
+                if (consecutiveFileErrors < MAX_FILE_ERRORS) {
+                    if (!switchLock) {
+                        switchLock = true
+                        try {
+                            val env = gatherEnv(includeAllSources = false)
+                            val dec = withContext(Dispatchers.IO) {
+                                core.resolveSourceItem(
+                                    sourceId = cur.source.id,
+                                    onFallback = cur.onFallback,
+                                    slotMatch = cur.slotMatch,
+                                    nowIso = nowIso(),
+                                    filesBySource = env.filesBySource,
+                                    episodesBySource = env.episodesBySource,
+                                    durations = env.durations,
+                                    sourceErrors = env.sourceErrors,
+                                )
+                            }
+                            applyDecision(dec, crossfade = false)
+                        } finally {
+                            switchLock = false
+                        }
+                    }
+                    return
+                }
+            }
+            if (!cur.onFallback) {
+                consecutiveRecoveryFailures += 1
+            }
+            core.markSourceFailed(cur.source.id)
+        }
         switchToPlanned(crossfade = false)
     }
 
@@ -681,21 +749,43 @@ class PlaybackEngine(
                     sourceErrors = env.sourceErrors,
                 )
             }
-            if (dec.item != null) {
+            val candidate = dec.item
+            if (candidate != null && shouldSwitchToRecovered(candidate)) {
+                Log.i(TAG, "Recovering from fallback to ${candidate.source.name}: ${candidate.title}")
                 applyDecision(dec, crossfade = true)
             } else {
+                if (candidate != null || dec.errorCode != null) {
+                    consecutiveRecoveryFailures += 1
+                }
                 nextRetryAtMs = System.currentTimeMillis() + fallbackRetryDelayMs(
                     dec.statusNoteCode,
-                    dec.errorCode,
+                    dec.errorCode ?: if (candidate != null) "decode_failed" else null,
+                    consecutiveRecoveryFailures,
                 )
                 _uiState.value = _uiState.value.copy(
                     statusNoteCode = dec.statusNoteCode ?: _uiState.value.statusNoteCode,
-                    errorCode = dec.errorCode,
-                    errorDetail = dec.errorDetail,
+                    errorCode = dec.errorCode ?: _uiState.value.errorCode,
+                    errorDetail = dec.errorDetail ?: _uiState.value.errorDetail,
                 )
             }
         } finally {
             switchLock = false
+        }
+    }
+
+    private suspend fun shouldSwitchToRecovered(candidate: PlaybackItem): Boolean {
+        if (candidate.mediaTarget !in failedMediaTargets) {
+            return true
+        }
+        return when (candidate.source.sourceType) {
+            SourceType.RADIO -> {
+                val resolved = runCatching { fetcher.resolveRadioUrl(candidate.mediaTarget) }
+                    .getOrDefault(candidate.mediaTarget)
+                fetcher.checkReachable(resolved)
+            }
+
+            SourceType.PODCAST -> false
+            SourceType.FILE -> true
         }
     }
 
@@ -745,7 +835,11 @@ class PlaybackEngine(
         lastRadioHeartbeatSec = 0.0
         lastPodcastProgressFlushSec = item.resumePositionSec
         nextRetryAtMs = if (item.onFallback) {
-            System.currentTimeMillis() + fallbackRetryDelayMs(dec.statusNoteCode, dec.errorCode)
+            System.currentTimeMillis() + fallbackRetryDelayMs(
+                dec.statusNoteCode,
+                dec.errorCode,
+                consecutiveRecoveryFailures,
+            )
         } else {
             0L
         }
@@ -793,8 +887,13 @@ class PlaybackEngine(
             fadeVolume(0f, 1f, fadeMs / 2L)
         }
 
+        val currentUiState = when {
+            !player.playWhenReady -> UiStreamState.PAUSED
+            player.playbackState == Player.STATE_READY -> UiStreamState.PLAYING
+            else -> UiStreamState.CONNECTING
+        }
         _uiState.value = PlaybackUiState(
-            state = UiStreamState.CONNECTING,
+            state = currentUiState,
             activeProgramId = prog?.id.orEmpty(),
             activeProgramName = prog?.name.orEmpty(),
             title = item.title,

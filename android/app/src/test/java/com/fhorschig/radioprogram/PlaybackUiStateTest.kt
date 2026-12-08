@@ -133,7 +133,15 @@ class PlaybackUiStateTest {
         )
         assertEquals(
             PlaybackEngine.FALLBACK_RETRY_MS,
-            PlaybackEngine.fallbackRetryDelayMs(null, "rss_fetch_failed"),
+            PlaybackEngine.fallbackRetryDelayMs(null, "rss_fetch_failed", 0),
+        )
+        assertEquals(
+            PlaybackEngine.FALLBACK_RETRY_MS * 2,
+            PlaybackEngine.fallbackRetryDelayMs(null, "decode_failed", 1),
+        )
+        assertEquals(
+            PlaybackEngine.MAX_FALLBACK_RETRY_MS,
+            PlaybackEngine.fallbackRetryDelayMs(null, "decode_failed", 10),
         )
         assertEquals(
             PlaybackEngine.FALLBACK_RETRY_MS,
