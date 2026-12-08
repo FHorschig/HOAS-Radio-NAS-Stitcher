@@ -172,6 +172,18 @@ class AppUpdaterTest {
                 assertTrue(apkFile.isFile)
                 assertEquals(fakeApkBytes.size.toLong(), lastProgress)
                 assertEquals(expectedSha, AppUpdater.sha256Hex(apkFile.readBytes()))
+
+                // 5. Baked-in defaultToken works without passing tokenOverride
+                val bakedUpdater = AppUpdater(
+                    context = null,
+                    apiBaseUrl = srv.baseUrl,
+                    currentVersionCode = 8,
+                    currentVersionName = "1.0.7",
+                    cacheRoot = tempCache,
+                    defaultToken = requiredToken,
+                )
+                val bakedAvail = bakedUpdater.checkForUpdate()
+                assertTrue(bakedAvail is UpdateCheckResult.UpdateAvailable)
             } finally {
                 tempCache.deleteRecursively()
             }

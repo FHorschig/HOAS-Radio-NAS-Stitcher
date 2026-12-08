@@ -248,7 +248,7 @@ fun UpdateDialog(
                         enabled = !checking && !downloading,
                         onClick = {
                             updater.saveToken(tokenInput)
-                            runCheck(tokenInput)
+                            runCheck(tokenInput.ifBlank { null })
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

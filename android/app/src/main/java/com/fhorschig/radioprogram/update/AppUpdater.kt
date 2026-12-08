@@ -45,6 +45,7 @@ class AppUpdater(
     private val currentVersionCode: Int = BuildConfig.VERSION_CODE,
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val cacheRoot: File? = null,
+    private val defaultToken: String = BuildConfig.GITHUB_UPDATE_TOKEN,
 ) {
     companion object {
         const val REPO_OWNER = "FHorschig"
@@ -163,9 +164,14 @@ class AppUpdater(
             .apply()
     }
 
+    private fun resolveToken(tokenOverride: String?): String {
+        if (tokenOverride != null) return tokenOverride.trim()
+        return getSavedToken().trim().ifEmpty { defaultToken.trim() }
+    }
+
     suspend fun checkForUpdate(tokenOverride: String? = null): UpdateCheckResult =
         withContext(Dispatchers.IO) {
-            val token = (tokenOverride ?: getSavedToken()).trim()
+            val token = resolveToken(tokenOverride)
             val req = buildRequest("$apiBaseUrl/contents/latest.json?ref=$APK_BRANCH", RAW_ACCEPT, token)
             try {
                 client.newCall(req).execute().use { resp ->
@@ -195,7 +201,7 @@ class AppUpdater(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val token = (tokenOverride ?: getSavedToken()).trim()
+            val token = resolveToken(tokenOverride)
             val updatesDir = resolveUpdatesDir()
             updatesDir.mkdirs()
 

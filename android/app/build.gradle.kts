@@ -1,8 +1,24 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
+}
+val bakedGithubUpdateToken: String = (
+    (project.findProperty("githubUpdateToken") as String?)
+        ?: System.getenv("GITHUB_UPDATE_TOKEN")
+        ?: localProps.getProperty("github.update.token")
+        ?: ""
+).trim()
+val escapedGithubUpdateToken: String = bakedGithubUpdateToken
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 android {
     namespace = "com.fhorschig.radioprogram"
@@ -14,6 +30,8 @@ android {
         targetSdk = 35
         versionCode = 10
         versionName = "1.0.9"
+
+        buildConfigField("String", "GITHUB_UPDATE_TOKEN", "\"$escapedGithubUpdateToken\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
