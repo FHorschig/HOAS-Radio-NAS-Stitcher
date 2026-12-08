@@ -275,16 +275,26 @@ private fun CreateProgramDialog(
     onDismiss: () -> Unit,
     onConfirm: (ProgramCreateInput) -> Unit,
 ) {
+    val initialSources = remember { sources.take(2).map { it.id }.distinct() }
     var name by remember { mutableStateOf("") }
     val programSources = remember {
-        mutableStateListOf<String>().apply {
-            addAll(sources.take(2).map { it.id }.distinct())
-        }
+        mutableStateListOf<String>().apply { addAll(initialSources) }
     }
     var crossfade by remember { mutableStateOf("500") }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val dirty = isNewProgramDraftDirty(
+        initialSources = initialSources,
+        name = name,
+        crossfade = crossfade,
+        programSources = programSources.toList(),
+    )
+    val requestClose = {
+        if (dirty) showDiscardConfirm = true else onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         title = { Text(strings.createProgramTitle) },
         text = {
             Column(
@@ -340,9 +350,20 @@ private fun CreateProgramDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = requestClose) {
                 Text(strings.cancel)
             }
         },
     )
+
+    if (showDiscardConfirm) {
+        UnsavedChangesDialog(
+            strings = strings,
+            onStay = { showDiscardConfirm = false },
+            onDiscard = {
+                showDiscardConfirm = false
+                onDismiss()
+            },
+        )
+    }
 }

@@ -157,4 +157,10 @@ export const EN = {
   default_badge: "Default",
   fallback_n: "Fallback {n}",
   drag_to_reorder: "Drag to reorder",
+  unsaved_badge: "Unsaved",
+  unsaved_title: "Unsaved changes",
+  unsaved_prompt: "You have unsaved changes. Leave without saving?",
+  unsaved_stay: "Stay",
+  unsaved_discard: "Discard",
+  unsaved_save_leave: "Save & leave",
 };

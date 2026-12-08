@@ -565,3 +565,7 @@ body.is-resizing, body.is-resizing * {
   cursor: grab;
 }
 .order-hint { padding: 6px 2px; }
+.confirm-root { z-index: 70; }
+.confirm-box { width: min(440px, 100%); }
+.confirm-actions { justify-content: flex-end; }
+.unsaved-badge[hidden] { display: none; }

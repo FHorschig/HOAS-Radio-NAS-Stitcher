@@ -1,12 +1,17 @@
 import { clearEl, el, formatHHMM, parseHHMM } from "./dom.js";
 import { t, weekdayLabels } from "./i18n.js";
 import { buildSourcesSection } from "./slot_sources.js";
+import { slotDraftSnapshot } from "./unsaved.js";
 
 export function renderSlotModal(root, state, actions) {
   const idx = state.modal.slotIndex;
   const orig =
     idx >= 0 ? state.editorProgram.slots[idx] : state.modal.newSlot;
-  const draft = cloneSlot(orig);
+  if (!state.modal.draft) {
+    state.modal.draft = cloneSlot(orig);
+    state.modal.baseline = slotDraftSnapshot(state.modal.draft);
+  }
+  const draft = state.modal.draft;
   let errText = "";
 
   function rerender() {

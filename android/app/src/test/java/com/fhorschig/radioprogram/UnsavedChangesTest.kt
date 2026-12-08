@@ -1,0 +1,176 @@
+package com.fhorschig.radioprogram
+
+import com.fhorschig.radioprogram.ui.isNewProgramDraftDirty
+import com.fhorschig.radioprogram.ui.isProgramEditorDirty
+import com.fhorschig.radioprogram.ui.isSlotDraftDirty
+import com.fhorschig.radioprogram.ui.isSourceDraftDirty
+import com.fhorschig.radioprogram.ui.isUpdateTokenDirty
+import com.fhorschig.radioprogram.ui.toSlotInput
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.radio_core.PodcastAgeFilter
+import uniffi.radio_core.PodcastOrder
+import uniffi.radio_core.ProgramDetail
+import uniffi.radio_core.ProgramSlot
+import uniffi.radio_core.SelectionMode
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceType
+
+class UnsavedChangesTest {
+    private fun mkSlot(
+        id: String = "slot-1",
+        name: String = "News",
+        weekdays: List<Int> = listOf(0, 1, 2, 3, 4),
+    ): ProgramSlot = ProgramSlot(
+        id = id,
+        name = name,
+        enabled = true,
+        selectionMode = SelectionMode.QUEUE,
+        startMinute = 480,
+        endMinute = 495,
+        repeatHourly = false,
+        weekdays = weekdays,
+        endOnEpisodeConclude = true,
+        sortOrder = 0,
+        sourceIds = listOf("ard_0630"),
+    )
+
+    private fun mkProgram(
+        sourceIds: List<String> = emptyList(),
+        slots: List<ProgramSlot> = listOf(mkSlot()),
+    ): ProgramDetail = ProgramDetail(
+        id = "standardprogramm",
+        name = "Standardprogramm",
+        defaultSourceId = "nas_default",
+        fallbackSourceId = "br3_live",
+        sourceIds = sourceIds,
+        crossfadeMs = 500,
+        createdAt = "2026-01-01T00:00:00Z",
+        updatedAt = "2026-01-01T00:00:00Z",
+        slots = slots,
+    )
+
+    private fun mkSource(): Source = Source(
+        id = "br3_live",
+        name = "Bayern 3",
+        sourceType = SourceType.RADIO,
+        url = "https://dispatcher.rndfnk.com/br/br3/live/mp3/mid",
+        path = null,
+        podcastOrder = PodcastOrder.NEWEST_FIRST,
+        podcastAgeFilter = PodcastAgeFilter.ALL,
+        createdAt = "2026-01-01T00:00:00Z",
+        updatedAt = "2026-01-01T00:00:00Z",
+    )
+
+    @Test
+    fun programEditorDirtyDetectsEditsAndRevertsIncludingFallbackDerivation() {
+        val prog = mkProgram(sourceIds = emptyList())
+        val baseSources = listOf("nas_default", "br3_live")
+        val baseSlots = prog.slots.map { it.toSlotInput() }
+
+        assertFalse(isProgramEditorDirty(prog, "Standardprogramm", "500", baseSources, baseSlots))
+        assertTrue(isProgramEditorDirty(prog, "Standardprogramm 2", "500", baseSources, baseSlots))
+        assertTrue(isProgramEditorDirty(prog, "Standardprogramm", "800", baseSources, baseSlots))
+        assertTrue(isProgramEditorDirty(prog, "Standardprogramm", "500", listOf("br3_live", "nas_default"), baseSlots))
+        assertTrue(isProgramEditorDirty(prog, "Standardprogramm", "500", baseSources, emptyList()))
+
+        val reorderedDaysSlot = baseSlots[0].copy(weekdays = listOf(4, 3, 2, 1, 0))
+        assertFalse(isProgramEditorDirty(prog, "Standardprogramm", "500", baseSources, listOf(reorderedDaysSlot)))
+    }
+
+    @Test
+    fun slotDraftDirtyIgnoresWeekdayOrderAndTracksFieldEdits() {
+        val initial = mkSlot(weekdays = listOf(0, 2, 4)).toSlotInput()
+        assertFalse(
+            isSlotDraftDirty(
+                initial = initial,
+                name = "News",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:15",
+                repeatHourly = false,
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(4, 0, 2),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+        assertTrue(
+            isSlotDraftDirty(
+                initial = initial,
+                name = "News Updated",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:15",
+                repeatHourly = false,
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 2, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+        assertTrue(
+            isSlotDraftDirty(
+                initial = initial,
+                name = "News",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:20",
+                repeatHourly = false,
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 2, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+    }
+
+    @Test
+    fun sourceNewProgramAndUpdateTokenDirtyChecksBehaveAsExpected() {
+        val existing = mkSource()
+        assertFalse(
+            isSourceDraftDirty(
+                initial = existing,
+                name = "Bayern 3",
+                type = SourceType.RADIO,
+                url = "https://dispatcher.rndfnk.com/br/br3/live/mp3/mid",
+                folderUri = "",
+                order = PodcastOrder.NEWEST_FIRST,
+                age = PodcastAgeFilter.ALL,
+            )
+        )
+        assertTrue(
+            isSourceDraftDirty(
+                initial = existing,
+                name = "Bayern 3",
+                type = SourceType.PODCAST,
+                url = "https://dispatcher.rndfnk.com/br/br3/live/mp3/mid",
+                folderUri = "",
+                order = PodcastOrder.NEWEST_FIRST,
+                age = PodcastAgeFilter.ALL,
+            )
+        )
+        assertFalse(
+            isSourceDraftDirty(
+                initial = null,
+                name = "",
+                type = SourceType.FILE,
+                url = "",
+                folderUri = "",
+                order = PodcastOrder.NEWEST_FIRST,
+                age = PodcastAgeFilter.ALL,
+            )
+        )
+
+        val initProgSources = listOf("nas_default", "br3_live")
+        assertFalse(isNewProgramDraftDirty(initProgSources, "", "500", initProgSources))
+        assertTrue(isNewProgramDraftDirty(initProgSources, "Holiday", "500", initProgSources))
+        assertTrue(isNewProgramDraftDirty(initProgSources, "", "250", initProgSources))
+        assertTrue(isNewProgramDraftDirty(initProgSources, "", "500", listOf("br3_live")))
+
+        assertFalse(isUpdateTokenDirty(showTokenField = false, savedToken = "abc", tokenInput = "xyz"))
+        assertFalse(isUpdateTokenDirty(showTokenField = true, savedToken = "abc", tokenInput = " abc "))
+        assertTrue(isUpdateTokenDirty(showTokenField = true, savedToken = "abc", tokenInput = "ghp_new"))
+    }
+}

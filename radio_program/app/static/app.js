@@ -12,6 +12,13 @@ import {
 } from "./source_modal.js";
 import { createUpcomingActions } from "./upcoming_actions.js";
 import { renderUpcomingModal } from "./upcoming_modal.js";
+import {
+  clearDirtyState,
+  guardPageLeave,
+  hasAnyUnsaved,
+  isConfirmOpen,
+  programSnapshot,
+} from "./unsaved.js";
 
 const headerRoot = document.getElementById("app-header");
 const mainRoot = document.getElementById("app-main");
@@ -27,6 +34,8 @@ const state = {
   sources: [],
   mediaFolders: [""],
   editorProgram: null,
+  editorBaseline: "",
+  currentHash: "",
   timelineDetailed: false,
   status: null,
   listening: false,
@@ -52,16 +61,16 @@ async function runAction(fn, okMsg = "") {
     if (okMsg) {
       notify(okMsg);
     }
+    return true;
   } catch (err) {
     notify(err.message || t("err_internal_error"), true);
+    return false;
   }
 }
 
 function statusChanged(prev, next) {
-  if (!prev) {
-    return true;
-  }
   return (
+    !prev ||
     prev.current_title !== next.current_title ||
     prev.state !== next.state ||
     prev.active_program_id !== next.active_program_id ||
@@ -146,37 +155,94 @@ const baseActions = createActions({
   refreshCatalog,
   refreshStatus,
   render,
+  navigateTo,
 });
 const actions = {
   ...baseActions,
   ...createUpcomingActions({ state, runAction, refreshStatus, render }),
-  closeModal: () => {
-    baseActions.closeModal();
-    render.header();
+  closeModal: async () => {
+    if (await baseActions.closeModal()) {
+      render.header();
+    }
   },
 };
 
-async function handleHashRoute() {
-  const hash = window.location.hash || "#programs";
-  if (hash.startsWith("#program/")) {
-    const id = decodeURIComponent(hash.slice("#program/".length));
+let revertingHash = null;
+
+async function applyHashRoute(targetHash) {
+  state.currentHash = targetHash;
+  if (targetHash.startsWith("#program/")) {
+    const id = decodeURIComponent(targetHash.slice("#program/".length));
     state.view = "editor";
     await runAction(async () => {
       await refreshCatalog();
       state.editorProgram = await api.getProgram(id);
+      state.editorBaseline = programSnapshot(state.editorProgram);
     });
   } else {
     state.view = "programs";
     state.editorProgram = null;
+    state.editorBaseline = "";
     await runAction(refreshCatalog);
   }
   render.all();
 }
 
+async function leaveAndClear() {
+  if (!(await guardPageLeave(state, actions.saveProgram))) {
+    return false;
+  }
+  clearDirtyState(state);
+  return true;
+}
+
+async function navigateTo(targetHash) {
+  if (targetHash === state.currentHash && state.view === "editor") {
+    if (state.modal) {
+      await actions.closeModal();
+    }
+    return;
+  }
+  if (!(await leaveAndClear())) {
+    return;
+  }
+  if (window.location.hash !== targetHash) {
+    window.location.hash = targetHash;
+  } else {
+    await applyHashRoute(targetHash);
+  }
+}
+
+async function handleHashRoute() {
+  const targetHash = window.location.hash || "#programs";
+  if (revertingHash && targetHash === revertingHash) {
+    revertingHash = null;
+    return;
+  }
+  if (isConfirmOpen()) {
+    return;
+  }
+  if (state.currentHash && targetHash !== state.currentHash) {
+    if (!(await leaveAndClear())) {
+      revertingHash = state.currentHash;
+      window.location.hash = state.currentHash;
+      return;
+    }
+  }
+  await applyHashRoute(targetHash);
+}
+
 async function boot() {
   setLang(getLang());
   window.addEventListener("hashchange", handleHashRoute);
-  await Promise.all([refreshStatus(), handleHashRoute()]);
+  window.addEventListener("beforeunload", (evt) => {
+    if (hasAnyUnsaved(state)) {
+      evt.preventDefault();
+      evt.returnValue = "";
+    }
+  });
+  const initialHash = window.location.hash || "#programs";
+  await Promise.all([refreshStatus(), applyHashRoute(initialHash)]);
   window.setInterval(refreshStatus, 2500);
 }
 

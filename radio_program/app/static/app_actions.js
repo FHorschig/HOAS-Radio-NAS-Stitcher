@@ -1,5 +1,10 @@
 import { api } from "./api.js";
 import { setLang, t } from "./i18n.js";
+import {
+  programSnapshot,
+  setModalGuarded,
+  syncEditorDirtyUi,
+} from "./unsaved.js";
 
 export function createActions(ctx) {
   const { state, runAction, refreshCatalog, render } = ctx;
@@ -14,22 +19,8 @@ export function createActions(ctx) {
 function buildNavActions(ctx) {
   const { state, runAction, refreshCatalog, refreshStatus, render } = ctx;
   return {
-    goPrograms: async () => {
-      window.location.hash = "#programs";
-      state.view = "programs";
-      state.editorProgram = null;
-      await runAction(refreshCatalog);
-      render.all();
-    },
-    openProgram: async (id) => {
-      window.location.hash = `#program/${encodeURIComponent(id)}`;
-      state.view = "editor";
-      await runAction(async () => {
-        await refreshCatalog();
-        state.editorProgram = await api.getProgram(id);
-      });
-      render.all();
-    },
+    goPrograms: () => ctx.navigateTo("#programs"),
+    openProgram: (id) => ctx.navigateTo(`#program/${encodeURIComponent(id)}`),
     activateProgram: (id) =>
       runAction(async () => {
         await api.activateProgram(id);
@@ -48,10 +39,8 @@ function buildNavActions(ctx) {
         render.all();
       });
     },
-    openNewProgramModal: () => {
-      state.modal = { kind: "new_program" };
-      render.modal();
-    },
+    openNewProgramModal: () =>
+      setModalGuarded(state, render, { kind: "new_program" }),
     createProgram: (payload) =>
       runAction(async () => {
         const created = await api.createProgram(payload);
@@ -61,12 +50,14 @@ function buildNavActions(ctx) {
     saveProgram: () =>
       runAction(async () => {
         const p = state.editorProgram;
-        state.editorProgram = await api.updateProgram(p.id, {
+        const saved = await api.updateProgram(p.id, {
           name: p.name,
           source_ids: p.source_ids,
           crossfade_ms: p.crossfade_ms,
           slots: p.slots,
         });
+        state.editorProgram = saved;
+        state.editorBaseline = programSnapshot(saved);
         await refreshCatalog();
         await refreshStatus();
         render.all();
@@ -111,6 +102,7 @@ function buildSlotActions(state, render) {
       if (slot) {
         slot.start_minute = startMin;
         slot.end_minute = endMin;
+        syncEditorDirtyUi(state);
       }
     },
     saveSlot: (idx, updated) => {
@@ -135,13 +127,13 @@ function buildSlotActions(state, render) {
 
 function buildSourceActions(state, runAction, refreshCatalog, render) {
   return {
-    openSourcesModal: () => {
-      state.modal = { kind: "sources_list" };
-      render.modal();
-    },
-    openSourceForm: (source) => {
-      state.modal = { kind: "source_form", source, draft: null };
-      render.modal();
+    openSourcesModal: () =>
+      setModalGuarded(state, render, { kind: "sources_list" }),
+    openSourceForm: async (source) => {
+      const next = { kind: "source_form", source, draft: null };
+      if (!(await setModalGuarded(state, render, next))) {
+        return;
+      }
       api
         .listMediaFolders()
         .then((res) => {
@@ -174,10 +166,7 @@ function buildSourceActions(state, runAction, refreshCatalog, render) {
         render.all();
       });
     },
-    closeModal: () => {
-      state.modal = null;
-      render.modal();
-    },
+    closeModal: () => setModalGuarded(state, render, null),
   };
 }
 

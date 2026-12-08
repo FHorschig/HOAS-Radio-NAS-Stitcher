@@ -159,4 +159,11 @@ export const DE = {
   default_badge: "Standard",
   fallback_n: "Fallback {n}",
   drag_to_reorder: "Zum Sortieren ziehen",
+  unsaved_badge: "Ungespeichert",
+  unsaved_title: "Ungespeicherte Änderungen",
+  unsaved_prompt:
+    "Es gibt ungespeicherte Änderungen. Ohne Speichern verlassen?",
+  unsaved_stay: "Bleiben",
+  unsaved_discard: "Verwerfen",
+  unsaved_save_leave: "Speichern & verlassen",
 };

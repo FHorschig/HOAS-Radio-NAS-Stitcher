@@ -3,6 +3,7 @@ import { t } from "./i18n.js";
 import { defaultSourceFilter } from "./source_filter.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 import { renderTimeline } from "./timeline.js";
+import { isEditorDirty, syncEditorDirtyUi } from "./unsaved.js";
 
 export function renderEditorView(root, state, actions) {
   clearEl(root);
@@ -17,6 +18,11 @@ export function renderEditorView(root, state, actions) {
       prog.fallback_source_id,
     ].filter((id, i, arr) => id && arr.indexOf(id) === i);
   }
+  const dirtyBadge = el("span", {
+    className: "badge badge-warn unsaved-badge",
+    text: t("unsaved_badge"),
+    hidden: !isEditorDirty(state),
+  });
   const saveBtn = el("button", {
     className: "btn-primary",
     text: t("save"),
@@ -25,13 +31,14 @@ export function renderEditorView(root, state, actions) {
   const timelineBox = el("section", { className: "timeline-panel" });
   const syncSaveState = () => {
     saveBtn.disabled = !prog.name?.trim() || !prog.source_ids?.length;
+    syncEditorDirtyUi(state);
   };
   const onSourcesChanged = () => {
     syncSaveState();
     syncProgramDefaults(prog, state.sources, timelineBox);
   };
   syncSaveState();
-  root.appendChild(buildTopToolbar(actions, saveBtn));
+  root.appendChild(buildTopToolbar(actions, dirtyBadge, saveBtn));
   root.appendChild(
     buildSettingsForm(prog, state, actions, syncSaveState, onSourcesChanged)
   );
@@ -66,13 +73,13 @@ function renderEditorTimeline(timelineBox, prog, state, actions) {
   });
 }
 
-function buildTopToolbar(actions, saveBtn) {
+function buildTopToolbar(actions, dirtyBadge, saveBtn) {
   return el("div", { className: "toolbar" }, [
     el("div", { className: "row" }, [
       el("button", { text: t("back"), onClick: actions.goPrograms }),
       el("h2", { text: t("edit_program_heading") }),
     ]),
-    saveBtn,
+    el("div", { className: "row" }, [dirtyBadge, saveBtn]),
   ]);
 }
 
@@ -123,6 +130,7 @@ function buildNameCrossfadeGrid(prog, syncSave) {
         value: prog.crossfade_ms,
         onInput: (e) => {
           prog.crossfade_ms = Number(e.target.value) || 0;
+          syncSave();
         },
       }),
     ]),

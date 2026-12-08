@@ -1,6 +1,7 @@
 package com.fhorschig.radioprogram.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -81,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.radio_core.CoreException
 import uniffi.radio_core.ProgramDetail
+import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.ProgramsList
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
@@ -107,8 +109,24 @@ fun RadioApp(container: AppContainer) {
     var showUpcoming by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var pendingExportProgramId by remember { mutableStateOf<String?>(null) }
+    var editorDirty by remember { mutableStateOf(false) }
+    var editorBuildSaveInput by remember { mutableStateOf<(() -> ProgramUpdateInput?)?>(null) }
+    var pendingNavAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var savingAndLeaving by remember { mutableStateOf(false) }
 
     val strings = Strings.forLang(lang)
+
+    fun requestTabChange(targetTab: Int, onProceed: () -> Unit = { selectedTab = targetTab }) {
+        if (selectedTab == 1 && targetTab != 1 && editorDirty) {
+            pendingNavAction = onProceed
+        } else {
+            onProceed()
+        }
+    }
+
+    BackHandler(enabled = selectedTab == 1 && editorDirty && !showUpcoming && !showUpdateDialog) {
+        pendingNavAction = { selectedTab = 0 }
+    }
 
     fun reloadAll(selectProgramId: String? = null) {
         scope.launch {
@@ -274,7 +292,7 @@ fun RadioApp(container: AppContainer) {
                 NavigationBar(containerColor = SlateSurface) {
                     NavigationBarItem(
                         selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
+                        onClick = { requestTabChange(0) },
                         icon = { Icon(Icons.Default.Radio, contentDescription = null) },
                         label = { Text(strings.tabPrograms) },
                     )
@@ -291,7 +309,7 @@ fun RadioApp(container: AppContainer) {
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
+                        onClick = { requestTabChange(2) },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
                         label = { Text(strings.tabSources) },
                     )
@@ -361,12 +379,17 @@ fun RadioApp(container: AppContainer) {
                     strings = strings,
                     program = editingProgram,
                     sources = sources,
+                    onDirtyStateChanged = { dirty, buildInput ->
+                        editorDirty = dirty
+                        editorBuildSaveInput = buildInput
+                    },
                     onSave = { pid, updateInput ->
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) { core.updateProgram(pid, updateInput) }
                             }.onSuccess { saved ->
                                 editingProgram = saved
+                                editorDirty = false
                                 reloadAll(saved.id)
                                 engine.onProgramOrConfigChanged()
                                 snackbar.showSnackbar(strings.savedMsg)
@@ -468,6 +491,56 @@ fun RadioApp(container: AppContainer) {
             strings = strings,
             updater = updater,
             onDismiss = { showUpdateDialog = false },
+        )
+    }
+
+    pendingNavAction?.let { proceed ->
+        val prog = editingProgram
+        val buildInput = editorBuildSaveInput
+        val canSaveAndLeave = prog != null && buildInput != null
+        UnsavedChangesDialog(
+            strings = strings,
+            saving = savingAndLeaving,
+            onStay = { pendingNavAction = null },
+            onDiscard = {
+                pendingNavAction = null
+                editorDirty = false
+                editorBuildSaveInput = null
+                proceed()
+            },
+            onSaveAndLeave = if (canSaveAndLeave) {
+                {
+                    if (!savingAndLeaving) {
+                        val updateInput = buildInput!!()
+                        if (updateInput != null) {
+                            savingAndLeaving = true
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        core.updateProgram(prog!!.id, updateInput)
+                                    }
+                                }.onSuccess { saved ->
+                                    editingProgram = saved
+                                    reloadAll(saved.id)
+                                    engine.onProgramOrConfigChanged()
+                                    editorDirty = false
+                                    editorBuildSaveInput = null
+                                    pendingNavAction = null
+                                    savingAndLeaving = false
+                                    proceed()
+                                    snackbar.showSnackbar(strings.savedMsg)
+                                }.onFailure { err ->
+                                    pendingNavAction = null
+                                    savingAndLeaving = false
+                                    showError(err)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                null
+            },
         )
     }
 }

@@ -62,8 +62,17 @@ fun UpdateDialog(
     var downloadedFile by remember { mutableStateOf<File?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var infoNote by remember { mutableStateOf<String?>(null) }
-    var tokenInput by remember { mutableStateOf(updater.getSavedToken()) }
+    var savedToken by remember { mutableStateOf(updater.getSavedToken()) }
+    var tokenInput by remember { mutableStateOf(savedToken) }
     var showTokenField by remember { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val tokenDirty = isUpdateTokenDirty(showTokenField, savedToken, tokenInput)
+    val requestClose = {
+        if (!downloading) {
+            if (tokenDirty) showDiscardConfirm = true else onDismiss()
+        }
+    }
 
     fun runCheck(overrideToken: String? = null) {
         checking = true
@@ -123,7 +132,7 @@ fun UpdateDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!downloading) onDismiss() },
+        onDismissRequest = requestClose,
         title = { Text(strings.updateTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -248,6 +257,7 @@ fun UpdateDialog(
                         enabled = !checking && !downloading,
                         onClick = {
                             updater.saveToken(tokenInput)
+                            savedToken = tokenInput.trim()
                             runCheck(tokenInput.ifBlank { null })
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -274,11 +284,22 @@ fun UpdateDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !downloading, onClick = onDismiss) {
+            TextButton(enabled = !downloading, onClick = requestClose) {
                 Text(strings.updateClose)
             }
         },
     )
+
+    if (showDiscardConfirm) {
+        UnsavedChangesDialog(
+            strings = strings,
+            onStay = { showDiscardConfirm = false },
+            onDiscard = {
+                showDiscardConfirm = false
+                onDismiss()
+            },
+        )
+    }
 }
 
 private fun formatMb(bytes: Long): String {

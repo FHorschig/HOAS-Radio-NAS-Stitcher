@@ -317,6 +317,7 @@ private fun SourceEditorDialog(
     var age by remember { mutableStateOf(initial?.podcastAgeFilter ?: PodcastAgeFilter.ALL) }
     var scanning by remember { mutableStateOf(false) }
     var scanResult by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -337,9 +338,21 @@ private fun SourceEditorDialog(
         SourceType.RADIO, SourceType.PODCAST ->
             url.trim().startsWith("http://") || url.trim().startsWith("https://")
     }
+    val dirty = isSourceDraftDirty(
+        initial = initial,
+        name = name,
+        type = type,
+        url = url,
+        folderUri = folderUri,
+        order = order,
+        age = age,
+    )
+    val requestClose = {
+        if (dirty) showDiscardConfirm = true else onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         title = { Text(title) },
         text = {
             Column(
@@ -476,9 +489,20 @@ private fun SourceEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = requestClose) {
                 Text(strings.cancel)
             }
         },
     )
+
+    if (showDiscardConfirm) {
+        UnsavedChangesDialog(
+            strings = strings,
+            onStay = { showDiscardConfirm = false },
+            onDiscard = {
+                showDiscardConfirm = false
+                onDismiss()
+            },
+        )
+    }
 }

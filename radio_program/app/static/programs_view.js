@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { buildSourceOrderList } from "./source_order_list.js";
+import { newProgramSnapshot } from "./unsaved.js";
 
 function triggerDownload(url) {
   const link = el("a", { href: url, download: "radio-program-config.json" });
@@ -142,11 +143,15 @@ function renderProgramCard(prog, isActive, srcMap, actions) {
 
 export function renderNewProgramModal(root, state, actions) {
   clearEl(root);
-  const form = {
-    name: "",
-    source_ids: state.sources.slice(0, 2).map((s) => s.id),
-    crossfade_ms: 500,
-  };
+  if (!state.modal.form) {
+    state.modal.form = {
+      name: "",
+      source_ids: state.sources.slice(0, 2).map((s) => s.id),
+      crossfade_ms: 500,
+    };
+    state.modal.baseline = newProgramSnapshot(state.modal.form);
+  }
+  const form = state.modal.form;
   const errEl = el("div", { className: "badge badge-err", hidden: true });
   const nameIn = el("input", {
     type: "text",

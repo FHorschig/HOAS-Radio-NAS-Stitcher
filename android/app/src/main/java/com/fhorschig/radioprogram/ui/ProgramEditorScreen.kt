@@ -31,10 +31,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -46,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
+import com.fhorschig.radioprogram.ui.theme.AmberWarn
 import com.fhorschig.radioprogram.ui.theme.RoseErr
 import com.fhorschig.radioprogram.ui.theme.SkyAccent
 import com.fhorschig.radioprogram.ui.theme.SlateBorder
@@ -55,12 +58,6 @@ import uniffi.radio_core.ProgramSlotInput
 import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.SelectionMode
 import uniffi.radio_core.Source
-
-private fun formatMinutes(mins: Int): String {
-    val h = (mins / 60).coerceIn(0, 24)
-    val m = (mins % 60).coerceIn(0, 59)
-    return "%02d:%02d".format(h, m)
-}
 
 private fun parseMinutes(text: String): Int? {
     val parts = text.trim().split(":")
@@ -78,42 +75,66 @@ fun ProgramEditorScreen(
     program: ProgramDetail?,
     sources: List<Source>,
     onSave: (String, ProgramUpdateInput) -> Unit,
+    onDirtyStateChanged: (Boolean, (() -> ProgramUpdateInput?)?) -> Unit = { _, _ -> },
 ) {
     if (program == null) {
         return
     }
 
     var name by remember(program.id) { mutableStateOf(program.name) }
-    val programSources = remember(program.id) { mutableStateListOf<String>() }
+    val programSources = remember(program.id) {
+        mutableStateListOf<String>().apply { addAll(initialProgramSources(program)) }
+    }
     var crossfade by remember(program.id) { mutableStateOf(program.crossfadeMs.toString()) }
-    val slots = remember(program.id) { mutableStateListOf<ProgramSlotInput>() }
+    val slots = remember(program.id) {
+        mutableStateListOf<ProgramSlotInput>().apply {
+            addAll(program.slots.map { it.toSlotInput() })
+        }
+    }
 
     LaunchedEffect(program) {
         name = program.name
         programSources.clear()
-        val initialSources = program.sourceIds.ifEmpty {
-            listOf(program.defaultSourceId, program.fallbackSourceId).distinct()
-        }
-        programSources.addAll(initialSources)
+        programSources.addAll(initialProgramSources(program))
         crossfade = program.crossfadeMs.toString()
         slots.clear()
-        program.slots.forEach { s ->
-            slots.add(
-                ProgramSlotInput(
-                    id = s.id,
-                    name = s.name,
-                    enabled = s.enabled,
-                    selectionMode = s.selectionMode,
-                    startMinute = s.startMinute,
-                    endMinute = s.endMinute,
-                    repeatHourly = s.repeatHourly,
-                    weekdays = s.weekdays,
-                    endOnEpisodeConclude = s.endOnEpisodeConclude,
-                    sortOrder = s.sortOrder,
-                    sourceIds = s.sourceIds,
-                )
-            )
-        }
+        program.slots.forEach { s -> slots.add(s.toSlotInput()) }
+    }
+
+    fun buildUpdateInput(): ProgramUpdateInput {
+        val ms = crossfade.toIntOrNull()?.coerceIn(0, 10_000) ?: 500
+        return ProgramUpdateInput(
+            name = name.trim(),
+            sourceIds = programSources.toList(),
+            crossfadeMs = ms,
+            slots = slots.mapIndexed { idx, s ->
+                s.copy(sortOrder = idx, weekdays = s.weekdays.sorted())
+            },
+        )
+    }
+
+    val isDirty = isProgramEditorDirty(
+        program = program,
+        name = name,
+        crossfade = crossfade,
+        programSources = programSources.toList(),
+        slots = slots.toList(),
+    )
+    val canSave = name.isNotBlank() && programSources.isNotEmpty()
+
+    LaunchedEffect(
+        program.id,
+        isDirty,
+        canSave,
+        name,
+        crossfade,
+        programSources.toList(),
+        slots.toList(),
+    ) {
+        onDirtyStateChanged(isDirty, if (canSave) ({ buildUpdateInput() }) else null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onDirtyStateChanged(false, null) }
     }
 
     var editingSlotIdx by remember { mutableStateOf<Int?>(null) }
@@ -133,25 +154,31 @@ fun ProgramEditorScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = strings.editorHeading,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
+                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = strings.editorHeading,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (isDirty) {
+                        Spacer(Modifier.height(4.dp))
+                        Surface(
+                            color = AmberWarn.copy(alpha = 0.2f),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Text(
+                                text = strings.unsavedBadge,
+                                color = AmberWarn,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 Button(
-                    enabled = name.isNotBlank() && programSources.isNotEmpty(),
-                    onClick = {
-                        val ms = crossfade.toIntOrNull()?.coerceIn(0, 10_000) ?: 500
-                        onSave(
-                            program.id,
-                            ProgramUpdateInput(
-                                name = name.trim(),
-                                sourceIds = programSources.toList(),
-                                crossfadeMs = ms,
-                                slots = slots.mapIndexed { idx, s -> s.copy(sortOrder = idx) },
-                            ),
-                        )
-                    },
+                    enabled = canSave,
+                    onClick = { onSave(program.id, buildUpdateInput()) },
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null)
                     Text(" ${strings.save}")
@@ -250,7 +277,7 @@ fun ProgramEditorScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            val timeRange = "${formatMinutes(slot.startMinute)}–${formatMinutes(slot.endMinute)}"
+                            val timeRange = "${formatEditorMinutes(slot.startMinute)}–${formatEditorMinutes(slot.endMinute)}"
                             val freq = if (slot.repeatHourly) " · ${strings.repeatHourly}" else ""
                             val mode = if (slot.selectionMode == SelectionMode.RANDOM) strings.modeRandom else strings.modeQueue
                             Text(
@@ -341,22 +368,38 @@ private fun SlotEditorDialog(
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var enabled by remember { mutableStateOf(initial.enabled) }
-    var startText by remember { mutableStateOf(formatMinutes(initial.startMinute)) }
-    var endText by remember { mutableStateOf(formatMinutes(initial.endMinute)) }
+    var startText by remember { mutableStateOf(formatEditorMinutes(initial.startMinute)) }
+    var endText by remember { mutableStateOf(formatEditorMinutes(initial.endMinute)) }
     var repeatHourly by remember { mutableStateOf(initial.repeatHourly) }
     var endOnConclude by remember { mutableStateOf(initial.endOnEpisodeConclude) }
     var mode by remember { mutableStateOf(initial.selectionMode) }
     val selectedDays = remember { mutableStateListOf<Int>().apply { addAll(initial.weekdays) } }
     val selectedSources = remember { mutableStateListOf<String>().apply { addAll(initial.sourceIds) } }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
 
     val startMin = parseMinutes(startText)
     val endMin = parseMinutes(endText)
     val timeValid = startMin != null && endMin != null && endMin > startMin &&
         (!repeatHourly || (endMin - startMin) <= 60)
     val formValid = name.isNotBlank() && timeValid && selectedDays.isNotEmpty() && selectedSources.isNotEmpty()
+    val dirty = isSlotDraftDirty(
+        initial = initial,
+        name = name,
+        enabled = enabled,
+        startText = startText,
+        endText = endText,
+        repeatHourly = repeatHourly,
+        endOnConclude = endOnConclude,
+        mode = mode,
+        selectedDays = selectedDays.toList(),
+        selectedSources = selectedSources.toList(),
+    )
+    val requestClose = {
+        if (dirty) showDiscardConfirm = true else onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestClose,
         title = { Text(title) },
         text = {
             Column(
@@ -470,9 +513,20 @@ private fun SlotEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = requestClose) {
                 Text(strings.cancel)
             }
         },
     )
+
+    if (showDiscardConfirm) {
+        UnsavedChangesDialog(
+            strings = strings,
+            onStay = { showDiscardConfirm = false },
+            onDiscard = {
+                showDiscardConfirm = false
+                onDismiss()
+            },
+        )
+    }
 }

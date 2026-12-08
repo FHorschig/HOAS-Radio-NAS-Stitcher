@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { t } from "./i18n.js";
+import { guardModalClose } from "./unsaved.js";
 
 const LIMIT = 30;
 const HTTP_CONFLICT = 409;
@@ -39,7 +40,10 @@ export function createUpcomingActions(ctx) {
 
 function buildActions({ state, refreshStatus, render, applyData, runMut }) {
   return {
-    openUpcoming: () => {
+    openUpcoming: async () => {
+      if (!(await guardModalClose(state))) {
+        return;
+      }
       state.modal = { kind: "upcoming" };
       render.header();
       return runMut(() => api.getUpcoming(LIMIT));

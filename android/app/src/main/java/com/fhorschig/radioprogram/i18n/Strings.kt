@@ -126,6 +126,12 @@ data class AppStrings(
     val addedBadge: String,
     val noMatchingSources: String,
     val dragToReorder: String,
+    val unsavedBadge: String,
+    val unsavedTitle: String,
+    val unsavedPrompt: String,
+    val unsavedStay: String,
+    val unsavedDiscard: String,
+    val unsavedSaveLeave: String,
 )
 
 object Strings {
@@ -255,6 +261,12 @@ object Strings {
         addedBadge = "Hinzugefügt",
         noMatchingSources = "Keine passenden Quellen.",
         dragToReorder = "Zum Sortieren ziehen",
+        unsavedBadge = "Ungespeichert",
+        unsavedTitle = "Ungespeicherte Änderungen",
+        unsavedPrompt = "Es gibt ungespeicherte Änderungen. Ohne Speichern verlassen?",
+        unsavedStay = "Bleiben",
+        unsavedDiscard = "Verwerfen",
+        unsavedSaveLeave = "Speichern & verlassen",
     )
 
     val en = AppStrings(
@@ -383,6 +395,12 @@ object Strings {
         addedBadge = "Added",
         noMatchingSources = "No matching sources.",
         dragToReorder = "Drag to reorder",
+        unsavedBadge = "Unsaved",
+        unsavedTitle = "Unsaved changes",
+        unsavedPrompt = "You have unsaved changes. Leave without saving?",
+        unsavedStay = "Stay",
+        unsavedDiscard = "Discard",
+        unsavedSaveLeave = "Save & leave",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

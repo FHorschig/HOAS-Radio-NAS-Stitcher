@@ -10,6 +10,7 @@ import {
   makeSelect,
   sourceTypeLabel,
 } from "./source_filter.js";
+import { initSourceDraft, sourceDraftSnapshot } from "./unsaved.js";
 
 export function renderSourcesListModal(root, state, actions) {
   clearEl(root);
@@ -79,9 +80,12 @@ function buildSourceListRow(src, actions) {
 
 export function renderSourceFormModal(root, state, actions) {
   const editing = state.modal.source;
-  const draft = state.modal.draft || initSourceDraft(editing);
+  if (!state.modal.draft) {
+    state.modal.draft = initSourceDraft(editing);
+    state.modal.baseline = sourceDraftSnapshot(state.modal.draft);
+  }
+  const draft = state.modal.draft;
   const folderFilter = state.modal.folderFilter || defaultSourceFilter();
-  state.modal.draft = draft;
   state.modal.folderFilter = folderFilter;
   let testState = { busy: false, ok: null, text: "" };
 
@@ -112,17 +116,6 @@ export function renderSourceFormModal(root, state, actions) {
     );
   }
   rerender();
-}
-
-function initSourceDraft(src) {
-  return {
-    name: src?.name || "",
-    type: src?.type || "radio",
-    url: src?.url || "",
-    path: src?.path ?? "",
-    podcast_order: src?.podcast_order || "newest_first",
-    podcast_age_filter: src?.podcast_age_filter || "all",
-  };
 }
 
 function toPayload(draft) {

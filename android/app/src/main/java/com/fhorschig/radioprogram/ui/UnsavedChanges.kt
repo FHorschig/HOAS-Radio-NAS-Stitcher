@@ -1,0 +1,160 @@
+package com.fhorschig.radioprogram.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+import com.fhorschig.radioprogram.i18n.AppStrings
+import com.fhorschig.radioprogram.ui.theme.RoseErr
+import uniffi.radio_core.PodcastAgeFilter
+import uniffi.radio_core.PodcastOrder
+import uniffi.radio_core.ProgramDetail
+import uniffi.radio_core.ProgramSlot
+import uniffi.radio_core.ProgramSlotInput
+import uniffi.radio_core.SelectionMode
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceType
+
+internal fun formatEditorMinutes(mins: Int): String {
+    val h = (mins / 60).coerceIn(0, 24)
+    val m = (mins % 60).coerceIn(0, 59)
+    return "%02d:%02d".format(h, m)
+}
+
+internal fun initialProgramSources(program: ProgramDetail): List<String> =
+    program.sourceIds.ifEmpty {
+        listOf(program.defaultSourceId, program.fallbackSourceId)
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+internal fun ProgramSlot.toSlotInput(sortOrderOverride: Int = sortOrder): ProgramSlotInput =
+    ProgramSlotInput(
+        id = id,
+        name = name,
+        enabled = enabled,
+        selectionMode = selectionMode,
+        startMinute = startMinute,
+        endMinute = endMinute,
+        repeatHourly = repeatHourly,
+        weekdays = weekdays.sorted(),
+        endOnEpisodeConclude = endOnEpisodeConclude,
+        sortOrder = sortOrderOverride,
+        sourceIds = sourceIds,
+    )
+
+internal fun isProgramEditorDirty(
+    program: ProgramDetail,
+    name: String,
+    crossfade: String,
+    programSources: List<String>,
+    slots: List<ProgramSlotInput>,
+): Boolean {
+    if (name != program.name) return true
+    if (crossfade != program.crossfadeMs.toString()) return true
+    if (programSources != initialProgramSources(program)) return true
+    val baselineSlots = program.slots.mapIndexed { idx, s -> s.toSlotInput(sortOrderOverride = idx) }
+    val normalizedCurrent = slots.mapIndexed { idx, s ->
+        s.copy(sortOrder = idx, weekdays = s.weekdays.sorted())
+    }
+    return normalizedCurrent != baselineSlots
+}
+
+internal fun isSlotDraftDirty(
+    initial: ProgramSlotInput,
+    name: String,
+    enabled: Boolean,
+    startText: String,
+    endText: String,
+    repeatHourly: Boolean,
+    endOnConclude: Boolean,
+    mode: SelectionMode,
+    selectedDays: List<Int>,
+    selectedSources: List<String>,
+): Boolean {
+    return name != initial.name ||
+        enabled != initial.enabled ||
+        startText != formatEditorMinutes(initial.startMinute) ||
+        endText != formatEditorMinutes(initial.endMinute) ||
+        repeatHourly != initial.repeatHourly ||
+        endOnConclude != initial.endOnEpisodeConclude ||
+        mode != initial.selectionMode ||
+        selectedDays.sorted() != initial.weekdays.sorted() ||
+        selectedSources != initial.sourceIds
+}
+
+internal fun isSourceDraftDirty(
+    initial: Source?,
+    name: String,
+    type: SourceType,
+    url: String,
+    folderUri: String,
+    order: PodcastOrder,
+    age: PodcastAgeFilter,
+): Boolean {
+    return name != initial?.name.orEmpty() ||
+        type != (initial?.sourceType ?: SourceType.FILE) ||
+        url != initial?.url.orEmpty() ||
+        folderUri != initial?.path.orEmpty() ||
+        order != (initial?.podcastOrder ?: PodcastOrder.NEWEST_FIRST) ||
+        age != (initial?.podcastAgeFilter ?: PodcastAgeFilter.ALL)
+}
+
+internal fun isNewProgramDraftDirty(
+    initialSources: List<String>,
+    name: String,
+    crossfade: String,
+    programSources: List<String>,
+): Boolean {
+    return name.isNotEmpty() ||
+        crossfade != "500" ||
+        programSources != initialSources
+}
+
+internal fun isUpdateTokenDirty(
+    showTokenField: Boolean,
+    savedToken: String,
+    tokenInput: String,
+): Boolean {
+    return showTokenField && tokenInput.trim() != savedToken.trim()
+}
+
+@Composable
+internal fun UnsavedChangesDialog(
+    strings: AppStrings,
+    onStay: () -> Unit,
+    onDiscard: () -> Unit,
+    onSaveAndLeave: (() -> Unit)? = null,
+    saving: Boolean = false,
+) {
+    AlertDialog(
+        onDismissRequest = { if (!saving) onStay() },
+        title = { Text(strings.unsavedTitle) },
+        text = { Text(strings.unsavedPrompt) },
+        confirmButton = {
+            if (onSaveAndLeave != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(enabled = !saving, onClick = onDiscard) {
+                        Text(strings.unsavedDiscard, color = RoseErr)
+                    }
+                    Button(enabled = !saving, onClick = onSaveAndLeave) {
+                        Text(strings.unsavedSaveLeave)
+                    }
+                }
+            } else {
+                TextButton(enabled = !saving, onClick = onDiscard) {
+                    Text(strings.unsavedDiscard, color = RoseErr)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !saving, onClick = onStay) {
+                Text(strings.unsavedStay)
+            }
+        },
+    )
+}
