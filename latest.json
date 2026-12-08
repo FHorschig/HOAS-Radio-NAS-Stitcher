@@ -1,0 +1,9 @@
+{
+  "versionCode": 8,
+  "versionName": "1.0.7",
+  "apkFile": "RadioProgram-v1.0.7-debug.apk",
+  "sha256": "c09e352cee9440e0e280988c6a63d28da3be338990f1dfbbc85fa913c2249e0a",
+  "sizeBytes": 33216984,
+  "commit": "01f797f",
+  "notes": "In-app GitHub update checker, SHA-256 verified APK downloader, and package installer."
+}
