@@ -1,0 +1,753 @@
+package com.fhorschig.radioprogram.playback
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.fhorschig.radioprogram.media.HttpFetcher
+import com.fhorschig.radioprogram.media.SafMediaLibrary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.radio_core.ActiveSnapshot
+import uniffi.radio_core.EpisodeInfo
+import uniffi.radio_core.PlaybackItem
+import uniffi.radio_core.ProgramDetail
+import uniffi.radio_core.ProjectionResult
+import uniffi.radio_core.RadioCore
+import uniffi.radio_core.SlotMatch
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceType
+import uniffi.radio_core.shouldRecordPlayed
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+enum class UiStreamState {
+    IDLE,
+    CONNECTING,
+    PLAYING,
+    ERROR,
+}
+
+data class PlaybackUiState(
+    val state: UiStreamState = UiStreamState.IDLE,
+    val activeProgramId: String = "",
+    val activeProgramName: String = "",
+    val title: String = "",
+    val source: Source? = null,
+    val filePath: String? = null,
+    val episode: EpisodeInfo? = null,
+    val slotMatch: SlotMatch? = null,
+    val onFallback: Boolean = false,
+    val currentVote: Int = 0,
+    val errorCode: String? = null,
+    val errorDetail: String? = null,
+    val statusNoteCode: String? = null,
+    val elapsedSec: Double = 0.0,
+    val durationSec: Double? = null,
+) {
+    val canSkipSong: Boolean
+        get() = state != UiStreamState.IDLE && source?.sourceType == SourceType.FILE
+
+    val canSkipSlot: Boolean
+        get() = state != UiStreamState.IDLE && slotMatch != null
+}
+
+private data class ResolvedEnv(
+    val filesBySource: Map<String, List<String>>,
+    val episodesBySource: Map<String, List<EpisodeInfo>>,
+    val durations: Map<String, Double>,
+    val sourceErrors: Map<String, String>,
+)
+
+class PlaybackEngine(
+    private val context: Context,
+    val core: RadioCore,
+    val library: SafMediaLibrary,
+    val fetcher: HttpFetcher,
+) {
+    companion object {
+        private const val OVERRUN_CAP_SEC = 1800.0
+        private const val FALLBACK_RETRY_MS = 30_000L
+        private const val SILENT_RETRY_MS = 5_000L
+        private const val RADIO_HEARTBEAT_SEC = 30.0
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _uiState = MutableStateFlow(PlaybackUiState())
+    val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val _upcoming = MutableStateFlow<ProjectionResult?>(null)
+    val upcoming: StateFlow<ProjectionResult?> = _upcoming.asStateFlow()
+
+    val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            true,
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .build()
+
+    private var activeItem: PlaybackItem? = null
+    private var activeProgram: ProgramDetail? = null
+    private var startedAtMs: Long = 0L
+    private var overrunStartMs: Long? = null
+    private var historyRecorded: Boolean = false
+    private var radioHistoryRowId: Long? = null
+    private var lastRadioHeartbeatSec: Double = 0.0
+    private var nextRetryAtMs: Long = 0L
+    private var tickJob: Job? = null
+    private var switchLock: Boolean = false
+
+    init {
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        val cur = activeItem
+                        if (cur != null && player.playWhenReady) {
+                            val clearErr = !cur.onFallback
+                            _uiState.value = _uiState.value.copy(
+                                state = UiStreamState.PLAYING,
+                                errorCode = if (clearErr) null else _uiState.value.errorCode,
+                                errorDetail = if (clearErr) null else _uiState.value.errorDetail,
+                            )
+                        }
+                    }
+
+                    Player.STATE_ENDED -> {
+                        scope.launch { handleCleanEof() }
+                    }
+
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                scope.launch {
+                    handlePlaybackFailure("decode_failed", error.localizedMessage ?: error.errorCodeName)
+                }
+            }
+        })
+        scope.launch { syncActiveProgramMeta() }
+    }
+
+    private fun nowIso(): String =
+        ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+
+    suspend fun syncActiveProgramMeta() {
+        val prog = withContext(Dispatchers.IO) {
+            runCatching { core.getActiveProgram() }.getOrNull()
+        } ?: return
+        activeProgram = prog
+        _uiState.value = _uiState.value.copy(
+            activeProgramId = prog.id,
+            activeProgramName = prog.name,
+        )
+    }
+
+    fun startPlayback() {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, RadioPlaybackService::class.java),
+        )
+        scope.launch {
+            core.clearFailedSources()
+            switchToPlanned(crossfade = false)
+            startTickLoop()
+        }
+    }
+
+    fun stopPlayback() {
+        tickJob?.cancel()
+        tickJob = null
+        scope.launch {
+            finalizeHistory(cleanEof = false)
+            player.stop()
+            player.clearMediaItems()
+            activeItem = null
+            overrunStartMs = null
+            val prog = activeProgram
+            _uiState.value = PlaybackUiState(
+                state = UiStreamState.IDLE,
+                activeProgramId = prog?.id.orEmpty(),
+                activeProgramName = prog?.name.orEmpty(),
+            )
+            refreshUpcoming()
+        }
+    }
+
+    fun skipSong() {
+        val cur = activeItem ?: return
+        if (cur.source.sourceType != SourceType.FILE) return
+        scope.launch {
+            val env = gatherEnv(includeAllSources = false)
+            val dec = withContext(Dispatchers.IO) {
+                core.resolveSourceItem(
+                    sourceId = cur.source.id,
+                    onFallback = cur.onFallback,
+                    slotMatch = cur.slotMatch,
+                    nowIso = nowIso(),
+                    filesBySource = env.filesBySource,
+                    episodesBySource = env.episodesBySource,
+                    durations = env.durations,
+                    sourceErrors = env.sourceErrors,
+                )
+            }
+            applyDecision(dec, crossfade = true)
+        }
+    }
+
+    fun skipSlot() {
+        val cur = activeItem ?: return
+        val slotMatch = cur.slotMatch ?: return
+        val prog = activeProgram ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                core.skipActiveAndOverlappingSlots(
+                    programId = prog.id,
+                    activeSlotId = slotMatch.slot.id,
+                    activeWindowStart = slotMatch.windowStart,
+                    nowIso = nowIso(),
+                )
+            }
+            switchToPlanned(crossfade = true)
+        }
+    }
+
+    fun voteCurrent(vote: Int) {
+        val cur = activeItem ?: return
+        val filePath = cur.filePath ?: return
+        val prog = activeProgram ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                core.upsertVote(prog.id, filePath, cur.source.id, vote)
+            }
+            _uiState.value = _uiState.value.copy(currentVote = vote)
+        }
+    }
+
+    fun onProgramOrConfigChanged() {
+        scope.launch {
+            syncActiveProgramMeta()
+            if (_uiState.value.state != UiStreamState.IDLE) {
+                core.onProgramChanged()
+                switchToPlanned(crossfade = true)
+            }
+            refreshUpcoming()
+        }
+    }
+
+    private fun startTickLoop() {
+        tickJob?.cancel()
+        tickJob = scope.launch {
+            while (isActive) {
+                delay(1_000L)
+                tickOnce()
+            }
+        }
+    }
+
+    private suspend fun tickOnce() {
+        if (switchLock) return
+        val nowMs = System.currentTimeMillis()
+        val cur = activeItem
+        if (cur == null) {
+            if (_uiState.value.state == UiStreamState.ERROR && nextRetryAtMs > 0L && nowMs >= nextRetryAtMs) {
+                core.clearFailedSources()
+                switchToPlanned(crossfade = false)
+            }
+            return
+        }
+
+        val elapsed = computeElapsedSec(cur)
+        val dur = cur.durationSec ?: playerDurationSec()
+        _uiState.value = _uiState.value.copy(elapsedSec = elapsed, durationSec = dur)
+
+        maybeRecordHistoryOnTick(cur, elapsed, dur)
+
+        val prog = withContext(Dispatchers.IO) {
+            runCatching { core.getActiveProgram() }.getOrNull()
+        } ?: return
+        activeProgram = prog
+
+        if (isOverrunningPodcast(cur, nowMs)) {
+            return
+        }
+
+        val needsSwitch = withContext(Dispatchers.IO) {
+            runCatching {
+                core.needsScheduleSwitch(
+                    programId = prog.id,
+                    activeSlotId = cur.slotMatch?.slot?.id,
+                    activeWindowStart = cur.slotMatch?.windowStart,
+                    nowIso = nowIso(),
+                )
+            }.getOrDefault(false)
+        }
+
+        val retryDue = cur.onFallback && nextRetryAtMs > 0L && nowMs >= nextRetryAtMs
+        if (needsSwitch || retryDue) {
+            core.clearFailedSources()
+            switchToPlanned(crossfade = true)
+        }
+    }
+
+    private fun computeElapsedSec(cur: PlaybackItem): Double {
+        if (cur.source.sourceType == SourceType.RADIO) {
+            return ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000.0
+        }
+        val posMs = player.currentPosition
+        return if (posMs > 0L) posMs / 1000.0
+        else ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000.0
+    }
+
+    private fun playerDurationSec(): Double? {
+        val d = player.duration
+        return if (d != C.TIME_UNSET && d > 0L) d / 1000.0 else null
+    }
+
+    private fun isOverrunningPodcast(cur: PlaybackItem, nowMs: Long): Boolean {
+        val sm = cur.slotMatch ?: return false
+        if (cur.source.sourceType != SourceType.PODCAST || !sm.slot.endOnEpisodeConclude) {
+            return false
+        }
+        val winEnd = runCatching { ZonedDateTime.parse(sm.windowEnd) }.getOrNull() ?: return false
+        if (ZonedDateTime.now().isBefore(winEnd)) {
+            return false
+        }
+        val start = overrunStartMs ?: nowMs.also { overrunStartMs = it }
+        return (nowMs - start) / 1000.0 < OVERRUN_CAP_SEC
+    }
+
+    private suspend fun maybeRecordHistoryOnTick(
+        cur: PlaybackItem,
+        elapsed: Double,
+        duration: Double?,
+    ) {
+        val prog = activeProgram ?: return
+        if (cur.source.sourceType == SourceType.RADIO) {
+            val rowId = radioHistoryRowId
+            if (rowId != null && elapsed - lastRadioHeartbeatSec >= RADIO_HEARTBEAT_SEC) {
+                lastRadioHeartbeatSec = elapsed
+                withContext(Dispatchers.IO) {
+                    runCatching { core.updateRadioHistory(rowId) }
+                }
+            }
+            return
+        }
+        if (!historyRecorded && shouldRecordPlayed(elapsed, duration, false)) {
+            historyRecorded = true
+            persistPlayedItem(prog.id, cur)
+        }
+    }
+
+    private suspend fun finalizeHistory(cleanEof: Boolean) {
+        val cur = activeItem ?: return
+        val prog = activeProgram ?: return
+        if (cur.source.sourceType == SourceType.RADIO) {
+            radioHistoryRowId?.let { id ->
+                withContext(Dispatchers.IO) { runCatching { core.updateRadioHistory(id) } }
+            }
+            radioHistoryRowId = null
+            return
+        }
+        val elapsed = computeElapsedSec(cur)
+        val dur = cur.durationSec ?: playerDurationSec()
+        if (!historyRecorded && shouldRecordPlayed(elapsed, dur, cleanEof)) {
+            historyRecorded = true
+            persistPlayedItem(prog.id, cur)
+        }
+    }
+
+    private suspend fun persistPlayedItem(programId: String, item: PlaybackItem) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                when (item.source.sourceType) {
+                    SourceType.FILE -> item.filePath?.let { fp ->
+                        core.incrementMusicPlay(programId, item.source.id, fp)
+                    }
+
+                    SourceType.PODCAST -> item.episode?.let { ep ->
+                        core.recordPodcastPlayed(
+                            programId = programId,
+                            sourceId = item.source.id,
+                            episodeGuid = ep.guid,
+                            episodeTitle = ep.title,
+                            episodeUrl = ep.url,
+                            publishedAt = ep.publishedAt,
+                        )
+                    }
+
+                    SourceType.RADIO -> Unit
+                }
+            }
+        }
+    }
+
+    private suspend fun handleCleanEof() {
+        val cur = activeItem ?: return
+        val prog = activeProgram ?: return
+        finalizeHistory(cleanEof = true)
+        if (cur.source.sourceType == SourceType.FILE) {
+            val env = gatherEnv(includeAllSources = false)
+            val dec = withContext(Dispatchers.IO) {
+                core.resolveSourceItem(
+                    sourceId = cur.source.id,
+                    onFallback = cur.onFallback,
+                    slotMatch = cur.slotMatch,
+                    nowIso = nowIso(),
+                    filesBySource = env.filesBySource,
+                    episodesBySource = env.episodesBySource,
+                    durations = env.durations,
+                    sourceErrors = env.sourceErrors,
+                )
+            }
+            applyDecision(dec, crossfade = true)
+            return
+        }
+        cur.slotMatch?.let { sm ->
+            if (cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
+                withContext(Dispatchers.IO) {
+                    core.markSlotCompleted(prog.id, sm.slot.id, sm.windowStart)
+                }
+            }
+        }
+        switchToPlanned(crossfade = true)
+    }
+
+    private suspend fun handlePlaybackFailure(code: String, detail: String) {
+        val cur = activeItem
+        if (cur != null) {
+            core.markSourceFailed(cur.source.id)
+        }
+        _uiState.value = _uiState.value.copy(
+            errorCode = code,
+            errorDetail = detail,
+        )
+        switchToPlanned(crossfade = false)
+    }
+
+    private suspend fun switchToPlanned(crossfade: Boolean) {
+        if (switchLock) return
+        switchLock = true
+        try {
+            syncActiveProgramMeta()
+            val env = gatherEnv(includeAllSources = false)
+            val dec = withContext(Dispatchers.IO) {
+                core.resolveNextItem(
+                    nowIso = nowIso(),
+                    filesBySource = env.filesBySource,
+                    episodesBySource = env.episodesBySource,
+                    durations = env.durations,
+                    sourceErrors = env.sourceErrors,
+                )
+            }
+            applyDecision(dec, crossfade = crossfade)
+        } finally {
+            switchLock = false
+        }
+    }
+
+    private suspend fun applyDecision(
+        dec: uniffi.radio_core.NextPlayDecision,
+        crossfade: Boolean,
+    ) {
+        val item = dec.item
+        if (item == null) {
+            finalizeHistory(cleanEof = false)
+            player.stop()
+            player.clearMediaItems()
+            activeItem = null
+            nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
+            _uiState.value = _uiState.value.copy(
+                state = UiStreamState.ERROR,
+                errorCode = dec.errorCode ?: "playback_error",
+                errorDetail = dec.errorDetail,
+                statusNoteCode = dec.statusNoteCode,
+            )
+            return
+        }
+
+        val resolvedUri = resolvePlayableUri(item)
+        if (resolvedUri == null) {
+            core.markSourceFailed(item.source.id)
+            nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
+            _uiState.value = _uiState.value.copy(
+                state = UiStreamState.ERROR,
+                errorCode = "source_unavailable",
+                errorDetail = item.title,
+            )
+            return
+        }
+
+        val prog = activeProgram
+        val fadeMs = if (crossfade && activeItem != null) (prog?.crossfadeMs ?: 500).coerceIn(0, 3000) else 0
+        if (fadeMs > 0 && player.isPlaying) {
+            fadeVolume(1f, 0f, fadeMs / 2L)
+        }
+        finalizeHistory(cleanEof = false)
+
+        activeItem = item
+        startedAtMs = System.currentTimeMillis()
+        overrunStartMs = null
+        historyRecorded = false
+        lastRadioHeartbeatSec = 0.0
+        nextRetryAtMs = if (item.onFallback) System.currentTimeMillis() + FALLBACK_RETRY_MS else 0L
+
+        if (item.source.sourceType == SourceType.RADIO && prog != null) {
+            radioHistoryRowId = withContext(Dispatchers.IO) {
+                runCatching { core.startRadioHistory(prog.id, item.source.id) }.getOrNull()
+            }
+        } else {
+            radioHistoryRowId = null
+        }
+
+        val vote = if (item.filePath != null && prog != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { core.getVote(prog.id, item.filePath!!) }.getOrDefault(0)
+            }
+        } else {
+            0
+        }
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(resolvedUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(item.title)
+                    .setArtist(item.source.name)
+                    .build()
+            )
+            .build()
+
+        player.volume = if (fadeMs > 0) 0f else 1f
+        player.setMediaItem(mediaItem)
+        player.prepare()
+        player.playWhenReady = true
+        if (fadeMs > 0) {
+            fadeVolume(0f, 1f, fadeMs / 2L)
+        }
+
+        _uiState.value = PlaybackUiState(
+            state = UiStreamState.CONNECTING,
+            activeProgramId = prog?.id.orEmpty(),
+            activeProgramName = prog?.name.orEmpty(),
+            title = item.title,
+            source = item.source,
+            filePath = item.filePath,
+            episode = item.episode,
+            slotMatch = item.slotMatch,
+            onFallback = item.onFallback,
+            currentVote = vote,
+            errorCode = dec.errorCode,
+            errorDetail = dec.errorDetail,
+            statusNoteCode = dec.statusNoteCode,
+            elapsedSec = 0.0,
+            durationSec = item.durationSec,
+        )
+        refreshUpcoming()
+    }
+
+    private suspend fun fadeVolume(from: Float, to: Float, durationMs: Long) {
+        if (durationMs <= 20L) {
+            player.volume = to
+            return
+        }
+        val steps = 8
+        val stepDelay = (durationMs / steps).coerceAtLeast(10L)
+        for (i in 1..steps) {
+            val frac = i.toFloat() / steps.toFloat()
+            player.volume = from + (to - from) * frac
+            delay(stepDelay)
+        }
+    }
+
+    private suspend fun resolvePlayableUri(item: PlaybackItem): Uri? {
+        return when (item.source.sourceType) {
+            SourceType.FILE -> item.filePath?.let { library.resolveContentUri(it) }
+            SourceType.PODCAST -> Uri.parse(item.mediaTarget)
+            SourceType.RADIO -> {
+                val resolved = runCatching { fetcher.resolveRadioUrl(item.mediaTarget) }
+                    .getOrDefault(item.mediaTarget)
+                Uri.parse(resolved)
+            }
+        }
+    }
+
+    private suspend fun gatherEnv(includeAllSources: Boolean): ResolvedEnv {
+        val sources = withContext(Dispatchers.IO) { core.listSources() }
+        val prog = activeProgram ?: withContext(Dispatchers.IO) { core.getActiveProgram() }
+        val neededIds = if (includeAllSources) {
+            sources.map { it.id }.toSet()
+        } else {
+            buildSet {
+                add(prog.defaultSourceId)
+                add(prog.fallbackSourceId)
+                prog.slots.filter { it.enabled }.forEach { addAll(it.sourceIds) }
+            }
+        }
+
+        val filesBySource = mutableMapOf<String, List<String>>()
+        val episodesBySource = mutableMapOf<String, List<EpisodeInfo>>()
+        val durations = mutableMapOf<String, Double>()
+        val sourceErrors = mutableMapOf<String, String>()
+
+        for (src in sources) {
+            if (src.id !in neededIds) continue
+            when (src.sourceType) {
+                SourceType.FILE -> {
+                    val scanned = library.scanFolder(src.path)
+                    filesBySource[src.id] = scanned.map { it.relPath }
+                    if (scanned.isNotEmpty()) {
+                        durations.putAll(library.getDurations(scanned, probeMissingLimit = 35))
+                    }
+                }
+
+                SourceType.PODCAST -> {
+                    val url = src.url.orEmpty()
+                    if (url.isNotBlank()) {
+                        runCatching { fetcher.fetchPodcastEpisodes(url) }
+                            .onSuccess { episodesBySource[src.id] = it }
+                            .onFailure { sourceErrors[src.id] = it.message ?: "RSS fetch failed" }
+                    }
+                }
+
+                SourceType.RADIO -> Unit
+            }
+        }
+        return ResolvedEnv(filesBySource, episodesBySource, durations, sourceErrors)
+    }
+
+    suspend fun refreshUpcoming(limit: UInt = 30u): ProjectionResult? {
+        val env = gatherEnv(includeAllSources = false)
+        val snap = activeItem?.let { cur ->
+            val overrunElapsed = overrunStartMs?.let {
+                ((System.currentTimeMillis() - it).coerceAtLeast(0L)) / 1000.0
+            } ?: 0.0
+            ActiveSnapshot(
+                source = cur.source,
+                title = cur.title,
+                filePath = cur.filePath,
+                episode = cur.episode,
+                slotMatch = cur.slotMatch,
+                onFallback = cur.onFallback,
+                elapsedSec = computeElapsedSec(cur),
+                durationSec = cur.durationSec ?: playerDurationSec(),
+                overrunElapsedSec = overrunElapsed,
+            )
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                core.projectUpcomingItems(
+                    nowIso = nowIso(),
+                    limit = limit,
+                    filesBySource = env.filesBySource,
+                    episodesBySource = env.episodesBySource,
+                    durations = env.durations,
+                    active = snap,
+                )
+            }.getOrNull()
+        }
+        _upcoming.value = result
+        return result
+    }
+
+    fun moveUpcoming(sourceId: String, filePath: String, fromIndex: Int, toIndex: Int) {
+        scope.launch {
+            val src = withContext(Dispatchers.IO) { core.getSource(sourceId) } ?: return@launch
+            val files = library.scanFolder(src.path).map { it.relPath }
+            withContext(Dispatchers.IO) {
+                core.moveUpcoming(sourceId, files, filePath, fromIndex.toUInt(), toIndex.toUInt())
+            }
+            refreshUpcoming()
+        }
+    }
+
+    fun removeUpcoming(sourceId: String, filePath: String, deckIndex: Int) {
+        scope.launch {
+            val src = withContext(Dispatchers.IO) { core.getSource(sourceId) } ?: return@launch
+            val files = library.scanFolder(src.path).map { it.relPath }
+            withContext(Dispatchers.IO) {
+                core.removeUpcoming(sourceId, files, filePath, deckIndex.toUInt())
+            }
+            refreshUpcoming()
+        }
+    }
+
+    fun reshuffleUpcoming() {
+        scope.launch {
+            val sm = activeItem?.slotMatch
+            withContext(Dispatchers.IO) {
+                core.reshuffleUpcoming(null, sm?.slot?.id, sm?.windowStart)
+            }
+            refreshUpcoming()
+        }
+    }
+
+    fun skipFutureSlot(slotId: String, windowStart: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { core.skipFutureSlot(slotId, windowStart) }
+            refreshUpcoming()
+        }
+    }
+
+    fun restoreSkippedSlots() {
+        scope.launch {
+            withContext(Dispatchers.IO) { core.restoreSkippedSlots(nowIso()) }
+            refreshUpcoming()
+        }
+    }
+
+    suspend fun testSource(source: Source): Pair<Boolean, String> {
+        return when (source.sourceType) {
+            SourceType.FILE -> {
+                val files = library.scanFolder(source.path, forceRefresh = true)
+                if (files.isNotEmpty()) {
+                    true to "${files.size} audio files"
+                } else {
+                    false to "0 files"
+                }
+            }
+
+            SourceType.PODCAST -> {
+                val url = source.url.orEmpty()
+                runCatching { fetcher.fetchPodcastEpisodes(url, bypassCache = true) }
+                    .fold(
+                        onSuccess = { eps ->
+                            if (eps.isNotEmpty()) true to "${eps.size} episodes (${eps.first().title})"
+                            else false to "0 episodes"
+                        },
+                        onFailure = { false to (it.message ?: "RSS error") },
+                    )
+            }
+
+            SourceType.RADIO -> {
+                val url = source.url.orEmpty()
+                runCatching {
+                    val resolved = fetcher.resolveRadioUrl(url)
+                    val ok = fetcher.checkReachable(resolved)
+                    ok to resolved
+                }.getOrElse { false to (it.message ?: "Stream error") }
+            }
+        }
+    }
+}

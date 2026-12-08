@@ -1,15 +1,14 @@
 import asyncio
 import json
 import os
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.core_bridge import rc
 from app.proc_utils import USER_AGENT, AsyncProcess, kill_proc
 
 AUDIO_EXTENSIONS = frozenset({".mp3", ".flac", ".m4a", ".ogg", ".wav"})
-PLS_FILE_RE = re.compile(r"^File\d+=(https?://.+)$", re.IGNORECASE)
 MAX_FOLDER_DEPTH = 3
 
 
@@ -127,27 +126,12 @@ def _sorted_subdirs(current: str) -> list[str]:
 
 def parse_pls_text(text: str) -> str | None:
     """Extract the first HTTP(S) FileN= URL from a .pls playlist."""
-    for line in text.splitlines():
-        match = PLS_FILE_RE.match(line.strip())
-        if match:
-            return match.group(1).strip()
-    return None
+    return rc.parse_pls_text(text)
 
 
 def parse_m3u_text(text: str, original_url: str) -> str | None:
     """Parse plain .m3u playlist or return original_url for HLS manifests."""
-    cleaned = text.lstrip("\ufeff")
-    if "#EXT-X-" in cleaned:
-        return original_url
-    for raw in cleaned.splitlines():
-        line = raw.strip()
-        if (
-            line
-            and not line.startswith("#")
-            and line.startswith(("http://", "https://"))
-        ):
-            return line
-    return None
+    return rc.parse_m3u_text(text, original_url)
 
 
 def _build_ffprobe_cmd(target: str, is_http: bool) -> list[str]:

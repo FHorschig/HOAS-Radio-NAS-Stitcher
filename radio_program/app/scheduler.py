@@ -1,7 +1,17 @@
 import random
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, tzinfo
+from typing import Any
 
+from app.core_bridge import (
+    from_rc_slot,
+    parse_iso_dt,
+    rc,
+    to_rc_age,
+    to_rc_order,
+    to_rc_slot,
+    to_rc_source,
+)
 from app.models import (
     PodcastAgeFilter,
     PodcastOrder,
@@ -48,44 +58,69 @@ class SlotCandidate:
     episode: EpisodeInfo | None = None
 
 
-def _day_start(now: datetime) -> datetime:
-    """Return local midnight at the start of now's calendar day."""
-    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+def episode_to_rc(ep: EpisodeInfo) -> Any:
+    """Convert EpisodeInfo to Rust UniFFI EpisodeInfo record."""
+    pub_iso = ep.published_at.isoformat() if ep.published_at else None
+    return rc.EpisodeInfo(
+        guid=ep.guid,
+        title=ep.title,
+        url=ep.url,
+        published_at=pub_iso,
+        duration_sec=ep.duration_sec,
+    )
+
+
+def episode_from_rc(ep: Any, tz: tzinfo | None = None) -> EpisodeInfo:
+    """Convert Rust UniFFI EpisodeInfo to Python EpisodeInfo."""
+    return EpisodeInfo(
+        guid=str(ep.guid),
+        title=str(ep.title),
+        url=str(ep.url),
+        published_at=parse_iso_dt(ep.published_at, tz),
+        duration_sec=ep.duration_sec,
+    )
+
+
+def slot_match_to_rc(match: SlotMatch) -> Any:
+    """Convert Python SlotMatch to Rust UniFFI SlotMatch record."""
+    return rc.SlotMatch(
+        slot=to_rc_slot(match.slot),
+        window_start=match.window_start.isoformat(),
+        window_end=match.window_end.isoformat(),
+        is_hourly=match.is_hourly,
+    )
+
+
+def slot_match_from_rc(item: Any, tz: tzinfo | None = None) -> SlotMatch:
+    """Convert Rust UniFFI SlotMatch to Python SlotMatch preserving tz."""
+    ws = parse_iso_dt(item.window_start, tz)
+    we = parse_iso_dt(item.window_end, tz)
+    assert ws is not None and we is not None
+    return SlotMatch(
+        slot=from_rc_slot(item.slot),
+        window_start=ws,
+        window_end=we,
+        is_hourly=bool(item.is_hourly),
+    )
+
+
+def candidate_to_rc(cand: SlotCandidate) -> Any:
+    """Convert Python SlotCandidate to Rust UniFFI SlotCandidate record."""
+    ep = episode_to_rc(cand.episode) if cand.episode is not None else None
+    return rc.SlotCandidate(
+        source=to_rc_source(cand.source),
+        playable=cand.playable,
+        episode=ep,
+    )
 
 
 def age_cutoff(
     now: datetime,
     age_filter: PodcastAgeFilter,
 ) -> datetime | None:
-    """Compute inclusive local calendar lower bound for podcast filtering."""
-    start = _day_start(now)
-    cutoffs: dict[PodcastAgeFilter, datetime | None] = {
-        "all": None,
-        "today": start,
-        "this_week": start - timedelta(days=now.weekday()),
-        "this_month": start.replace(day=1),
-        "this_year": start.replace(month=1, day=1),
-    }
-    return cutoffs[age_filter]
-
-
-def _episode_in_range(
-    episode: EpisodeInfo,
-    cutoff: datetime | None,
-) -> bool:
-    """Return True if an episode satisfies the calendar age cutoff."""
-    if cutoff is None:
-        return True
-    if episode.published_at is None:
-        return False
-    return episode.published_at >= cutoff
-
-
-def _episode_sort_key(episode: EpisodeInfo) -> float:
-    """Return numeric timestamp key for deterministic episode ordering."""
-    if episode.published_at is None:
-        return 0.0
-    return episode.published_at.timestamp()
+    """Compute inclusive local calendar lower bound via shared Rust core."""
+    iso = rc.age_cutoff_iso(now.isoformat(), to_rc_age(age_filter))
+    return parse_iso_dt(iso, now.tzinfo)
 
 
 def filter_podcast_episodes(
@@ -95,69 +130,32 @@ def filter_podcast_episodes(
     played_guids: set[str],
     now: datetime,
 ) -> list[EpisodeInfo]:
-    """Filter unplayed podcast episodes by local calendar range and order."""
-    cutoff = age_cutoff(now, age_filter)
-    eligible = [
-        ep
-        for ep in episodes
-        if ep.guid not in played_guids and _episode_in_range(ep, cutoff)
-    ]
-    reverse = order == "newest_first"
-    return sorted(eligible, key=_episode_sort_key, reverse=reverse)
-
-
-def _match_hourly(slot: ProgramSlot, now: datetime) -> SlotMatch | None:
-    """Match a repeat_hourly slot against the current clock hour."""
-    start_in_hour = slot.start_minute % 60
-    duration = slot.end_minute - slot.start_minute
-    end_in_hour = start_in_hour + duration
-    if not start_in_hour <= now.minute < end_in_hour:
-        return None
-    hour_start = now.replace(minute=0, second=0, microsecond=0)
-    win_start = hour_start + timedelta(minutes=start_in_hour)
-    return SlotMatch(
-        slot=slot,
-        window_start=win_start,
-        window_end=win_start + timedelta(minutes=duration),
-        is_hourly=True,
+    """Filter and sort unplayed podcast episodes via shared Rust core."""
+    rc_eps = [episode_to_rc(ep) for ep in episodes]
+    res = rc.filter_podcast_episodes(
+        rc_eps,
+        to_rc_age(age_filter),
+        to_rc_order(order),
+        list(played_guids),
+        now.isoformat(),
     )
-
-
-def _match_daily(slot: ProgramSlot, now: datetime) -> SlotMatch | None:
-    """Match a regular daily slot against current minute of day."""
-    minute_of_day = now.hour * 60 + now.minute
-    if not slot.start_minute <= minute_of_day < slot.end_minute:
-        return None
-    midnight = _day_start(now)
-    return SlotMatch(
-        slot=slot,
-        window_start=midnight + timedelta(minutes=slot.start_minute),
-        window_end=midnight + timedelta(minutes=slot.end_minute),
-        is_hourly=False,
-    )
+    return [episode_from_rc(ep, now.tzinfo) for ep in res]
 
 
 def match_slot(slot: ProgramSlot, now: datetime) -> SlotMatch | None:
     """Return a SlotMatch if slot is enabled and active at now."""
-    if not slot.enabled or now.weekday() not in slot.weekdays:
-        return None
-    if slot.repeat_hourly:
-        return _match_hourly(slot, now)
-    return _match_daily(slot, now)
-
-
-def _precedence_key(item: SlotMatch) -> tuple[int, int, str]:
-    """Order daily slots before repeat_hourly, breaking ties by sort_order."""
-    return (1 if item.is_hourly else 0, item.slot.sort_order, item.slot.id)
+    matches = matching_slots([slot], now)
+    return matches[0] if matches else None
 
 
 def matching_slots(
     slots: list[ProgramSlot],
     now: datetime,
 ) -> list[SlotMatch]:
-    """Return all enabled slots active at now, ordered by precedence."""
-    matches = [m for slot in slots if (m := match_slot(slot, now)) is not None]
-    return sorted(matches, key=_precedence_key)
+    """Return all enabled slots active at now via shared Rust core."""
+    rc_slots = [to_rc_slot(slot) for slot in slots]
+    raw = rc.matching_slots(rc_slots, now.isoformat())
+    return [slot_match_from_rc(item, now.tzinfo) for item in raw]
 
 
 def active_slot_matches(
@@ -165,12 +163,14 @@ def active_slot_matches(
     now: datetime,
     skipped_keys: set[tuple[str, str]],
 ) -> list[SlotMatch]:
-    """Return active slot matches excluding skipped or completed instances."""
-    return [
-        match
-        for match in matching_slots(slots, now)
-        if match.instance_key not in skipped_keys
+    """Return active slot matches excluding skipped keys via Rust core."""
+    rc_slots = [to_rc_slot(slot) for slot in slots]
+    rc_skipped = [
+        rc.SlotInstanceKey(slot_id=sid, window_start=ws)
+        for sid, ws in skipped_keys
     ]
+    raw = rc.active_slot_matches(rc_slots, now.isoformat(), rc_skipped)
+    return [slot_match_from_rc(item, now.tzinfo) for item in raw]
 
 
 def select_slot_candidate(
@@ -193,12 +193,5 @@ def should_record_played(
     duration_sec: float | None,
     clean_eof: bool,
 ) -> bool:
-    """Apply the unified first-third rule (30 s fallback if unknown)."""
-    if clean_eof:
-        return True
-    threshold = (
-        duration_sec / 3.0
-        if duration_sec is not None and duration_sec > 0
-        else FALLBACK_PLAY_THRESHOLD_SEC
-    )
-    return elapsed_sec >= threshold
+    """Apply the unified first-third rule via shared Rust core."""
+    return bool(rc.should_record_played(elapsed_sec, duration_sec, clean_eof))

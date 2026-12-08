@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Shared Rust core & UniFFI generated bindings
+*.dll
+*.dylib
+radio_program/radio_core_py/
+
+# Android build artifacts & generated UniFFI/JNI outputs
+android/.gradle/
+android/local.properties
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/

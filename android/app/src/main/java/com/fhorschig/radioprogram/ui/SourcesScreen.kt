@@ -1,0 +1,408 @@
+package com.fhorschig.radioprogram.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.fhorschig.radioprogram.i18n.AppStrings
+import com.fhorschig.radioprogram.ui.theme.EmeraldOk
+import com.fhorschig.radioprogram.ui.theme.RoseErr
+import com.fhorschig.radioprogram.ui.theme.SlateBorder
+import com.fhorschig.radioprogram.ui.theme.SlateSurface
+import kotlinx.coroutines.launch
+import uniffi.radio_core.PodcastAgeFilter
+import uniffi.radio_core.PodcastOrder
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceInput
+import uniffi.radio_core.SourceType
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SourcesScreen(
+    strings: AppStrings,
+    sources: List<Source>,
+    formatFolderLabel: (String?) -> String,
+    onPersistFolderUri: (Uri) -> Unit,
+    onCreate: (SourceInput) -> Unit,
+    onUpdate: (String, SourceInput) -> Unit,
+    onDelete: (String) -> Unit,
+    onTestSource: suspend (Source) -> Pair<Boolean, String>,
+) {
+    var search by remember { mutableStateOf("") }
+    var filterType by remember { mutableStateOf<SourceType?>(null) }
+    var editingSource by remember { mutableStateOf<Source?>(null) }
+    var addingSource by remember { mutableStateOf(false) }
+    var testMessage by remember { mutableStateOf<Pair<String, Pair<Boolean, String>>?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val filtered = remember(sources, search, filterType) {
+        val q = search.trim().lowercase()
+        sources.filter { src ->
+            (filterType == null || src.sourceType == filterType) &&
+                (q.isEmpty() || src.name.lowercase().contains(q) ||
+                    src.url.orEmpty().lowercase().contains(q) ||
+                    src.path.orEmpty().lowercase().contains(q))
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = strings.sourcesHeading,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            FilledTonalButton(onClick = { addingSource = true }) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Text(" ${strings.addSource}")
+            }
+        }
+
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = { Text(strings.searchPlaceholder) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = filterType == null,
+                onClick = { filterType = null },
+                label = { Text(strings.allTypes) },
+            )
+            FilterChip(
+                selected = filterType == SourceType.FILE,
+                onClick = { filterType = SourceType.FILE },
+                label = { Text(strings.typeFile) },
+            )
+            FilterChip(
+                selected = filterType == SourceType.RADIO,
+                onClick = { filterType = SourceType.RADIO },
+                label = { Text(strings.typeRadio) },
+            )
+            FilterChip(
+                selected = filterType == SourceType.PODCAST,
+                onClick = { filterType = SourceType.PODCAST },
+                label = { Text(strings.typePodcast) },
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(filtered, key = { it.id }) { src ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                    border = BorderStroke(1.dp, SlateBorder),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = src.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                val typeLabel = when (src.sourceType) {
+                                    SourceType.FILE -> strings.typeFile
+                                    SourceType.RADIO -> strings.typeRadio
+                                    SourceType.PODCAST -> strings.typePodcast
+                                }
+                                val target = if (src.sourceType == SourceType.FILE) {
+                                    val label = formatFolderLabel(src.path)
+                                    label.ifBlank { strings.noFolderSelected }
+                                } else {
+                                    src.url.orEmpty()
+                                }
+                                Text(
+                                    text = "$typeLabel · $target",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row {
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        val res = onTestSource(src)
+                                        testMessage = src.id to res
+                                    }
+                                }) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = strings.testSource)
+                                }
+                                IconButton(onClick = { editingSource = src }) {
+                                    Icon(Icons.Default.Edit, contentDescription = strings.edit)
+                                }
+                                IconButton(onClick = { onDelete(src.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = strings.delete, tint = RoseErr)
+                                }
+                            }
+                        }
+
+                        if (testMessage?.first == src.id) {
+                            val (ok, detail) = testMessage!!.second
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "${if (ok) strings.testOk else strings.testFailed}: $detail",
+                                color = if (ok) EmeraldOk else RoseErr,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (addingSource) {
+        SourceEditorDialog(
+            strings = strings,
+            title = strings.addSource,
+            initial = null,
+            formatFolderLabel = formatFolderLabel,
+            onPersistFolderUri = onPersistFolderUri,
+            onDismiss = { addingSource = false },
+            onConfirm = { input ->
+                addingSource = false
+                onCreate(input)
+            },
+        )
+    }
+
+    editingSource?.let { src ->
+        SourceEditorDialog(
+            strings = strings,
+            title = strings.editSource,
+            initial = src,
+            formatFolderLabel = formatFolderLabel,
+            onPersistFolderUri = onPersistFolderUri,
+            onDismiss = { editingSource = null },
+            onConfirm = { input ->
+                editingSource = null
+                onUpdate(src.id, input)
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourceEditorDialog(
+    strings: AppStrings,
+    title: String,
+    initial: Source?,
+    formatFolderLabel: (String?) -> String,
+    onPersistFolderUri: (Uri) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (SourceInput) -> Unit,
+) {
+    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
+    var type by remember { mutableStateOf(initial?.sourceType ?: SourceType.FILE) }
+    var url by remember { mutableStateOf(initial?.url.orEmpty()) }
+    var folderUri by remember { mutableStateOf(initial?.path.orEmpty()) }
+    var order by remember { mutableStateOf(initial?.podcastOrder ?: PodcastOrder.NEWEST_FIRST) }
+    var age by remember { mutableStateOf(initial?.podcastAgeFilter ?: PodcastAgeFilter.ALL) }
+
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onPersistFolderUri(uri)
+            folderUri = uri.toString()
+            if (name.isBlank()) {
+                name = formatFolderLabel(folderUri)
+            }
+        }
+    }
+
+    val valid = name.isNotBlank() && when (type) {
+        SourceType.FILE -> true
+        SourceType.RADIO, SourceType.PODCAST ->
+            url.trim().startsWith("http://") || url.trim().startsWith("https://")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(strings.sourceName) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = type == SourceType.FILE,
+                        onClick = { type = SourceType.FILE },
+                        label = { Text(strings.typeFile) },
+                    )
+                    FilterChip(
+                        selected = type == SourceType.RADIO,
+                        onClick = { type = SourceType.RADIO },
+                        label = { Text(strings.typeRadio) },
+                    )
+                    FilterChip(
+                        selected = type == SourceType.PODCAST,
+                        onClick = { type = SourceType.PODCAST },
+                        label = { Text(strings.typePodcast) },
+                    )
+                }
+
+                if (type == SourceType.FILE) {
+                    Text(strings.sourceFolder, style = MaterialTheme.typography.labelLarge)
+                    val label = formatFolderLabel(folderUri).ifBlank { strings.noFolderSelected }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = { folderPicker.launch(null) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null)
+                        Text(" ${strings.pickFolder}")
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text(strings.sourceUrl) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (type == SourceType.PODCAST) {
+                    Text(strings.podcastOrder, style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = order == PodcastOrder.NEWEST_FIRST,
+                            onClick = { order = PodcastOrder.NEWEST_FIRST },
+                            label = { Text(strings.newestFirst) },
+                        )
+                        FilterChip(
+                            selected = order == PodcastOrder.OLDEST_FIRST,
+                            onClick = { order = PodcastOrder.OLDEST_FIRST },
+                            label = { Text(strings.oldestFirst) },
+                        )
+                    }
+                    Text(strings.podcastAge, style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            PodcastAgeFilter.ALL to strings.ageAll,
+                            PodcastAgeFilter.TODAY to strings.ageToday,
+                            PodcastAgeFilter.THIS_WEEK to strings.ageThisWeek,
+                            PodcastAgeFilter.THIS_MONTH to strings.ageThisMonth,
+                            PodcastAgeFilter.THIS_YEAR to strings.ageThisYear,
+                        ).forEach { (f, label) ->
+                            FilterChip(
+                                selected = age == f,
+                                onClick = { age = f },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = valid,
+                onClick = {
+                    onConfirm(
+                        SourceInput(
+                            name = name.trim(),
+                            sourceType = type,
+                            url = if (type == SourceType.FILE) null else url.trim(),
+                            path = if (type == SourceType.FILE) folderUri else null,
+                            podcastOrder = order,
+                            podcastAgeFilter = age,
+                        )
+                    )
+                },
+            ) {
+                Text(strings.save)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel)
+            }
+        },
+    )
+}

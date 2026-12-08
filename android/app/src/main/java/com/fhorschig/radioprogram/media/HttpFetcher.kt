@@ -1,0 +1,97 @@
+package com.fhorschig.radioprogram.media
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import uniffi.radio_core.EpisodeInfo
+import uniffi.radio_core.parseM3uText
+import uniffi.radio_core.parsePlsText
+import uniffi.radio_core.parseRssXml
+import java.io.IOException
+import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class HttpFetcher {
+    companion object {
+        const val USER_AGENT = "RadioProgramAndroid/1.0 (+https://home-assistant.io)"
+        private const val RSS_CACHE_TTL_MS = 120_000L
+    }
+
+    private data class CacheEntry(
+        val expiresAtMs: Long,
+        val episodes: List<EpisodeInfo>,
+    )
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val rssCache = ConcurrentHashMap<String, CacheEntry>()
+
+    suspend fun fetchPodcastEpisodes(
+        url: String,
+        bypassCache: Boolean = false,
+    ): List<EpisodeInfo> = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        if (!bypassCache) {
+            rssCache[url]?.let { entry ->
+                if (nowMs < entry.expiresAtMs) return@withContext entry.episodes
+            }
+        }
+        val body = fetchText(url)
+        val tzName = ZoneId.systemDefault().id
+        val parsed = parseRssXml(body, tzName)
+        rssCache[url] = CacheEntry(nowMs + RSS_CACHE_TTL_MS, parsed)
+        parsed
+    }
+
+    suspend fun resolveRadioUrl(rawUrl: String): String = withContext(Dispatchers.IO) {
+        val lower = rawUrl.lowercase()
+        val isPls = lower.endsWith(".pls") || lower.contains(".pls?")
+        val isM3u = lower.endsWith(".m3u") || lower.contains(".m3u?")
+        if (!isPls && !isM3u) {
+            return@withContext rawUrl
+        }
+        val text = fetchText(rawUrl)
+        val resolved = if (isPls) {
+            parsePlsText(text)
+        } else {
+            parseM3uText(text, rawUrl)
+        }
+        resolved ?: rawUrl
+    }
+
+    suspend fun checkReachable(url: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun fetchText(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code} for $url")
+            }
+            return resp.body?.string() ?: ""
+        }
+    }
+}

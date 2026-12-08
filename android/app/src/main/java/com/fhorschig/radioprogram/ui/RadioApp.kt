@@ -1,0 +1,483 @@
+package com.fhorschig.radioprogram.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.fhorschig.radioprogram.core.AppContainer
+import com.fhorschig.radioprogram.i18n.AppStrings
+import com.fhorschig.radioprogram.i18n.Strings
+import com.fhorschig.radioprogram.playback.PlaybackUiState
+import com.fhorschig.radioprogram.playback.UiStreamState
+import com.fhorschig.radioprogram.ui.theme.AmberWarn
+import com.fhorschig.radioprogram.ui.theme.EmeraldOk
+import com.fhorschig.radioprogram.ui.theme.RoseErr
+import com.fhorschig.radioprogram.ui.theme.SkyAccent
+import com.fhorschig.radioprogram.ui.theme.SlateBg
+import com.fhorschig.radioprogram.ui.theme.SlateBorder
+import com.fhorschig.radioprogram.ui.theme.SlateSurface
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.radio_core.CoreException
+import uniffi.radio_core.ProgramDetail
+import uniffi.radio_core.ProgramsList
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceType
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RadioApp(container: AppContainer) {
+    val core = container.core
+    val engine = container.playbackEngine
+    val library = container.library
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
+    val playbackState by engine.uiState.collectAsState()
+    val upcomingState by engine.upcoming.collectAsState()
+
+    var lang by remember { mutableStateOf("de") }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var programsList by remember { mutableStateOf<ProgramsList?>(null) }
+    var sources by remember { mutableStateOf<List<Source>>(emptyList()) }
+    var editingProgram by remember { mutableStateOf<ProgramDetail?>(null) }
+    var showUpcoming by remember { mutableStateOf(false) }
+
+    val strings = Strings.forLang(lang)
+
+    fun reloadAll(selectProgramId: String? = null) {
+        scope.launch {
+            val loadedLang = withContext(Dispatchers.IO) {
+                runCatching { core.getLanguage() }.getOrDefault("de")
+            }
+            val loadedProgs = withContext(Dispatchers.IO) {
+                runCatching { core.listPrograms() }.getOrNull()
+            }
+            val loadedSources = withContext(Dispatchers.IO) {
+                runCatching { core.listSources() }.getOrDefault(emptyList())
+            }
+            val targetId = selectProgramId
+                ?: editingProgram?.id
+                ?: loadedProgs?.activeProgramId
+            val loadedDetail = targetId?.let { pid ->
+                withContext(Dispatchers.IO) {
+                    runCatching { core.getProgram(pid) }.getOrNull()
+                }
+            }
+            lang = loadedLang
+            programsList = loadedProgs
+            sources = loadedSources
+            editingProgram = loadedDetail
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        reloadAll()
+    }
+
+    fun showError(err: Throwable) {
+        val msg = when (err) {
+            is CoreException.InUse -> strings.errorSourceInUse
+            is CoreException.Validation -> if (err.code == "cannot_delete_last_program") {
+                strings.errorLastProgram
+            } else {
+                err.detail
+            }
+
+            else -> err.message ?: "Error"
+        }
+        scope.launch { snackbar.showSnackbar(msg) }
+    }
+
+    Scaffold(
+        containerColor = SlateBg,
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SlateSurface),
+                title = {
+                    Column {
+                        Text(
+                            text = strings.appTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (playbackState.activeProgramName.isNotBlank()) {
+                            Text(
+                                text = playbackState.activeProgramName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SkyAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    TextButton(onClick = {
+                        showUpcoming = true
+                        scope.launch { engine.refreshUpcoming() }
+                    }) {
+                        Icon(Icons.Default.QueueMusic, contentDescription = null)
+                        Text(" ${strings.upcomingBtn}")
+                    }
+                    TextButton(onClick = {
+                        val nextLang = if (lang == "de") "en" else "de"
+                        scope.launch {
+                            withContext(Dispatchers.IO) { core.setLanguage(nextLang) }
+                            lang = nextLang
+                        }
+                    }) {
+                        Text(lang.uppercase(), fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Column {
+                NowPlayingBar(
+                    strings = strings,
+                    state = playbackState,
+                    onTogglePlay = {
+                        if (playbackState.state == UiStreamState.IDLE) {
+                            engine.startPlayback()
+                        } else {
+                            engine.stopPlayback()
+                        }
+                    },
+                    onSkipSong = { engine.skipSong() },
+                    onSkipSlot = { engine.skipSlot() },
+                    onVote = { v -> engine.voteCurrent(v) },
+                )
+                NavigationBar(containerColor = SlateSurface) {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Default.Radio, contentDescription = null) },
+                        label = { Text(strings.tabPrograms) },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = {
+                            if (editingProgram == null) {
+                                reloadAll(programsList?.activeProgramId)
+                            }
+                            selectedTab = 1
+                        },
+                        icon = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                        label = { Text(strings.tabEditor) },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
+                        label = { Text(strings.tabSources) },
+                    )
+                }
+            }
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            when (selectedTab) {
+                0 -> ProgramsScreen(
+                    strings = strings,
+                    programsList = programsList,
+                    sources = sources,
+                    onActivate = { pid ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.setActiveProgramId(pid) }
+                            }.onSuccess {
+                                reloadAll(pid)
+                                engine.onProgramOrConfigChanged()
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onEdit = { pid ->
+                        reloadAll(pid)
+                        selectedTab = 1
+                    },
+                    onCreate = { input ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.createProgram(input) }
+                            }.onSuccess { created ->
+                                reloadAll(created.id)
+                                selectedTab = 1
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onDelete = { pid ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.deleteProgram(pid) }
+                            }.onSuccess { switched ->
+                                reloadAll()
+                                if (switched) engine.onProgramOrConfigChanged()
+                            }.onFailure(::showError)
+                        }
+                    },
+                )
+
+                1 -> ProgramEditorScreen(
+                    strings = strings,
+                    program = editingProgram,
+                    sources = sources,
+                    onSave = { pid, updateInput ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.updateProgram(pid, updateInput) }
+                            }.onSuccess { saved ->
+                                editingProgram = saved
+                                reloadAll(saved.id)
+                                engine.onProgramOrConfigChanged()
+                                snackbar.showSnackbar(strings.savedMsg)
+                            }.onFailure(::showError)
+                        }
+                    },
+                )
+
+                else -> SourcesScreen(
+                    strings = strings,
+                    sources = sources,
+                    formatFolderLabel = { uri -> library.formatTreeLabel(uri) },
+                    onPersistFolderUri = { uri -> library.takePersistentPermission(uri) },
+                    onCreate = { input ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.createSource(input) }
+                            }.onSuccess {
+                                reloadAll()
+                                snackbar.showSnackbar(strings.savedMsg)
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onUpdate = { sid, input ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.updateSource(sid, input) }
+                            }.onSuccess {
+                                reloadAll()
+                                engine.onProgramOrConfigChanged()
+                                snackbar.showSnackbar(strings.savedMsg)
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onDelete = { sid ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.deleteSource(sid) }
+                            }.onSuccess {
+                                reloadAll()
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onTestSource = { src -> engine.testSource(src) },
+                )
+            }
+        }
+    }
+
+    if (showUpcoming) {
+        UpcomingSheet(
+            strings = strings,
+            projection = upcomingState,
+            onDismiss = { showUpcoming = false },
+            onReshuffle = { engine.reshuffleUpcoming() },
+            onRestoreSkipped = { engine.restoreSkippedSlots() },
+            onPlayNext = { e ->
+                val fp = e.filePath ?: return@UpcomingSheet
+                val di = e.deckIndex ?: return@UpcomingSheet
+                engine.moveUpcoming(e.sourceId, fp, di, 0)
+            },
+            onMoveUp = { e ->
+                val fp = e.filePath ?: return@UpcomingSheet
+                val di = e.deckIndex ?: return@UpcomingSheet
+                engine.moveUpcoming(e.sourceId, fp, di, (di - 1).coerceAtLeast(0))
+            },
+            onMoveDown = { e ->
+                val fp = e.filePath ?: return@UpcomingSheet
+                val di = e.deckIndex ?: return@UpcomingSheet
+                engine.moveUpcoming(e.sourceId, fp, di, di + 1)
+            },
+            onRemove = { e ->
+                val fp = e.filePath ?: return@UpcomingSheet
+                val di = e.deckIndex ?: return@UpcomingSheet
+                engine.removeUpcoming(e.sourceId, fp, di)
+            },
+            onSkipSlot = { e ->
+                val sid = e.slotId ?: return@UpcomingSheet
+                val ws = e.slotWindowStart ?: return@UpcomingSheet
+                engine.skipFutureSlot(sid, ws)
+            },
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingBar(
+    strings: AppStrings,
+    state: PlaybackUiState,
+    onTogglePlay: () -> Unit,
+    onSkipSong: () -> Unit,
+    onSkipSlot: () -> Unit,
+    onVote: (Int) -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = SlateSurface),
+        border = BorderStroke(1.dp, SlateBorder),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FilledIconButton(onClick = onTogglePlay) {
+                    Icon(
+                        imageVector = if (state.state == UiStreamState.IDLE) {
+                            Icons.Default.PlayArrow
+                        } else {
+                            Icons.Default.Stop
+                        },
+                        contentDescription = if (state.state == UiStreamState.IDLE) strings.play else strings.stop,
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    val statusLabel = when (state.state) {
+                        UiStreamState.IDLE -> strings.statusIdle
+                        UiStreamState.CONNECTING -> strings.statusConnecting
+                        UiStreamState.PLAYING -> strings.statusPlaying
+                        UiStreamState.ERROR -> strings.statusError
+                    }
+                    val statusColor = when (state.state) {
+                        UiStreamState.PLAYING -> EmeraldOk
+                        UiStreamState.ERROR -> RoseErr
+                        UiStreamState.CONNECTING -> AmberWarn
+                        UiStreamState.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = buildString {
+                            append(statusLabel)
+                            state.slotMatch?.let { append(" · ${it.slot.name}") }
+                            if (state.onFallback) append(" · ${strings.fallbackBadge}")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = state.title.ifBlank { state.activeProgramName.ifBlank { strings.statusIdle } },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (state.source?.sourceType == SourceType.FILE && state.filePath != null) {
+                    IconButton(onClick = { onVote(if (state.currentVote == 1) 0 else 1) }) {
+                        Icon(
+                            Icons.Default.ThumbUp,
+                            contentDescription = "Like",
+                            tint = if (state.currentVote == 1) EmeraldOk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onVote(if (state.currentVote == -1) 0 else -1) }) {
+                        Icon(
+                            Icons.Default.ThumbDown,
+                            contentDescription = "Dislike",
+                            tint = if (state.currentVote == -1) RoseErr else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (state.canSkipSong) {
+                    IconButton(onClick = onSkipSong) {
+                        Icon(Icons.Default.SkipNext, contentDescription = strings.skipSong)
+                    }
+                }
+                if (state.canSkipSlot) {
+                    IconButton(onClick = onSkipSlot) {
+                        Icon(Icons.Default.FastForward, contentDescription = strings.skipSlot, tint = AmberWarn)
+                    }
+                }
+            }
+
+            if (state.errorCode != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "${state.errorCode}${state.errorDetail?.let { ": $it" }.orEmpty()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RoseErr,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else if (state.statusNoteCode == "no_eligible_episodes") {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = strings.noteNoEligibleEpisodes,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberWarn,
+                )
+            }
+        }
+    }
+}

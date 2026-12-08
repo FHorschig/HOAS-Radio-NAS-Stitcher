@@ -54,7 +54,8 @@ class PlaybackController:
         """Check PCM arrival, history ticks, worker health, and schedule."""
         if active.worker.has_pcm and self.state != "playing":
             self.state = "playing"
-            self.runtime.clear_error()
+            if not active.plan.details.on_fallback:
+                self.runtime.clear_error()
         await self._deps.history.on_tick(active)
         if not await self._check_worker_health(program, active):
             await self._check_schedule(program, active, mono)

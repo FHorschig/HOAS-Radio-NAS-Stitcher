@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from app.core_bridge_proj import run_rust_projection
 from app.models import Source
 from app.models_upcoming import UpcomingEntry
 from app.projector_active import build_active_entry
@@ -162,6 +163,8 @@ def project_upcoming(
     inp: ProjectionInput,
 ) -> tuple[UpcomingEntry | None, list[UpcomingEntry]]:
     """Simulate forward schedule from now up to inp.limit upcoming entries."""
+    if inp.picker.rust_picker is not None:
+        return run_rust_projection(inp, inp.picker.rust_picker)
     current, state = _init_sim_state(inp)
     if current is not None and current.ends_at is None:
         return current, []

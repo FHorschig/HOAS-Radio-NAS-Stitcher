@@ -1,0 +1,346 @@
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum SourceType {
+    Radio,
+    File,
+    Podcast,
+}
+
+impl SourceType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Radio => "radio",
+            Self::File => "file",
+            Self::Podcast => "podcast",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "file" => Self::File,
+            "podcast" => Self::Podcast,
+            _ => Self::Radio,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PodcastOrder {
+    OldestFirst,
+    NewestFirst,
+}
+
+impl PodcastOrder {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OldestFirst => "oldest_first",
+            Self::NewestFirst => "newest_first",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "oldest_first" => Self::OldestFirst,
+            _ => Self::NewestFirst,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum PodcastAgeFilter {
+    All,
+    Today,
+    ThisWeek,
+    ThisMonth,
+    ThisYear,
+}
+
+impl PodcastAgeFilter {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Today => "today",
+            Self::ThisWeek => "this_week",
+            Self::ThisMonth => "this_month",
+            Self::ThisYear => "this_year",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "today" => Self::Today,
+            "this_week" => Self::ThisWeek,
+            "this_month" => Self::ThisMonth,
+            "this_year" => Self::ThisYear,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum SelectionMode {
+    Queue,
+    Random,
+}
+
+impl SelectionMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Random => "random",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "random" => Self::Random,
+            _ => Self::Queue,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Source {
+    pub id: String,
+    pub name: String,
+    pub source_type: SourceType,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub podcast_order: PodcastOrder,
+    pub podcast_age_filter: PodcastAgeFilter,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SourceInput {
+    pub name: String,
+    pub source_type: SourceType,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub podcast_order: PodcastOrder,
+    pub podcast_age_filter: PodcastAgeFilter,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramSlot {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub selection_mode: SelectionMode,
+    pub start_minute: i32,
+    pub end_minute: i32,
+    pub repeat_hourly: bool,
+    pub weekdays: Vec<i32>,
+    pub end_on_episode_conclude: bool,
+    pub sort_order: i32,
+    pub source_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramSlotInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub enabled: bool,
+    pub selection_mode: SelectionMode,
+    pub start_minute: i32,
+    pub end_minute: i32,
+    pub repeat_hourly: bool,
+    pub weekdays: Vec<i32>,
+    pub end_on_episode_conclude: bool,
+    pub sort_order: i32,
+    pub source_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramSummary {
+    pub id: String,
+    pub name: String,
+    pub default_source_id: String,
+    pub fallback_source_id: String,
+    pub crossfade_ms: i32,
+    pub slot_count: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramDetail {
+    pub id: String,
+    pub name: String,
+    pub default_source_id: String,
+    pub fallback_source_id: String,
+    pub crossfade_ms: i32,
+    pub created_at: String,
+    pub updated_at: String,
+    pub slots: Vec<ProgramSlot>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramCreateInput {
+    pub name: String,
+    pub default_source_id: String,
+    pub fallback_source_id: String,
+    pub crossfade_ms: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramUpdateInput {
+    pub name: String,
+    pub default_source_id: String,
+    pub fallback_source_id: String,
+    pub crossfade_ms: i32,
+    pub slots: Vec<ProgramSlotInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramsList {
+    pub active_program_id: String,
+    pub programs: Vec<ProgramSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct SlotInstanceKey {
+    pub slot_id: String,
+    pub window_start: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct EpisodeInfo {
+    pub guid: String,
+    pub title: String,
+    pub url: String,
+    pub published_at: Option<String>,
+    pub duration_sec: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SlotMatch {
+    pub slot: ProgramSlot,
+    pub window_start: String,
+    pub window_end: String,
+    pub is_hourly: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SlotCandidate {
+    pub source: Source,
+    pub playable: bool,
+    pub episode: Option<EpisodeInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct FileMetadataRow {
+    pub file_path: String,
+    pub mtime_ns: i64,
+    pub file_size: i64,
+    pub duration_sec: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct RadioHistoryEntry {
+    pub source_id: String,
+    pub started_at: String,
+    pub ended_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct MusicPlayCountEntry {
+    pub file_path: String,
+    pub source_id: Option<String>,
+    pub play_count: i32,
+    pub last_played_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PodcastPlayedEntry {
+    pub source_id: String,
+    pub episode_guid: String,
+    pub episode_title: Option<String>,
+    pub episode_url: Option<String>,
+    pub published_at: Option<String>,
+    pub played_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProgramHistory {
+    pub radio: Vec<RadioHistoryEntry>,
+    pub music: Vec<MusicPlayCountEntry>,
+    pub podcasts: Vec<PodcastPlayedEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ActiveSnapshot {
+    pub source: Source,
+    pub title: String,
+    pub file_path: Option<String>,
+    pub episode: Option<EpisodeInfo>,
+    pub slot_match: Option<SlotMatch>,
+    pub on_fallback: bool,
+    pub elapsed_sec: f64,
+    pub duration_sec: Option<f64>,
+    pub overrun_elapsed_sec: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct UpcomingEntry {
+    pub index: i32,
+    pub is_current: bool,
+    pub starts_at: String,
+    pub ends_at: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub duration_estimated: bool,
+    pub truncated: bool,
+    pub title: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub source_type: SourceType,
+    pub file_path: Option<String>,
+    pub episode_guid: Option<String>,
+    pub slot_id: Option<String>,
+    pub slot_name: Option<String>,
+    pub slot_window_start: Option<String>,
+    pub slot_selection_mode: Option<SelectionMode>,
+    pub on_fallback: bool,
+    pub deck_index: Option<i32>,
+    pub can_reorder: bool,
+    pub can_remove: bool,
+    pub can_skip_slot: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProjectionData {
+    pub sources: HashMap<String, Source>,
+    pub peeked_decks: HashMap<String, Vec<String>>,
+    pub durations: HashMap<String, f64>,
+    pub episodes_by_source: HashMap<String, Vec<EpisodeInfo>>,
+    pub played_guids: HashMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ProjectionResult {
+    pub current: Option<UpcomingEntry>,
+    pub items: Vec<UpcomingEntry>,
+    pub skipped_slot_count: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct PlaybackItem {
+    pub source: Source,
+    pub media_target: String,
+    pub is_http: bool,
+    pub title: String,
+    pub file_path: Option<String>,
+    pub episode: Option<EpisodeInfo>,
+    pub slot_match: Option<SlotMatch>,
+    pub on_fallback: bool,
+    pub duration_sec: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct NextPlayDecision {
+    pub item: Option<PlaybackItem>,
+    pub completed_slot_key: Option<SlotInstanceKey>,
+    pub status_note_code: Option<String>,
+    pub error_code: Option<String>,
+    pub error_detail: Option<String>,
+}

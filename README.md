@@ -1,11 +1,31 @@
 # HOAS-Radio-NAS-Stitcher (`radio_program`)
 
-Home Assistant OS (HAOS) add-on that stitches local router NAS music (`/media`), live radio streams (direct MP3/AAC, `.m3u`, `.pls`, HLS `.m3u8`), and RSS podcasts into one continuous Cast-compatible MP3 stream (`http://<YOUR-HA-IP>:8000/stream.mp3`), complete with a German-by-default (`DE | EN`) Web GUI via HA Ingress and Google Cast control.
+A cross-platform scheduled radio, podcast, and local-music stitcher built around a **shared Rust core (`radio_program/radio_core/`, exposed via UniFFI)**:
 
-- **Web GUI / Admin API (`:8099`):** Authenticated via HA Ingress locally or at `http://localhost:8099` during local testing.
-- **Cast MP3 Stream (`:8000`):** Exposes **only** `GET`/`HEAD /stream.mp3` and `GET /health`. Stays dormant (0 `ffmpeg` processes) until a listener or speaker connects, then shuts back down 15 s after the last listener disconnects.
+- **Home Assistant OS (HAOS) Add-on (`radio_program/`):** Stitches local router NAS music (`/media`), live radio streams (direct MP3/AAC, `.m3u`, `.pls`, HLS `.m3u8`), and RSS podcasts into one continuous Cast-compatible MP3 stream (`http://<YOUR-HA-IP>:8000/stream.mp3`), with a German-by-default (`DE | EN`) Web GUI via HA Ingress (`:8099`) and Google Cast control.
+- **Standalone Native Android App (`android/`):** Pure Kotlin + Jetpack Compose + AndroidX Media3 (`ExoPlayer` + `MediaSessionService`) app with **no backend required**, backed by local device music folders via Android Storage Access Framework (SAF), live radio streams, RSS podcasts, and the exact same Rust scheduler, SQLite schema, shuffling, and 30-entry lookahead engine.
 
 See [`design.md`](design.md) for the complete architecture, API contract, and technical specification.
+
+---
+
+## Architecture Overview
+
+```text
+                ┌────────────────────────────────────────────┐
+                │   Shared Rust Core (radio_program/radio_core) │
+                │   SQLite WAL DB · Scheduler · Shuffling    │
+                │   30-Entry Projector · RSS & PLS/M3U       │
+                └──────────────┬───────────────┬─────────────┘
+                     UniFFI Python          UniFFI Kotlin + JNI
+                               │               │
+      ┌────────────────────────▼──┐       ┌────▼──────────────────────────┐
+      │  HAOS Python Add-on       │       │  Native Android App (android/) │
+      │  FastAPI + FFmpeg + Cast  │       │  Jetpack Compose + Media3 +    │
+      │  Ingress Web GUI (:8099)  │       │  SAF Local Folders (Offline)   │
+      │  MP3 Stream (:8000)       │       │  No server / no WebView        │
+      └───────────────────────────┘       └────────────────────────────────┘
+```
 
 ---
 
@@ -23,7 +43,7 @@ See [`design.md`](design.md) for the complete architecture, API contract, and te
    https://github.com/FHorschig/HOAS-Radio-NAS-Stitcher
    ```
    and click **Add** → **Close**.
-3. Reload the Add-on Store page, scroll to **Radio Program Stitcher Add-on Repository**, click **Radio Program Stitcher**, and click **Install** *(takes ~1–2 minutes to build on a Raspberry Pi)*.
+3. Reload the Add-on Store page, scroll to **Radio Program Stitcher Add-on Repository**, click **Radio Program Stitcher**, and click **Install** *(the multi-stage Dockerfile compiles the Rust core and Python runtime automatically)*.
 4. Enable **Show in sidebar** and click **Start**. Open **Radioprogramm** in the HA sidebar.
 
 ### Option B: Manual Local Add-on Copy (`/addons/radio_program/`)
@@ -42,31 +62,66 @@ See [`design.md`](design.md) for the complete architecture, API contract, and te
 
 ---
 
+## Building the Standalone Native Android App (`android/`)
+
+The Android app runs completely standalone on-device (Android 8.0+ / API 26+) with no server or WebView:
+- Pick any local music folder(s) via Android's native **Storage Access Framework** (`OpenDocumentTree` with persisted read permissions).
+- Stream live radio (direct MP3/AAC, `.m3u`, `.pls`, HLS `.m3u8`) and RSS podcasts natively via **AndroidX Media3 (`ExoPlayer` + `MediaSessionService`)** with background playback and lock-screen controls.
+- Edit programs, scheduled slots, sources, thumbs up/down votes, and the interactive **"Nächste 30" / "Up Next (30)"** queue directly in Jetpack Compose.
+
+### Prerequisites
+- Rust toolchain (`rustup`) with Android targets:
+  ```bash
+  rustup target add aarch64-linux-android x86_64-linux-android
+  ```
+- Android SDK (API 35) + Android NDK (e.g., NDK 27/28) and JDK 17/21.
+
+### Build Steps
+1. **Cross-compile the shared Rust core & generate Kotlin UniFFI bindings:**
+   ```bash
+   ./android/scripts/build_rust_android.sh
+   ```
+   This compiles `libradio_core.so` for `arm64-v8a` and `x86_64` into `android/app/src/main/jniLibs/` and generates `android/app/src/main/java/uniffi/radio_core/radio_core.kt`.
+2. **Build the debug APK (and run unit tests):**
+   ```bash
+   cd android
+   gradle testDebugUnitTest assembleDebug
+   ```
+   Or open `android/` directly in **Android Studio** and click **Run**.
+3. **Install onto a connected Android device:**
+   ```bash
+   adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+---
+
 ## Running a Test Server on Windows
 
 You can run the full add-on locally on a Windows PC—including browser playback and casting to Google Nest speakers via `pychromecast`—either natively in Python or via Docker Desktop.
 
 ### Option 1: Native Windows (PowerShell — Recommended for Local Testing & Cast)
 
-1. **Install Prerequisites (Python 3.12+ and FFmpeg):**
+1. **Install Prerequisites (Python 3.12+, FFmpeg, and Rust):**
    ```powershell
    winget install Python.Python.3.12
    winget install Gyan.FFmpeg
+   winget install Rustlang.Rustup
    ```
    Open a **new** PowerShell window so `PATH` updates take effect, then verify:
    ```powershell
    py -3.12 --version
    ffmpeg -version
-   ffprobe -version
+   cargo --version
    ```
 
-2. **Clone, Create Virtual Environment & Install Dependencies:**
+2. **Clone, Build Shared Rust Core, Create Virtual Environment & Install Dependencies:**
    ```powershell
    git clone https://github.com/FHorschig/HOAS-Radio-NAS-Stitcher.git
    cd HOAS-Radio-NAS-Stitcher\radio_program
    py -3.12 -m venv .venv
    .\.venv\Scripts\Activate.ps1
    pip install -r requirements-dev.txt
+   python scripts\build_core.py
    New-Item -ItemType Directory -Force dev_data, dev_media | Out-Null
    ```
    *(Note: `requirements-dev.txt` automatically installs `tzdata` on Windows so `Europe/Berlin` timezones work out of the box.)*
@@ -126,7 +181,7 @@ You can run the full add-on locally on a Windows PC—including browser playback
    - Press `Ctrl+C` in the server terminal to stop cleanly.
 
 ### Option 2: Docker Desktop on Windows (PowerShell)
-Tests the exact Linux container image that HAOS builds (omits `pychromecast`; use browser playback or test casting via `catt`/HA):
+Tests the exact Linux container image that HAOS builds (compiles the Rust core in Docker; omits `pychromecast`):
 ```powershell
 docker build -t radio-program .\radio_program
 docker run --rm -p 8099:8099 -p 8000:8000 `
@@ -145,6 +200,7 @@ cd radio_program
 mkdir -p dev_data dev_media
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
+python scripts/build_core.py
 DATA_DIR=./dev_data MEDIA_DIR=./dev_media TZ=Europe/Berlin python -m app.main
 ```
 
@@ -160,14 +216,21 @@ MEDIA_DIR="nas=/mnt/nas:local=./dev_media" DATA_DIR=./dev_data TZ=Europe/Berlin 
 
 ## Quality & Test Gate
 
-On Linux / macOS (inside `radio_program/`):
-```bash
-ruff format --check . \
-  && ruff check . \
-  && pylint --max-statements=8 app/ \
-  && pylint --max-statements=15 tests/ \
-  && mypy app/ \
-  && pytest --timeout=1 --disable-socket --allow-unix-socket
-```
-
-On Windows, run `pytest --timeout=1` (without `--disable-socket`, because Windows asyncio event loops use local loopback socket pairs internally).
+1. **Shared Rust Core (`radio_program/radio_core/`):**
+   ```bash
+   cargo test && cargo clippy --all-targets -- -D warnings
+   ```
+2. **HAOS Python Add-on (`radio_program/`, after `python scripts/build_core.py`):**
+   ```bash
+   ruff format --check . \
+     && ruff check . \
+     && pylint --max-statements=8 app/ \
+     && pylint --max-statements=15 tests/ \
+     && mypy app/ \
+     && pytest --timeout=1 --disable-socket --allow-unix-socket
+   ```
+   *(On Windows, run `pytest --timeout=1` without `--disable-socket`.)*
+3. **Android App (`android/`, after `./android/scripts/build_rust_android.sh`):**
+   ```bash
+   gradle testDebugUnitTest assembleDebug
+   ```

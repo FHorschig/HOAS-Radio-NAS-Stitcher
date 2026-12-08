@@ -1,0 +1,13 @@
+pub mod db;
+pub mod db_schema;
+pub mod engine_core;
+pub mod error;
+pub mod models;
+pub mod playlist;
+pub mod projector;
+pub mod projector_time;
+pub mod rss;
+pub mod scheduler;
+pub mod selector;
+
+uniffi::setup_scaffolding!();

@@ -1,18 +1,15 @@
-import email.utils
 import time
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.core_bridge import RSS_PARSE_ERR, parse_iso_dt, rc
 from app.proc_utils import USER_AGENT
-from app.scheduler import EpisodeInfo
+from app.scheduler import EpisodeInfo, episode_from_rc
 
-ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
-ITUNES_DURATION_TAG = f"{{{ITUNES_NS}}}duration"
 RSS_CACHE_TTL_SEC = 120.0
 
 
@@ -35,78 +32,28 @@ class _CacheEntry:
 
 
 def parse_itunes_duration(raw: str | None) -> float | None:
-    """Parse <itunes:duration> supporting SS, MM:SS, and HH:MM:SS."""
-    if not raw or not raw.strip():
+    """Parse <itunes:duration> via shared Rust core."""
+    if raw is None:
         return None
-    parts = raw.strip().split(":")
-    try:
-        nums = [float(p) for p in parts]
-    except ValueError:
-        return None
-    return _combine_duration_parts(nums)
-
-
-MM_SS_PARTS = 2
-HH_MM_SS_PARTS = 3
-
-
-def _combine_duration_parts(nums: list[float]) -> float | None:
-    """Convert 1-, 2-, or 3-part duration numbers into positive seconds."""
-    if len(nums) == 1:
-        total = nums[0]
-    elif len(nums) == MM_SS_PARTS:
-        total = nums[0] * 60 + nums[1]
-    elif len(nums) == HH_MM_SS_PARTS:
-        total = nums[0] * 3600 + nums[1] * 60 + nums[2]
-    else:
-        return None
-    return total if total > 0 else None
+    return rc.parse_itunes_duration(raw)
 
 
 def parse_pub_date(raw: str | None, local_tz: ZoneInfo) -> datetime | None:
-    """Parse RFC-2822 pubDate, attaching UTC if naive, then convert to TZ."""
-    if not raw or not raw.strip():
+    """Parse RFC-2822 pubDate via shared Rust core and convert to local_tz."""
+    if not raw:
         return None
-    try:
-        parsed = email.utils.parsedate_to_datetime(raw.strip())
-    except (TypeError, ValueError, IndexError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(local_tz)
-
-
-def _enclosure_url(item: ET.Element) -> str | None:
-    """Return validated HTTP(S) enclosure URL from an RSS item or None."""
-    enclosure = item.find("enclosure")
-    url = (
-        (enclosure.attrib.get("url") or "").strip()
-        if enclosure is not None
-        else ""
-    )
-    return url if url.startswith(("http://", "https://")) else None
-
-
-def _parse_item(item: ET.Element, local_tz: ZoneInfo) -> EpisodeInfo | None:
-    """Parse one RSS <item> element into an EpisodeInfo if playable."""
-    url = _enclosure_url(item)
-    if url is None:
-        return None
-    guid_text = (item.findtext("guid") or "").strip() or url
-    title = (item.findtext("title") or "").strip() or guid_text
-    pub_at = parse_pub_date(item.findtext("pubDate"), local_tz)
-    dur = parse_itunes_duration(item.findtext(ITUNES_DURATION_TAG))
-    return EpisodeInfo(guid_text, title, url, pub_at, dur)
+    iso = rc.parse_pub_date(raw, str(getattr(local_tz, "key", "UTC")))
+    return parse_iso_dt(iso, local_tz)
 
 
 def parse_rss_xml(xml_text: str, local_tz: ZoneInfo) -> list[EpisodeInfo]:
-    """Parse RSS XML string into a list of valid EpisodeInfo entries."""
+    """Parse RSS XML string into valid EpisodeInfo entries via Rust core."""
+    tz_name = str(getattr(local_tz, "key", "UTC"))
     try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as exc:
+        items = rc.parse_rss_xml(xml_text, tz_name)
+    except RSS_PARSE_ERR as exc:
         raise RssFetchError("rss_parse_error", str(exc)) from exc
-    items = root.findall("./channel/item")
-    return [ep for item in items if (ep := _parse_item(item, local_tz))]
+    return [episode_from_rc(ep, local_tz) for ep in items]
 
 
 class RssFeedClient:
