@@ -1,9 +1,9 @@
 {
-  "versionCode": 9,
-  "versionName": "1.0.8",
-  "apkFile": "RadioProgram-v1.0.8-debug.apk",
-  "sha256": "fc70b296949072e7fbfe0234a58aaca1616215d4f5145a1d36649041ad9740bb",
-  "sizeBytes": 33217004,
-  "commit": "4652dbc",
-  "notes": "Adds ExoPlayer WAKE_LOCK + WAKE_MODE_NETWORK for uninterrupted screen-off playback, exponential backoff and reachability checks before interrupting fallback songs, switchLock on EOF/skip, and 3-track local file retry."
+  "versionCode": 10,
+  "versionName": "1.0.9",
+  "apkFile": "RadioProgram-v1.0.9-debug.apk",
+  "sha256": "38c34fe19fb9fc034be8cd731dfa93dd2f5451e9d5470471a3861a9a45deede4",
+  "sizeBytes": 33579708,
+  "commit": "60cf9cf",
+  "notes": "Adds portable JSON export & import for programs and sources (all programs or single program), deduplicating sources by normalized URL/path and skipping device-local folders across HAOS and Android."
 }
