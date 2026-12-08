@@ -2,11 +2,12 @@
 
 Standalone native Android app (Kotlin + Jetpack Compose + Media3 + Storage Access Framework) backed by the shared Rust UniFFI core (`libradio_core.so` for `arm64-v8a` and `x86_64`).
 
-- **Built from commit:** `566e40d` (`main`)
-- **File:** [`RadioProgram-v0.1.0-debug.apk`](./RadioProgram-v0.1.0-debug.apk) (32 MB, debug-signed for sideloading)
-- **SHA-256:** `ef2beddd804f3a032b38580f202e8aea11fe053f895b933e136fa0b63bfe7f80`
+- **Version:** `1.0.1` (versionCode `2`) — fixes `ForegroundServiceDidNotStartInTimeException` crash after ~5s of playback, adds cross-protocol HTTP redirects for radio streams, and guards SAF/coroutine errors
+- **Built from commit:** `abfe90f` (`main`)
+- **File:** [`RadioProgram-v1.0.1-debug.apk`](./RadioProgram-v1.0.1-debug.apk) (32 MB, debug-signed for sideloading)
+- **SHA-256:** `816968a7b259d16239cdc4f8bc1e67e7c9080c4d0ece3777c12af3efa218acab`
 
-## Install
-1. Download `RadioProgram-v0.1.0-debug.apk` directly on your Android device (click the file → **Raw** / **Download**), or install via `adb install -r RadioProgram-v0.1.0-debug.apk`.
-2. Allow **Install unknown apps** when prompted.
-3. Open the **Sources** tab, edit **Router-NAS Musik** (or add a **Local Folder** source), and select your local music folder via Android's folder picker.
+## Install / Update
+1. Download `RadioProgram-v1.0.1-debug.apk` directly on your Android device (click the file → **Download raw file**), or install over USB via `adb install -r RadioProgram-v1.0.1-debug.apk`.
+2. Allow **Install unknown apps** when prompted (upgrades cleanly over v1.0.0 without losing your saved programs/sources).
+3. Open **Quellen / Sources**, edit **Router-NAS Musik** (or add a **Lokaler Ordner / Local Folder** source), and select your local music folder via Android's folder picker.
