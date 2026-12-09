@@ -1,9 +1,9 @@
 {
-  "versionCode": 18,
-  "versionName": "1.1.1",
-  "apkFile": "RadioProgram-v1.1.1-debug.apk",
-  "sha256": "4a1e39f4fe49fc2b85c23e82d63c1cf7bf7452c434a88f878309d8bbe9921318",
-  "sizeBytes": 34924765,
-  "commit": "0ddd714",
-  "notes": "Eliminates audio gaps during source/track/slot switches using dual-deck pre-buffered equal-power crossfading and EOF pre-triggering."
+  "versionCode": 19,
+  "versionName": "1.2.0",
+  "apkFile": "RadioProgram-v1.2.0-debug.apk",
+  "sha256": "e7e1c6867ba56b2d800203f16a20e0be19e3998836f94d51b7a6b2c02ac2997e",
+  "sizeBytes": 35000037,
+  "commit": "b9ffa6b",
+  "notes": "Adds dedicated Settings screen for configuring global fading and same-source song fading (0-5000 ms), enforces zero fading on podcasts, and persists settings in SQLite and JSON export/import."
 }
