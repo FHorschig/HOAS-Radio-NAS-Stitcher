@@ -569,3 +569,23 @@ body.is-resizing, body.is-resizing * {
 .confirm-box { width: min(440px, 100%); }
 .confirm-actions { justify-content: flex-end; }
 .unsaved-badge[hidden] { display: none; }
+.header-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  height: 34px;
+  padding: 0 9px;
+}
+.header-icon-btn svg { display: block; }
+.btn-cast-active {
+  background: rgba(34, 197, 94, 0.2);
+  border-color: var(--ok);
+  color: #86efac;
+}
+.lang-toggle-btn { padding: 0 8px; }
+.flag-svg {
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  overflow: hidden;
+}

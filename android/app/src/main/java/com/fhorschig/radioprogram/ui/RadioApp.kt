@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -266,14 +268,24 @@ fun RadioApp(container: AppContainer) {
                             contentDescription = strings.updateTitle,
                         )
                     }
-                    TextButton(onClick = {
+                    IconButton(onClick = {
                         val nextLang = if (lang == "de") "en" else "de"
                         scope.launch {
                             withContext(Dispatchers.IO) { core.setLanguage(nextLang) }
                             lang = nextLang
                         }
                     }) {
-                        Text(lang.uppercase(), fontWeight = FontWeight.Bold)
+                        Image(
+                            painter = painterResource(
+                                id = if (lang == "de") R.drawable.ic_flag_de else R.drawable.ic_flag_en,
+                            ),
+                            contentDescription = strings.switchLanguage,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 24.dp, height = 16.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(3.dp)),
+                        )
                     }
                 },
             )

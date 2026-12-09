@@ -90,6 +90,9 @@ async function refreshStatus() {
       return;
     }
     render.header();
+    if (prev && prev.listeners !== st.listeners) {
+      actions.refreshCastQuiet();
+    }
     if (
       state.modal?.kind === "upcoming" &&
       (statusChanged(prev, st) || state.upcomingData?.probing_remaining > 0)
@@ -114,13 +117,10 @@ async function refreshCatalog() {
 const render = {
   header: () => renderHeader(headerRoot, state, actions),
   cast: () => renderCastPopover(popoverRoot, state, actions),
-  main: () => {
-    if (state.view === "editor") {
-      renderEditorView(mainRoot, state, actions);
-    } else {
-      renderProgramsView(mainRoot, state, actions);
-    }
-  },
+  main: () =>
+    state.view === "editor"
+      ? renderEditorView(mainRoot, state, actions)
+      : renderProgramsView(mainRoot, state, actions),
   modal: () => {
     if (!state.modal) {
       modalRoot.hidden = true;
@@ -149,12 +149,7 @@ const render = {
 };
 
 const baseActions = createActions({
-  state,
-  previewAudio,
-  runAction,
-  refreshCatalog,
-  refreshStatus,
-  render,
+  state, previewAudio, runAction, refreshCatalog, refreshStatus, render,
   navigateTo,
 });
 const actions = {
@@ -243,6 +238,7 @@ async function boot() {
   });
   const initialHash = window.location.hash || "#programs";
   await Promise.all([refreshStatus(), applyHashRoute(initialHash)]);
+  actions.refreshCastQuiet();
   window.setInterval(refreshStatus, 2500);
 }
 

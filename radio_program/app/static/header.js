@@ -1,5 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { formatError, formatNote, getLang, t } from "./i18n.js";
+import { castIcon, flagIcon, pauseIcon, playIcon } from "./icons.js";
 
 export function renderHeader(root, state, actions) {
   clearEl(root);
@@ -116,30 +117,59 @@ function renderVoteBtn(st, val, icon, label, actions) {
   });
 }
 
-function renderRight(state, actions) {
+function isCastingActive(state) {
+  return Boolean(state.castData?.devices?.some((dev) => dev.is_casting_us));
+}
+
+function renderListenBtn(state, actions) {
+  const label = state.listening ? t("pause_listen") : t("listen");
+  return el("button", {
+    className: state.listening
+      ? "header-icon-btn btn-active"
+      : "header-icon-btn",
+    title: label,
+    "aria-label": label,
+    "aria-pressed": String(Boolean(state.listening)),
+    onClick: actions.toggleListen,
+  }, [state.listening ? pauseIcon() : playIcon()]);
+}
+
+function renderCastBtn(state, actions) {
+  const casting = isCastingActive(state);
+  const castCls = casting
+    ? "header-icon-btn btn-cast-active"
+    : state.castOpen
+      ? "header-icon-btn btn-active"
+      : "header-icon-btn";
+  const label = casting ? t("cast_casting") : t("cast_btn");
+  return el("button", {
+    className: castCls,
+    title: label,
+    "aria-label": label,
+    "aria-pressed": String(casting),
+    "aria-expanded": String(Boolean(state.castOpen)),
+    onClick: actions.toggleCast,
+  }, [castIcon(casting)]);
+}
+
+function renderLangBtn(actions) {
   const lang = getLang();
-  const listenText = state.listening ? t("stop_listen") : t("listen");
+  const nextLang = lang === "de" ? "en" : "de";
+  return el("button", {
+    className: "header-icon-btn lang-toggle-btn",
+    role: "switch",
+    "aria-checked": String(lang === "en"),
+    title: t("lang_toggle"),
+    "aria-label": t("lang_toggle"),
+    onClick: () => actions.setLanguage(nextLang),
+  }, [flagIcon(lang)]);
+}
+
+function renderRight(state, actions) {
   return el("div", { className: "header-right" }, [
-    el("button", {
-      className: state.listening ? "btn-active" : "",
-      text: listenText,
-      onClick: actions.toggleListen,
-    }),
-    el("button", {
-      className: state.castOpen ? "btn-active" : "",
-      text: t("cast_btn"),
-      onClick: actions.toggleCast,
-    }),
-    el("button", {
-      className: lang === "de" ? "btn-active" : "",
-      text: "DE",
-      onClick: () => actions.setLanguage("de"),
-    }),
-    el("button", {
-      className: lang === "en" ? "btn-active" : "",
-      text: "EN",
-      onClick: () => actions.setLanguage("en"),
-    }),
+    renderListenBtn(state, actions),
+    renderCastBtn(state, actions),
+    renderLangBtn(actions),
   ]);
 }
 
@@ -174,31 +204,28 @@ function renderCastList(castData, actions) {
   if (!castData.devices || castData.devices.length === 0) {
     return el("div", { className: "muted", text: t("cast_empty") });
   }
-  return el(
-    "div",
-    { className: "field" },
-    castData.devices.map((dev) => renderCastRow(dev, actions))
-  );
+  const rows = castData.devices.map((dev) => renderCastRow(dev, actions));
+  return el("div", { className: "field" }, rows);
 }
 
 function renderCastRow(dev, actions) {
-  const btn = dev.is_casting_us
-    ? el("button", {
-        className: "btn-danger",
-        text: t("cast_stop"),
-        onClick: () => actions.castStop(dev.device_id),
-      })
-    : el("button", {
-        className: "btn-primary",
-        text: t("cast_play"),
-        onClick: () => actions.castPlay(dev.device_id),
-      });
+  const casting = Boolean(dev.is_casting_us);
+  const label = casting ? t("cast_stop") : t("cast_play");
+  const btn = el("button", {
+    className: casting
+      ? "header-icon-btn btn-danger"
+      : "header-icon-btn btn-primary",
+    title: label,
+    "aria-label": label,
+    onClick: () =>
+      (casting ? actions.castStop : actions.castPlay)(dev.device_id),
+  }, [castIcon(casting)]);
   return el("div", { className: "list-item" }, [
     el("div", {}, [
       el("div", { text: dev.name }),
       el("div", {
-        className: dev.is_casting_us ? "badge badge-ok" : "muted",
-        text: dev.is_casting_us ? t("cast_casting") : dev.state,
+        className: casting ? "badge badge-ok" : "muted",
+        text: casting ? t("cast_casting") : dev.state,
       }),
     ]),
     btn,

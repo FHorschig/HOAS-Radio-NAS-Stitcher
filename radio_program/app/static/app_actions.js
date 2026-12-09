@@ -212,18 +212,32 @@ function buildPlaybackActions(ctx) {
     refreshCast: () =>
       runAction(async () => {
         state.castData = await api.discoverCast();
+        render.header();
         render.cast();
       }),
+    refreshCastQuiet: async () => {
+      try {
+        state.castData = await api.listCastDevices();
+        render.header();
+        if (state.castOpen) {
+          render.cast();
+        }
+      } catch {
+        // Ignore quiet cast polling errors when offline.
+      }
+    },
     castPlay: (id) =>
       runAction(async () => {
         await api.castPlay(id);
         state.castData = await api.listCastDevices();
+        render.header();
         render.cast();
       }),
     castStop: (id) =>
       runAction(async () => {
         await api.castStop(id);
         state.castData = await api.listCastDevices();
+        render.header();
         render.cast();
       }),
     setLanguage: (lang) =>

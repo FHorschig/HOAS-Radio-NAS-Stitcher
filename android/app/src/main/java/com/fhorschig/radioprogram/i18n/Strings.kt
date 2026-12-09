@@ -128,6 +128,7 @@ data class AppStrings(
     val unsavedStay: String,
     val unsavedDiscard: String,
     val unsavedSaveLeave: String,
+    val switchLanguage: String,
 )
 
 object Strings {
@@ -259,6 +260,7 @@ object Strings {
         unsavedStay = "Bleiben",
         unsavedDiscard = "Verwerfen",
         unsavedSaveLeave = "Speichern & verlassen",
+        switchLanguage = "Sprache: Deutsch (zu Englisch wechseln)",
     )
 
     val en = AppStrings(
@@ -389,6 +391,7 @@ object Strings {
         unsavedStay = "Stay",
         unsavedDiscard = "Discard",
         unsavedSaveLeave = "Save & leave",
+        switchLanguage = "Language: English (switch to German)",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de
