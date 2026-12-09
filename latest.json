@@ -1,9 +1,9 @@
 {
-  "versionCode": 17,
-  "versionName": "1.1.0",
-  "apkFile": "RadioProgram-v1.1.0-debug.apk",
-  "sha256": "8bc19b07176f12fc7c6979b5da19a774a158f9ab01c0b8a79d3305e12d6ddef6",
+  "versionCode": 18,
+  "versionName": "1.1.1",
+  "apkFile": "RadioProgram-v1.1.1-debug.apk",
+  "sha256": "4a1e39f4fe49fc2b85c23e82d63c1cf7bf7452c434a88f878309d8bbe9921318",
   "sizeBytes": 34924765,
-  "commit": "0086fbc",
-  "notes": "Adds Sources vs. Content distinction: timed Radio windows (with live switching and 1-click Schedule shortcut), Podcast episode picker & age/order filter subsets, and searchable/sortable/collapsible Music playlist trees, plus JSON v2 export/import."
+  "commit": "0ddd714",
+  "notes": "Eliminates audio gaps during source/track/slot switches using dual-deck pre-buffered equal-power crossfading and EOF pre-triggering."
 }
