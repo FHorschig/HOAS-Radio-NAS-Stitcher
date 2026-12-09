@@ -1,9 +1,9 @@
 {
-  "versionCode": 15,
-  "versionName": "1.0.14",
-  "apkFile": "RadioProgram-v1.0.14-debug.apk",
-  "sha256": "d640db06941a8e2cda4e3d4977130cc502e5058036aa24383940a1945abaa461",
-  "sizeBytes": 34380033,
-  "commit": "a54a200",
-  "notes": "Replaces the TopAppBar DE/EN text button with a two-state DE/EN flag toggle (and updates the HAOS Web UI header to Play/Pause, Cast/Cast Active, and active flag icons)."
+  "versionCode": 16,
+  "versionName": "1.0.15",
+  "apkFile": "RadioProgram-v1.0.15-debug.apk",
+  "sha256": "c55f92e4766278cf043a6f3d73f37dd24dbd6b0f9a1160f2a91963907c6fd6cd",
+  "sizeBytes": 34396413,
+  "commit": "1036e50",
+  "notes": "Makes the TopAppBar Next 30 button icon-only and opens the Upcoming queue when tapping the now-playing card (excluding inner control buttons)."
 }
