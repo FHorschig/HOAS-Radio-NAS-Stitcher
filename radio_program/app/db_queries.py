@@ -15,15 +15,21 @@ from app.models import (
     ProgramSlotInput,
     ProgramSummary,
 )
+from app.models_api import FadeSettingsPayload
+
+DEFAULT_CROSSFADE_MS = 500
+MAX_CROSSFADE_MS = 5000
 
 __all__ = [
     "ensure_sources_exist",
+    "fetch_fade_settings",
     "fetch_program_detail",
     "fetch_program_summaries",
     "fetch_source",
     "insert_source",
     "replace_program_slots",
     "row_to_source",
+    "save_fade_settings",
     "update_source_row",
 ]
 
@@ -183,3 +189,49 @@ def replace_program_slots(
     )
     for idx, slot in enumerate(slots):
         _insert_slot(conn, program_id, slot, idx)
+
+
+def _read_fade_ms(conn: sqlite3.Connection, key: str) -> int:
+    """Read and clamp an integer fade setting from SQLite."""
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = ?",
+        (key,),
+    ).fetchone()
+    raw = str(row["value"]) if row is not None else str(DEFAULT_CROSSFADE_MS)
+    try:
+        val = int(raw)
+    except ValueError:
+        val = DEFAULT_CROSSFADE_MS
+    return max(0, min(MAX_CROSSFADE_MS, val))
+
+
+def fetch_fade_settings(conn: sqlite3.Connection) -> FadeSettingsPayload:
+    """Return global and same-source crossfade durations from SQLite."""
+    return FadeSettingsPayload(
+        crossfade_ms=_read_fade_ms(conn, "crossfade_ms"),
+        same_source_crossfade_ms=_read_fade_ms(
+            conn, "same_source_crossfade_ms"
+        ),
+    )
+
+
+def save_fade_settings(
+    conn: sqlite3.Connection,
+    crossfade_ms: int,
+    same_source_crossfade_ms: int,
+) -> FadeSettingsPayload:
+    """Clamp and persist global and same-source crossfade durations."""
+    glob_ms = max(0, min(MAX_CROSSFADE_MS, crossfade_ms))
+    song_ms = max(0, min(MAX_CROSSFADE_MS, same_source_crossfade_ms))
+    pairs = (
+        ("crossfade_ms", str(glob_ms)),
+        ("same_source_crossfade_ms", str(song_ms)),
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        pairs,
+    )
+    return FadeSettingsPayload(
+        crossfade_ms=glob_ms,
+        same_source_crossfade_ms=song_ms,
+    )

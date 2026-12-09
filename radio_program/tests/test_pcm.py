@@ -3,6 +3,9 @@ from array import array
 
 from app.engine_mixer import PcmMixer
 from app.engine_proc import FILE_MAX_BUFFER_BYTES, InputWorker
+from app.engine_state import ActivePlayback, TrackPlan
+from app.engine_transitions import resolve_crossfade_ms
+from app.models_api import FadeSettingsPayload
 from app.pcm import (
     CHUNK_BYTES,
     FRAME_BYTES,
@@ -15,7 +18,7 @@ from app.pcm import (
     pad_or_trim,
     silence_chunk,
 )
-from tests.helpers import FakeProcess
+from tests.helpers import FakeProcess, make_source
 
 UNALIGNED_LEN = 11
 ALIGNED_LEN = 8
@@ -174,3 +177,23 @@ async def test_mixer_clamps_eof_tail_and_preserves_rapid_switch() -> None:
     assert mixed[0] == SAMPLE_OLD and mixed[-1] > SAMPLE_TAIL_THRESH
     assert (CHUNK_BYTES // FRAME_BYTES) > 0 and mixer.crossfade is None
     await asyncio.gather(mixer.clear(), new_w.stop())
+
+
+async def test_resolve_crossfade_ms_policy() -> None:
+    """Verify resolve_crossfade_ms enforces global, same-source, and 0 Pod."""
+    nas1 = make_source("nas_1", "file", path=".")
+    nas2 = make_source("nas_2", "file", path=".")
+    rad, pod = make_source("rad_1", "radio"), make_source("pod_1", "podcast")
+    w1 = InputWorker(FakeProcess(stall=True), is_live=False)
+    fade = FadeSettingsPayload(
+        crossfade_ms=SAMPLE_NEW, same_source_crossfade_ms=SAMPLE_MID
+    )
+    old_nas = ActivePlayback("p", TrackPlan(nas1, "a.mp3", False, "a"), w1, 0.0)
+    old_pod = ActivePlayback("p", TrackPlan(pod, "e.mp3", True, "e"), w1, 0.0)
+    assert resolve_crossfade_ms(None, nas1, fade) == 0
+    assert resolve_crossfade_ms(old_nas, nas1, fade) == SAMPLE_MID
+    assert resolve_crossfade_ms(old_nas, nas2, fade) == SAMPLE_NEW
+    assert resolve_crossfade_ms(old_nas, rad, fade) == SAMPLE_NEW
+    assert resolve_crossfade_ms(old_nas, pod, fade) == 0
+    assert resolve_crossfade_ms(old_pod, nas1, fade) == 0
+    await w1.stop()

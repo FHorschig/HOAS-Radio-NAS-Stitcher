@@ -6,12 +6,20 @@ use crate::db::RadioDb;
 use crate::db_queries::utc_now_iso;
 use crate::error::CoreError;
 use crate::models::{
-    ContentConfig, ImportSummary, PodcastAgeFilter, PodcastOrder, ProgramCreateInput,
-    ProgramDetail, ProgramSlotInput, ProgramUpdateInput, SelectionMode, Source, SourceInput,
-    SourceType,
+    ContentConfig, FadeSettings, ImportSummary, PodcastAgeFilter, PodcastOrder,
+    ProgramCreateInput, ProgramDetail, ProgramSlotInput, ProgramUpdateInput, SelectionMode,
+    Source, SourceInput, SourceType,
 };
 
 const SCHEMA_VERSION: u32 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ExportSettings {
+    #[serde(default = "default_crossfade")]
+    crossfade_ms: i32,
+    #[serde(default = "default_crossfade")]
+    same_source_crossfade_ms: i32,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ExportBundle {
@@ -21,6 +29,8 @@ struct ExportBundle {
     exported_at: Option<String>,
     #[serde(default)]
     active_program_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<ExportSettings>,
     #[serde(default)]
     sources: Vec<ExportSource>,
     #[serde(default)]
@@ -265,10 +275,15 @@ pub fn export_config_json(db: &RadioDb, program_id: Option<String>) -> Result<St
         programs.push(to_export_program(&detail, &exported_ids));
     }
 
+    let fade = db.get_fade_settings()?;
     let bundle = ExportBundle {
         schema_version: SCHEMA_VERSION,
         exported_at: Some(utc_now_iso()),
         active_program_name: active_name,
+        settings: Some(ExportSettings {
+            crossfade_ms: fade.crossfade_ms,
+            same_source_crossfade_ms: fade.same_source_crossfade_ms,
+        }),
         sources: portable_sources.into_iter().map(to_export_source).collect(),
         contents: portable_contents
             .into_iter()
@@ -554,6 +569,13 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
             existing_by_name.insert(name_key, created.id);
             summary.programs_created += 1;
         }
+    }
+
+    if let Some(ext) = &bundle.settings {
+        db.set_fade_settings(FadeSettings {
+            crossfade_ms: ext.crossfade_ms.clamp(0, 5000),
+            same_source_crossfade_ms: ext.same_source_crossfade_ms.clamp(0, 5000),
+        })?;
     }
 
     Ok(summary)
@@ -882,6 +904,33 @@ mod tests {
         let progs_after = db_b.list_programs().unwrap().programs;
         let legacy_prog = progs_after.iter().find(|p| p.name == "Legacy").unwrap();
         assert_eq!(legacy_prog.source_ids, vec!["antenne_bayern", "br3_live"]);
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
+    }
+
+    #[test]
+    fn export_and_import_round_trip_fade_settings_and_omit_backwards_compat() {
+        let (path_a, db_a) = temp_db("fade_a");
+        let (path_b, db_b) = temp_db("fade_b");
+
+        db_a.set_fade_settings(FadeSettings {
+            crossfade_ms: 1750,
+            same_source_crossfade_ms: 250,
+        })
+        .unwrap();
+        let exported = export_config_json(&db_a, None).unwrap();
+        assert!(exported.contains("\"same_source_crossfade_ms\": 250"));
+
+        import_config_json(&db_b, &exported).unwrap();
+        let imported = db_b.get_fade_settings().unwrap();
+        assert_eq!(imported.crossfade_ms, 1750);
+        assert_eq!(imported.same_source_crossfade_ms, 250);
+
+        // Bundle without `settings` leaves existing settings untouched
+        let no_settings = r#"{"schema_version":2,"sources":[],"programs":[]}"#;
+        import_config_json(&db_b, no_settings).unwrap();
+        assert_eq!(db_b.get_fade_settings().unwrap(), imported);
 
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);

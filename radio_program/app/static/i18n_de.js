@@ -207,4 +207,17 @@ export const DE = {
   scope_all: "Alle (Quellen + Inhalte)",
   scope_content: "Nur Inhalte",
   scope_sources: "Nur Quellen",
+  settings_heading: "Einstellungen",
+  fading_section: "Audio-Überblendung",
+  fade_global_label: "Globale Überblendung (Quellenwechsel)",
+  fade_global_hint:
+    "Überblenddauer in ms beim Wechsel von Quellen, Programmen oder " +
+    "Slots (0 = aus).",
+  fade_same_source_label: "Überblendung zwischen Titeln (gleiche Quelle)",
+  fade_same_source_hint:
+    "Überblenddauer in ms zwischen zwei aufeinanderfolgenden Titeln " +
+    "derselben Musikquelle (0 = aus).",
+  fade_podcast_notice:
+    "Keine Überblendung bei Podcasts: Übergänge zu, von oder zwischen " +
+    "Podcast-Folgen erfolgen immer ohne Überlappung.",
 };

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -72,6 +73,7 @@ import com.fhorschig.radioprogram.R
 import com.fhorschig.radioprogram.core.AppContainer
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.i18n.Strings
+import com.fhorschig.radioprogram.playback.CrossfadeMath
 import com.fhorschig.radioprogram.playback.PlaybackUiState
 import com.fhorschig.radioprogram.playback.UiStreamState
 import com.fhorschig.radioprogram.ui.theme.AmberWarn
@@ -85,6 +87,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.radio_core.CoreException
+import uniffi.radio_core.FadeSettings
 import uniffi.radio_core.ProgramDetail
 import uniffi.radio_core.ProgramSlotInput
 import uniffi.radio_core.ProgramUpdateInput
@@ -111,11 +114,21 @@ fun RadioApp(container: AppContainer) {
     var programsList by remember { mutableStateOf<ProgramsList?>(null) }
     var sources by remember { mutableStateOf<List<Source>>(emptyList()) }
     var editingProgram by remember { mutableStateOf<ProgramDetail?>(null) }
+    var fadeSettings by remember {
+        mutableStateOf(
+            FadeSettings(
+                crossfadeMs = CrossfadeMath.DEFAULT_CROSSFADE_MS,
+                sameSourceCrossfadeMs = CrossfadeMath.DEFAULT_CROSSFADE_MS,
+            )
+        )
+    }
     var showUpcoming by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var pendingExportProgramId by remember { mutableStateOf<String?>(null) }
     var editorDirty by remember { mutableStateOf(false) }
     var editorBuildSaveInput by remember { mutableStateOf<(() -> ProgramUpdateInput?)?>(null) }
+    var settingsDirty by remember { mutableStateOf(false) }
+    var settingsBuildSaveInput by remember { mutableStateOf<(() -> FadeSettings)?>(null) }
     var pendingNavAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var savingAndLeaving by remember { mutableStateOf(false) }
     var preselectedContentParentId by remember { mutableStateOf<String?>(null) }
@@ -124,15 +137,21 @@ fun RadioApp(container: AppContainer) {
     val strings = Strings.forLang(lang)
 
     fun requestTabChange(targetTab: Int, onProceed: () -> Unit = { selectedTab = targetTab }) {
-        if (selectedTab == 1 && targetTab != 1 && editorDirty) {
+        val blockedByEditor = selectedTab == 1 && targetTab != 1 && editorDirty
+        val blockedBySettings = selectedTab == 4 && targetTab != 4 && settingsDirty
+        if (blockedByEditor || blockedBySettings) {
             pendingNavAction = onProceed
         } else {
             onProceed()
         }
     }
 
-    BackHandler(enabled = selectedTab == 1 && editorDirty && !showUpcoming && !showUpdateDialog) {
-        pendingNavAction = { selectedTab = 0 }
+    BackHandler(
+        enabled = ((selectedTab == 1 && editorDirty) || selectedTab == 4) &&
+            !showUpcoming &&
+            !showUpdateDialog
+    ) {
+        requestTabChange(0)
     }
 
     fun reloadAll(selectProgramId: String? = null) {
@@ -146,6 +165,9 @@ fun RadioApp(container: AppContainer) {
             val loadedSources = withContext(Dispatchers.IO) {
                 runCatching { core.listSources() }.getOrDefault(emptyList())
             }
+            val loadedFades = withContext(Dispatchers.IO) {
+                runCatching { core.getFadeSettings() }.getOrNull()
+            }
             val targetId = selectProgramId
                 ?: editingProgram?.id
                 ?: loadedProgs?.activeProgramId
@@ -158,6 +180,7 @@ fun RadioApp(container: AppContainer) {
             programsList = loadedProgs
             sources = loadedSources
             editingProgram = loadedDetail
+            if (loadedFades != null) fadeSettings = loadedFades
         }
     }
 
@@ -278,6 +301,16 @@ fun RadioApp(container: AppContainer) {
                         )
                     }
                     IconButton(onClick = {
+                        val nextTab = if (selectedTab == 4) 0 else 4
+                        requestTabChange(nextTab)
+                    }) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = strings.settingsHeading,
+                            tint = if (selectedTab == 4) SkyAccent else Color.Unspecified,
+                        )
+                    }
+                    IconButton(onClick = {
                         val nextLang = if (lang == "de") "en" else "de"
                         scope.launch {
                             withContext(Dispatchers.IO) { core.setLanguage(nextLang) }
@@ -321,10 +354,12 @@ fun RadioApp(container: AppContainer) {
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = {
-                            if (editingProgram == null) {
-                                reloadAll(programsList?.activeProgramId)
+                            requestTabChange(1) {
+                                if (editingProgram == null) {
+                                    reloadAll(programsList?.activeProgramId)
+                                }
+                                selectedTab = 1
                             }
-                            selectedTab = 1
                         },
                         icon = { Icon(Icons.Default.EditNote, contentDescription = null) },
                         label = { Text(strings.tabEditor) },
@@ -479,6 +514,27 @@ fun RadioApp(container: AppContainer) {
                     },
                 )
 
+                4 -> SettingsScreen(
+                    strings = strings,
+                    fadeSettings = fadeSettings,
+                    onDirtyStateChanged = { dirty, buildInput ->
+                        settingsDirty = dirty
+                        settingsBuildSaveInput = buildInput
+                    },
+                    onSave = { updated ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.setFadeSettings(updated) }
+                            }.onSuccess { saved ->
+                                fadeSettings = saved
+                                engine.onFadeSettingsChanged(saved)
+                                settingsDirty = false
+                                snackbar.showSnackbar(strings.savedMsg)
+                            }.onFailure(::showError)
+                        }
+                    },
+                )
+
                 else -> SourcesScreen(
                     strings = strings,
                     sources = sources,
@@ -582,34 +638,42 @@ fun RadioApp(container: AppContainer) {
     pendingNavAction?.let { proceed ->
         val prog = editingProgram
         val buildInput = editorBuildSaveInput
-        val canSaveAndLeave = prog != null && buildInput != null
+        val saveSettingsInput = settingsBuildSaveInput
+        val isFromSettings = selectedTab == 4
+        val canSaveAndLeave = if (isFromSettings) {
+            saveSettingsInput != null
+        } else {
+            prog != null && buildInput != null
+        }
         UnsavedChangesDialog(
             strings = strings,
             saving = savingAndLeaving,
             onStay = { pendingNavAction = null },
             onDiscard = {
                 pendingNavAction = null
-                editorDirty = false
-                editorBuildSaveInput = null
+                if (isFromSettings) {
+                    settingsDirty = false
+                    settingsBuildSaveInput = null
+                } else {
+                    editorDirty = false
+                    editorBuildSaveInput = null
+                }
                 proceed()
             },
             onSaveAndLeave = if (canSaveAndLeave) {
                 {
                     if (!savingAndLeaving) {
-                        val updateInput = buildInput!!()
-                        if (updateInput != null) {
+                        if (isFromSettings) {
+                            val newFades = saveSettingsInput!!()
                             savingAndLeaving = true
                             scope.launch {
                                 runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        core.updateProgram(prog!!.id, updateInput)
-                                    }
+                                    withContext(Dispatchers.IO) { core.setFadeSettings(newFades) }
                                 }.onSuccess { saved ->
-                                    editingProgram = saved
-                                    reloadAll(saved.id)
-                                    engine.onProgramOrConfigChanged()
-                                    editorDirty = false
-                                    editorBuildSaveInput = null
+                                    fadeSettings = saved
+                                    engine.onFadeSettingsChanged(saved)
+                                    settingsDirty = false
+                                    settingsBuildSaveInput = null
                                     pendingNavAction = null
                                     savingAndLeaving = false
                                     proceed()
@@ -618,6 +682,32 @@ fun RadioApp(container: AppContainer) {
                                     pendingNavAction = null
                                     savingAndLeaving = false
                                     showError(err)
+                                }
+                            }
+                        } else {
+                            val updateInput = buildInput!!()
+                            if (updateInput != null) {
+                                savingAndLeaving = true
+                                scope.launch {
+                                    runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            core.updateProgram(prog!!.id, updateInput)
+                                        }
+                                    }.onSuccess { saved ->
+                                        editingProgram = saved
+                                        reloadAll(saved.id)
+                                        engine.onProgramOrConfigChanged()
+                                        editorDirty = false
+                                        editorBuildSaveInput = null
+                                        pendingNavAction = null
+                                        savingAndLeaving = false
+                                        proceed()
+                                        snackbar.showSnackbar(strings.savedMsg)
+                                    }.onFailure { err ->
+                                        pendingNavAction = null
+                                        savingAndLeaving = false
+                                        showError(err)
+                                    }
                                 }
                             }
                         }

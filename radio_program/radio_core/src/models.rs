@@ -438,3 +438,9 @@ pub struct ImportSummary {
     pub programs_updated: u32,
     pub slots_skipped: u32,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct FadeSettings {
+    pub crossfade_ms: i32,
+    pub same_source_crossfade_ms: i32,
+}

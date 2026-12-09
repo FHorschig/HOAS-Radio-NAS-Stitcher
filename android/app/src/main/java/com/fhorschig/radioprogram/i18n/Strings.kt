@@ -168,6 +168,14 @@ data class AppStrings(
     val scopeSources: String,
     val contentCountSuffix: String,
     val rootFolderLabel: String,
+    val settingsHeading: String,
+    val fadingSection: String,
+    val fadeGlobalLabel: String,
+    val fadeGlobalHint: String,
+    val fadeSameSourceLabel: String,
+    val fadeSameSourceHint: String,
+    val fadePodcastNotice: String,
+    val fadeOffBadge: String,
 )
 
 object Strings {
@@ -339,6 +347,14 @@ object Strings {
         scopeSources = "Quellen",
         contentCountSuffix = "Inhalte",
         rootFolderLabel = "(Stammordner)",
+        settingsHeading = "Einstellungen",
+        fadingSection = "Audio-Überblendung",
+        fadeGlobalLabel = "Globale Überblendung (Quellenwechsel)",
+        fadeGlobalHint = "Überblenddauer in ms beim Wechsel von Quellen, Programmen oder Slots (0 = aus).",
+        fadeSameSourceLabel = "Überblendung zwischen Titeln (gleiche Quelle)",
+        fadeSameSourceHint = "Überblenddauer in ms zwischen zwei aufeinanderfolgenden Titeln derselben Musikquelle (0 = aus).",
+        fadePodcastNotice = "Keine Überblendung bei Podcasts: Übergänge zu, von oder zwischen Podcast-Folgen erfolgen immer ohne Überlappung.",
+        fadeOffBadge = "Aus",
     )
 
     val en = AppStrings(
@@ -509,6 +525,14 @@ object Strings {
         scopeSources = "Sources",
         contentCountSuffix = "content",
         rootFolderLabel = "(Root folder)",
+        settingsHeading = "Settings",
+        fadingSection = "Audio Fading",
+        fadeGlobalLabel = "Global fading (between sources)",
+        fadeGlobalHint = "Crossfade duration in ms when switching sources, programs, or slots (0 = no fade).",
+        fadeSameSourceLabel = "Fading between songs (same source)",
+        fadeSameSourceHint = "Crossfade duration in ms between two consecutive songs from the same music source (0 = no fade).",
+        fadePodcastNotice = "No fading on podcasts: transitions to, from, or between podcast episodes always cut cleanly without overlap.",
+        fadeOffBadge = "Off",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

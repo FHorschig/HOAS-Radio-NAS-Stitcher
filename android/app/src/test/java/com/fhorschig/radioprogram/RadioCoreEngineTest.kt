@@ -508,4 +508,39 @@ class RadioCoreEngineTest {
             dbFileB.delete()
         }
     }
+
+    @Test
+    fun fadeSettingsPersistValidateAndRoundTripConfigJson() {
+        val dbFileA = File.createTempFile("radio-core-fade-a", ".db")
+        val dbFileB = File.createTempFile("radio-core-fade-b", ".db")
+        try {
+            val coreA = RadioCore.open(dbFileA.absolutePath, 1u)
+            val coreB = RadioCore.open(dbFileB.absolutePath, 2u)
+
+            val def = coreA.getFadeSettings()
+            assertEquals(500, def.crossfadeMs)
+            assertEquals(500, def.sameSourceCrossfadeMs)
+
+            val saved = coreA.setFadeSettings(
+                uniffi.radio_core.FadeSettings(crossfadeMs = 1500, sameSourceCrossfadeMs = 200)
+            )
+            assertEquals(1500, saved.crossfadeMs)
+            assertEquals(200, saved.sameSourceCrossfadeMs)
+            assertEquals(saved, coreA.getFadeSettings())
+
+            val bad = runCatching {
+                coreA.setFadeSettings(
+                    uniffi.radio_core.FadeSettings(crossfadeMs = -1, sameSourceCrossfadeMs = 500)
+                )
+            }
+            assertTrue(bad.isFailure)
+
+            val exported = coreA.exportConfigJson(null)
+            coreB.importConfigJson(exported)
+            assertEquals(saved, coreB.getFadeSettings())
+        } finally {
+            dbFileA.delete()
+            dbFileB.delete()
+        }
+    }
 }

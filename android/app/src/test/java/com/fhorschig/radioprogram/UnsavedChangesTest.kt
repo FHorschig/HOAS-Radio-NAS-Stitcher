@@ -3,6 +3,7 @@ package com.fhorschig.radioprogram
 import com.fhorschig.radioprogram.ui.isContentDraftDirty
 import com.fhorschig.radioprogram.ui.isNewProgramDraftDirty
 import com.fhorschig.radioprogram.ui.isProgramEditorDirty
+import com.fhorschig.radioprogram.ui.isSettingsDirty
 import com.fhorschig.radioprogram.ui.isSlotDraftDirty
 import com.fhorschig.radioprogram.ui.isSourceDraftDirty
 import com.fhorschig.radioprogram.ui.toSlotInput
@@ -10,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.radio_core.ContentConfig
+import uniffi.radio_core.FadeSettings
 import uniffi.radio_core.PodcastAgeFilter
 import uniffi.radio_core.PodcastOrder
 import uniffi.radio_core.ProgramDetail
@@ -218,5 +220,14 @@ class UnsavedChangesTest {
                 ),
             )
         )
+    }
+
+    @Test
+    fun settingsDirtyTracksGlobalAndSameSourceChanges() {
+        val saved = FadeSettings(crossfadeMs = 500, sameSourceCrossfadeMs = 250)
+        assertFalse(isSettingsDirty(saved, "500", "250"))
+        assertFalse(isSettingsDirty(saved, " 500 ", "250 "))
+        assertTrue(isSettingsDirty(saved, "800", "250"))
+        assertTrue(isSettingsDirty(saved, "500", "0"))
     }
 }

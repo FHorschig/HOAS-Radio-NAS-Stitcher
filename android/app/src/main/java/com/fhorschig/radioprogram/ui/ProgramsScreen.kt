@@ -191,7 +191,7 @@ fun ProgramsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "$fbText${prog.slotCount} ${strings.slotsCount} · ${prog.crossfadeMs} ms",
+                            text = "$fbText${prog.slotCount} ${strings.slotsCount}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -280,13 +280,11 @@ private fun CreateProgramDialog(
     val programSources = remember {
         mutableStateListOf<String>().apply { addAll(initialSources) }
     }
-    var crossfade by remember { mutableStateOf("500") }
     var showDiscardConfirm by remember { mutableStateOf(false) }
 
     val dirty = isNewProgramDraftDirty(
         initialSources = initialSources,
         name = name,
-        crossfade = crossfade,
         programSources = programSources.toList(),
     )
     val requestClose = {
@@ -305,13 +303,6 @@ private fun CreateProgramDialog(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text(strings.programName) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = crossfade,
-                    onValueChange = { crossfade = it.filter(Char::isDigit) },
-                    label = { Text(strings.crossfadeMs) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -336,12 +327,11 @@ private fun CreateProgramDialog(
             Button(
                 enabled = name.isNotBlank() && programSources.isNotEmpty(),
                 onClick = {
-                    val ms = crossfade.toIntOrNull()?.coerceIn(0, 10_000) ?: 500
                     onConfirm(
                         ProgramCreateInput(
                             name = name.trim(),
                             sourceIds = programSources.toList(),
-                            crossfadeMs = ms,
+                            crossfadeMs = 500,
                         )
                     )
                 },

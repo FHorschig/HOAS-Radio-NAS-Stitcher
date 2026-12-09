@@ -204,4 +204,17 @@ export const EN = {
   scope_all: "All (Sources + Content)",
   scope_content: "Content only",
   scope_sources: "Sources only",
+  settings_heading: "Settings",
+  fading_section: "Audio Fading",
+  fade_global_label: "Global fading (between sources)",
+  fade_global_hint:
+    "Crossfade duration in ms when switching sources, programs, or " +
+    "slots (0 = no fade).",
+  fade_same_source_label: "Fading between songs (same source)",
+  fade_same_source_hint:
+    "Crossfade duration in ms between two consecutive songs from the " +
+    "same music source (0 = no fade).",
+  fade_podcast_notice:
+    "No fading on podcasts: transitions to, from, or between podcast " +
+    "episodes always cut cleanly without overlap.",
 };

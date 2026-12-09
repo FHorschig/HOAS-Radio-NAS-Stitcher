@@ -191,9 +191,30 @@ class PlaybackUiStateTest {
     }
 
     @Test
+    fun resolveCrossfadeMsRespectsGlobalSameSourceAndPodcastNoFade() {
+        val nas1 = mkSource(SourceType.FILE, "NAS 1").copy(id = "nas_1")
+        val nas2 = mkSource(SourceType.FILE, "NAS 2").copy(id = "nas_2")
+        val radio1 = mkSource(SourceType.RADIO, "Radio 1").copy(id = "rad_1")
+        val radio2 = mkSource(SourceType.RADIO, "Radio 2").copy(id = "rad_2")
+        val pod = mkSource(SourceType.PODCAST, "Pod").copy(id = "pod_1")
+
+        assertEquals(0, CrossfadeMath.resolveCrossfadeMs(null, nas1, 1200, 300))
+        assertEquals(300, CrossfadeMath.resolveCrossfadeMs(nas1, nas1, 1200, 300))
+        assertEquals(1200, CrossfadeMath.resolveCrossfadeMs(nas1, nas2, 1200, 300))
+        assertEquals(1200, CrossfadeMath.resolveCrossfadeMs(nas1, radio1, 1200, 300))
+        assertEquals(1200, CrossfadeMath.resolveCrossfadeMs(radio1, radio2, 1200, 300))
+        assertEquals(0, CrossfadeMath.resolveCrossfadeMs(nas1, pod, 1200, 300))
+        assertEquals(0, CrossfadeMath.resolveCrossfadeMs(pod, nas1, 1200, 300))
+        assertEquals(0, CrossfadeMath.resolveCrossfadeMs(pod, pod, 1200, 300))
+    }
+
+    @Test
     fun shouldPreTriggerEofRespectsSourceTypeDurationAndLeadWindow() {
         assertFalse(
             CrossfadeMath.shouldPreTriggerEof(SourceType.RADIO, 60_000L, 59_500L, 500)
+        )
+        assertFalse(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.FILE, 60_000L, 59_800L, 0)
         )
         assertFalse(
             CrossfadeMath.shouldPreTriggerEof(SourceType.FILE, 2_000L, 1_800L, 500)
@@ -205,12 +226,6 @@ class PlaybackUiStateTest {
             CrossfadeMath.shouldPreTriggerEof(SourceType.FILE, 60_000L, 59_100L, 500)
         )
         assertFalse(
-            CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 15_000L, 14_500L, 500)
-        )
-        assertFalse(
-            CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 120_000L, 118_500L, 500)
-        )
-        assertTrue(
             CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 120_000L, 119_200L, 500)
         )
     }

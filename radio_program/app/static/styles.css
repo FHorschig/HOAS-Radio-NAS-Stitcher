@@ -647,3 +647,23 @@ body.is-resizing, body.is-resizing * {
   justify-content: flex-start;
   cursor: pointer;
 }
+.fade-control-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fade-control-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
+.fade-num-input {
+  width: 96px;
+}
+.info-callout {
+  padding: 10px 12px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--text);
+  font-size: 0.9rem;
+}

@@ -19,7 +19,7 @@ from app.models import (
     Source,
     SourcePayload,
 )
-from app.models_api import ProgramsListResponse
+from app.models_api import FadeSettingsPayload, ProgramsListResponse
 
 T = TypeVar("T")
 
@@ -95,6 +95,20 @@ class Database:
                 ("language", language),
             )
         return language
+
+    def fade_settings(
+        self, payload: FadeSettingsPayload | None = None
+    ) -> FadeSettingsPayload:
+        """Read or update global and same-source crossfade durations."""
+        if payload is None:
+            with self._connect() as conn:
+                return db_queries.fetch_fade_settings(conn)
+        with self._lock, self._connect() as conn:
+            return db_queries.save_fade_settings(
+                conn,
+                payload.crossfade_ms,
+                payload.same_source_crossfade_ms,
+            )
 
     def get_active_program_id(self) -> str:
         """Return the currently active program ID."""

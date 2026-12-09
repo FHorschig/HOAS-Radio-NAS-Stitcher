@@ -16,9 +16,12 @@ use crate::db_queries::{
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
 use crate::models::{
-    FileMetadataRow, ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramSummary,
-    ProgramUpdateInput, ProgramsList, Source, SourceInput,
+    FadeSettings, FileMetadataRow, ProgramCreateInput, ProgramDetail, ProgramHistory,
+    ProgramSummary, ProgramUpdateInput, ProgramsList, Source, SourceInput,
 };
+
+pub const DEFAULT_CROSSFADE_MS: i32 = 500;
+pub const MAX_CROSSFADE_MS: i32 = 5000;
 
 #[derive(uniffi::Object)]
 pub struct RadioDb {
@@ -56,6 +59,15 @@ impl RadioDb {
         backfill_program_sources(&conn)?;
         Ok(())
     }
+
+    fn read_fade_ms(&self, key: &str) -> Result<i32, CoreError> {
+        let raw = self.get_setting(key.into(), DEFAULT_CROSSFADE_MS.to_string())?;
+        Ok(raw
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(DEFAULT_CROSSFADE_MS)
+            .clamp(0, MAX_CROSSFADE_MS))
+    }
 }
 
 #[uniffi::export]
@@ -75,6 +87,37 @@ impl RadioDb {
             )
             .optional()?;
         Ok(val.unwrap_or(default_value))
+    }
+
+    pub fn get_fade_settings(&self) -> Result<FadeSettings, CoreError> {
+        let crossfade_ms = self.read_fade_ms("crossfade_ms")?;
+        let same_source_crossfade_ms = self.read_fade_ms("same_source_crossfade_ms")?;
+        Ok(FadeSettings {
+            crossfade_ms,
+            same_source_crossfade_ms,
+        })
+    }
+
+    pub fn set_fade_settings(&self, settings: FadeSettings) -> Result<FadeSettings, CoreError> {
+        if !(0..=MAX_CROSSFADE_MS).contains(&settings.crossfade_ms)
+            || !(0..=MAX_CROSSFADE_MS).contains(&settings.same_source_crossfade_ms)
+        {
+            return Err(CoreError::validation(
+                "invalid_crossfade",
+                "fade duration must be in 0..=5000",
+            ));
+        }
+        let _guard = self.lock.lock().unwrap();
+        let conn = open_connection(&self.path)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('crossfade_ms', ?1)",
+            params![settings.crossfade_ms.to_string()],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('same_source_crossfade_ms', ?1)",
+            params![settings.same_source_crossfade_ms.to_string()],
+        )?;
+        Ok(settings)
     }
 
     pub fn get_language(&self) -> Result<String, CoreError> {
@@ -1005,6 +1048,44 @@ mod tests {
         ));
         db.delete_source(content.id).unwrap();
         db.delete_source(parent.id).unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fade_settings_defaults_persistence_and_bounds() {
+        let (path, db) = temp_db("fade_settings");
+        let defaults = db.get_fade_settings().unwrap();
+        assert_eq!(defaults.crossfade_ms, 500);
+        assert_eq!(defaults.same_source_crossfade_ms, 500);
+
+        let updated = db
+            .set_fade_settings(FadeSettings {
+                crossfade_ms: 1200,
+                same_source_crossfade_ms: 0,
+            })
+            .unwrap();
+        assert_eq!(updated.crossfade_ms, 1200);
+        assert_eq!(updated.same_source_crossfade_ms, 0);
+
+        let reloaded = db.get_fade_settings().unwrap();
+        assert_eq!(reloaded, updated);
+
+        assert!(matches!(
+            db.set_fade_settings(FadeSettings {
+                crossfade_ms: -1,
+                same_source_crossfade_ms: 500,
+            })
+            .unwrap_err(),
+            CoreError::Validation { .. }
+        ));
+        assert!(matches!(
+            db.set_fade_settings(FadeSettings {
+                crossfade_ms: 500,
+                same_source_crossfade_ms: 5001,
+            })
+            .unwrap_err(),
+            CoreError::Validation { .. }
+        ));
         let _ = std::fs::remove_file(path);
     }
 }

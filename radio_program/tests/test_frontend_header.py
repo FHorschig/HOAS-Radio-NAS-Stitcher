@@ -22,6 +22,7 @@ def test_icons_module_exports() -> None:
         "castIcon",
         "flagIcon",
         "queueIcon",
+        "settingsIcon",
     ):
         assert f"export function {fn_name}" in icons_js
     assert "createElementNS" in icons_js
@@ -35,7 +36,8 @@ def test_header_controls_and_translations() -> None:
     assert 'role: "switch"' in header_js
     assert "pauseIcon()" in header_js and "playIcon()" in header_js
     assert "castIcon(casting)" in header_js and "flagIcon(lang)" in header_js
-    assert "queueIcon()" in header_js
+    assert "queueIcon()" in header_js and "settingsIcon()" in header_js
+    assert "actions.goSettings()" in header_js
     assert 'text: t("upcoming_btn")' not in header_js
     assert 'closest?.("button")' in header_js
     assert 'text: "DE"' not in header_js and 'text: "EN"' not in header_js
@@ -43,6 +45,31 @@ def test_header_controls_and_translations() -> None:
     for lang_file in ("i18n_de.js", "i18n_en.js"):
         src = (STATIC / lang_file).read_text(encoding="utf-8")
         assert "pause_listen:" in src and "lang_toggle:" in src
+
+
+def test_settings_screen_wiring_and_translations() -> None:
+    """Assert Settings screen UI, routing, and i18n keys exist on Web+App."""
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert (STATIC / "settings_view.js").is_file()
+    assert "./settings_view.js" in app_js and "#settings" in app_js
+    for key in (
+        "settings_heading",
+        "fading_section",
+        "fade_global_label",
+        "fade_same_source_label",
+        "fade_podcast_notice",
+    ):
+        assert f"{key}:" in (STATIC / "i18n_de.js").read_text(encoding="utf-8")
+        assert f"{key}:" in (STATIC / "i18n_en.js").read_text(encoding="utf-8")
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+    for field in (
+        "settingsHeading",
+        "fadingSection",
+        "fadeGlobalLabel",
+        "fadeSameSourceLabel",
+        "fadePodcastNotice",
+    ):
+        assert strings_kt.count(f"{field} =") == EXPECTED_LANG_COUNT
 
 
 def test_android_flag_toggle_assets_and_strings() -> None:

@@ -1,0 +1,168 @@
+import { api } from "./api.js";
+import { clearEl, el } from "./dom.js";
+import { t } from "./i18n.js";
+import { promptUnsavedChanges } from "./unsaved.js";
+
+function clampFade(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(5000, Math.round(num)));
+}
+
+export function settingsSnapshot(settings) {
+  if (!settings) {
+    return "";
+  }
+  return JSON.stringify({
+    crossfade_ms: clampFade(settings.crossfade_ms),
+    same_source_crossfade_ms: clampFade(settings.same_source_crossfade_ms),
+  });
+}
+
+export function isSettingsDirty(state) {
+  if (state.view !== "settings" || !state.settingsDraft) {
+    return false;
+  }
+  return settingsSnapshot(state.settingsDraft) !== state.settingsBaseline;
+}
+
+export async function loadSettingsView(state) {
+  const cfg = await api.getSettings();
+  state.settings = { ...cfg };
+  state.settingsDraft = { ...cfg };
+  state.settingsBaseline = settingsSnapshot(cfg);
+}
+
+export function clearSettingsDraft(state) {
+  state.settingsDraft = null;
+  state.settingsBaseline = "";
+}
+
+export async function guardSettingsLeave(state, saveFn) {
+  if (!isSettingsDirty(state)) {
+    return true;
+  }
+  const choice = await promptUnsavedChanges({ allowSave: true });
+  if (choice === "stay") {
+    return false;
+  }
+  if (choice === "save") {
+    return Boolean(await saveFn());
+  }
+  return true;
+}
+
+export function buildSettingsActions(ctx) {
+  const { state, runAction, render } = ctx;
+  return {
+    goSettings: () => ctx.navigateTo("#settings"),
+    saveSettings: () =>
+      runAction(async () => {
+        const draft = state.settingsDraft || {};
+        const saved = await api.updateSettings({
+          crossfade_ms: clampFade(draft.crossfade_ms),
+          same_source_crossfade_ms: clampFade(draft.same_source_crossfade_ms),
+        });
+        state.settings = { ...saved };
+        state.settingsDraft = { ...saved };
+        state.settingsBaseline = settingsSnapshot(saved);
+        render.all();
+      }, t("saved_ok")),
+  };
+}
+
+function syncDirtyBadge(state) {
+  const badge = document.querySelector(".unsaved-badge");
+  if (badge) {
+    badge.hidden = !isSettingsDirty(state);
+  }
+}
+
+function buildFadeControl(labelKey, hintKey, val, onChange) {
+  const range = el("input", {
+    type: "range",
+    min: 0,
+    max: 5000,
+    step: 50,
+    value: val,
+  });
+  const num = el("input", {
+    type: "number",
+    className: "fade-num-input",
+    min: 0,
+    max: 5000,
+    step: 50,
+    value: val,
+  });
+  range.addEventListener("input", () => {
+    const next = clampFade(range.value);
+    num.value = String(next);
+    onChange(next);
+  });
+  num.addEventListener("input", () => {
+    const next = clampFade(num.value);
+    range.value = String(next);
+    onChange(next);
+  });
+  return el("div", { className: "field" }, [
+    el("label", { text: t(labelKey) }),
+    el("div", { className: "muted", text: t(hintKey) }),
+    el("div", { className: "fade-control-row" }, [
+      range,
+      num,
+      el("span", { className: "muted", text: "ms" }),
+    ]),
+  ]);
+}
+
+export function renderSettingsView(root, state, actions) {
+  clearEl(root);
+  const draft = state.settingsDraft;
+  if (!draft) {
+    root.appendChild(el("div", { className: "muted", text: t("starting") }));
+    return;
+  }
+  const badge = el("span", {
+    className: "badge badge-warn unsaved-badge",
+    text: t("unsaved_badge"),
+    hidden: !isSettingsDirty(state),
+  });
+  const saveBtn = el("button", {
+    className: "btn-primary",
+    text: t("save"),
+    onClick: actions.saveSettings,
+  });
+  const update = (key, next) => {
+    draft[key] = next;
+    syncDirtyBadge(state);
+  };
+  root.appendChild(
+    el("div", { className: "toolbar" }, [
+      el("div", { className: "row" }, [
+        el("button", { text: t("back"), onClick: actions.goPrograms }),
+        el("h2", { text: t("settings_heading") }),
+      ]),
+      el("div", { className: "row" }, [badge, saveBtn]),
+    ])
+  );
+  root.appendChild(
+    el("section", { className: "card" }, [
+      el("h3", { text: t("fading_section") }),
+      buildFadeControl(
+        "fade_global_label",
+        "fade_global_hint",
+        draft.crossfade_ms,
+        (v) => update("crossfade_ms", v)
+      ),
+      buildFadeControl(
+        "fade_same_source_label",
+        "fade_same_source_hint",
+        draft.same_source_crossfade_ms,
+        (v) => update("same_source_crossfade_ms", v)
+      ),
+      el("div", { className: "info-callout", text: t("fade_podcast_notice") }),
+    ])
+  );
+}

@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse
 
 from app.models_api import (
     ActionOkResponse,
+    FadeSettingsPayload,
     LanguageResponse,
     LanguageUpdateRequest,
     StatusResponse,
@@ -27,6 +28,21 @@ public_router = APIRouter(tags=["stream-public"])
 async def get_status(svc: ServicesDep) -> StatusResponse:
     """Return live header playback, language, vote, and skip status."""
     return await svc.engine.get_status()
+
+
+@api_router.get("/api/settings", response_model=FadeSettingsPayload)
+async def get_settings(svc: ServicesDep) -> FadeSettingsPayload:
+    """Return global and same-source crossfade settings."""
+    return await svc.db.run(svc.db.fade_settings)
+
+
+@api_router.put("/api/settings", response_model=FadeSettingsPayload)
+async def update_settings(
+    payload: FadeSettingsPayload,
+    svc: ServicesDep,
+) -> FadeSettingsPayload:
+    """Persist global and same-source crossfade settings in SQLite."""
+    return await svc.db.run(svc.db.fade_settings, payload)
 
 
 @api_router.post("/api/stream/skip-slot", response_model=ActionOkResponse)

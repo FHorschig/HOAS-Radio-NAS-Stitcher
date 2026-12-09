@@ -4,6 +4,7 @@ from datetime import datetime
 from app.core_bridge import is_radio_content_playable
 from app.engine_state import ActivePlayback, EngineConfig
 from app.models import ProgramDetail, Source
+from app.models_api import FadeSettingsPayload
 from app.scheduler import SlotMatch, active_slot_matches
 
 
@@ -178,3 +179,25 @@ def schedule_next_retry(
         else cfg.retries.silent_retry_sec
     )
     runtime.next_retry_mono = mono_now + delay
+
+
+def resolve_crossfade_ms(
+    old: ActivePlayback | None,
+    new_source: Source,
+    fade: FadeSettingsPayload,
+) -> int:
+    """Return effective crossfade duration; podcasts never fade."""
+    if (
+        old is None
+        or old.plan.source.type == "podcast"
+        or new_source.type == "podcast"
+    ):
+        return 0
+    old_src = old.plan.source
+    if (
+        old_src.type == "file"
+        and new_source.type == "file"
+        and old_src.id == new_source.id
+    ):
+        return fade.same_source_crossfade_ms
+    return fade.crossfade_ms

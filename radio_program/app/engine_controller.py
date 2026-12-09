@@ -8,6 +8,7 @@ from app.engine_transitions import (
     EngineRuntime,
     is_overrunning_podcast,
     needs_schedule_switch,
+    resolve_crossfade_ms,
     schedule_next_retry,
     should_retry_recovery,
 )
@@ -66,9 +67,7 @@ class PlaybackController:
         if active.worker.is_stalled(self._deps.cfg.watchdog_sec):
             await self._handle_failure(program, active, "stream_stalled")
             return True
-        if engine_actions.eof_ready_for_switch(
-            active.worker, program.crossfade_ms
-        ):
+        if await engine_actions.is_eof_ready(self._deps, active):
             await self._handle_eof(program, active)
             return True
         return False
@@ -208,19 +207,18 @@ class PlaybackController:
         new_active = ActivePlayback(
             program.id, plan, worker, self._deps.clocks.mono_fn(), tr
         )
-        await self._activate_new_worker(new_active, program, crossfade)
+        await self._activate_new_worker(new_active, crossfade)
 
     async def _activate_new_worker(
-        self,
-        new_active: ActivePlayback,
-        program: ProgramDetail,
-        crossfade: bool,
+        self, new_active: ActivePlayback, crossfade: bool
     ) -> None:
-        """Synchronously hand off old worker to mixer and finalize history."""
-        old, self.active = self.active, new_active
-        engine_actions.handoff_worker(
-            old, self._deps.mixer, program.crossfade_ms, crossfade
+        """Resolve fade policy, hand off old worker synchronously, log."""
+        fade = await self._deps.db.run(self._deps.db.fade_settings)
+        fade_ms = resolve_crossfade_ms(
+            self.active, new_active.plan.source, fade
         )
+        old, self.active = self.active, new_active
+        engine_actions.handoff_worker(old, self._deps.mixer, fade_ms, crossfade)
         if old is not None:
             await self._deps.history.on_playback_ended(old, clean_eof=False)
         await self._deps.history.on_playback_started(new_active)

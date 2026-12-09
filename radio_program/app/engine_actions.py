@@ -85,18 +85,17 @@ def handoff_worker(
         mixer.retire_worker(old.worker)
 
 
-async def retire_previous(
-    old: ActivePlayback | None,
-    history: HistoryRecorder,
-    mixer: PcmMixer,
-    crossfade_ms: int,
-    crossfade: bool,
-) -> None:
-    """Finalize history for previous playback and hand worker to mixer."""
-    if old is None:
-        return
-    handoff_worker(old, mixer, crossfade_ms, crossfade)
-    await history.on_playback_ended(old, clean_eof=False)
+async def is_eof_ready(deps: ControllerDeps, active: ActivePlayback) -> bool:
+    """Return True when active worker reached EOF or its fade window."""
+    if not active.worker.eof:
+        return False
+    fade = await deps.db.run(deps.db.fade_settings)
+    fade_ms = (
+        fade.same_source_crossfade_ms
+        if active.plan.source.type == "file"
+        else 0
+    )
+    return eof_ready_for_switch(active.worker, fade_ms)
 
 
 def should_retry_nas(

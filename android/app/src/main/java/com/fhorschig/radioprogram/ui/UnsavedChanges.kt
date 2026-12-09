@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.ui.theme.RoseErr
 import uniffi.radio_core.ContentConfig
+import uniffi.radio_core.FadeSettings
 import uniffi.radio_core.PodcastAgeFilter
 import uniffi.radio_core.PodcastOrder
 import uniffi.radio_core.ProgramDetail
@@ -51,7 +52,7 @@ internal fun ProgramSlot.toSlotInput(sortOrderOverride: Int = sortOrder): Progra
 internal fun isProgramEditorDirty(
     program: ProgramDetail,
     name: String,
-    crossfade: String,
+    crossfade: String = program.crossfadeMs.toString(),
     programSources: List<String>,
     slots: List<ProgramSlotInput>,
 ): Boolean {
@@ -137,12 +138,21 @@ private fun normalizeContentConfigForCompare(cfg: ContentConfig): ContentConfig 
 internal fun isNewProgramDraftDirty(
     initialSources: List<String>,
     name: String,
-    crossfade: String,
+    crossfade: String = "500",
     programSources: List<String>,
 ): Boolean {
     return name.isNotEmpty() ||
         crossfade != "500" ||
         programSources != initialSources
+}
+
+internal fun isSettingsDirty(
+    saved: FadeSettings,
+    globalText: String,
+    sameSourceText: String,
+): Boolean {
+    return globalText.trim() != saved.crossfadeMs.toString() ||
+        sameSourceText.trim() != saved.sameSourceCrossfadeMs.toString()
 }
 
 @Composable

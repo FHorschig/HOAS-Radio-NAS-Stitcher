@@ -62,6 +62,13 @@ class LanguageResponse(BaseModel):
     language: Language
 
 
+class FadeSettingsPayload(BaseModel):
+    """Global crossfade durations (ms); podcasts never fade."""
+
+    crossfade_ms: int = Field(default=500, ge=0, le=5000)
+    same_source_crossfade_ms: int = Field(default=500, ge=0, le=5000)
+
+
 class VoteRequest(BaseModel):
     """Request body for POST /api/votes."""
 

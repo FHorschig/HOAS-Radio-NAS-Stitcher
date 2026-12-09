@@ -13,10 +13,10 @@ use crate::engine_resolve::{
 };
 use crate::error::CoreError;
 use crate::models::{
-    ActiveSnapshot, EpisodeInfo, FileMetadataRow, NextPlayDecision, ProgramCreateInput,
-    ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList, ProjectionData,
-    ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch, Source,
-    SourceInput, SourceType,
+    ActiveSnapshot, EpisodeInfo, FadeSettings, FileMetadataRow, NextPlayDecision,
+    ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList,
+    ProjectionData, ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch,
+    Source, SourceInput, SourceType,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
@@ -73,6 +73,14 @@ impl RadioCore {
 
     pub fn set_language(&self, language: String) -> Result<String, CoreError> {
         self.db.set_language(language)
+    }
+
+    pub fn get_fade_settings(&self) -> Result<FadeSettings, CoreError> {
+        self.db.get_fade_settings()
+    }
+
+    pub fn set_fade_settings(&self, settings: FadeSettings) -> Result<FadeSettings, CoreError> {
+        self.db.set_fade_settings(settings)
     }
 
     pub fn list_sources(&self) -> Result<Vec<Source>, CoreError> {

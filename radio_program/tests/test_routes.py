@@ -286,3 +286,43 @@ async def test_ingress_program_multi_source_priority_list(
                 body["default_source_id"] == "br3_live"
                 and body["fallback_source_id"] == "antenne_bayern"
             )
+
+
+async def _exercise_fade_endpoints(
+    client: httpx.AsyncClient, svc: AppServices
+) -> None:
+    """Verify /api/settings GET default, PUT persist, and 422 validation."""
+    http_unprocessable, glob_fade, song_fade = 422, 1500, 250
+    cur = await client.get("/api/settings")
+    assert cur.status_code == HTTP_OK
+    assert cur.json()["crossfade_ms"] == svc.db.fade_settings().crossfade_ms
+    upd = await client.put(
+        "/api/settings",
+        json={"crossfade_ms": glob_fade, "same_source_crossfade_ms": song_fade},
+    )
+    assert upd.status_code == HTTP_OK
+    assert upd.json() == {
+        "crossfade_ms": glob_fade,
+        "same_source_crossfade_ms": song_fade,
+    }
+    bad = await client.put(
+        "/api/settings",
+        json={"crossfade_ms": -5, "same_source_crossfade_ms": song_fade},
+    )
+    assert bad.status_code == http_unprocessable
+
+
+async def test_ingress_fade_settings_get_put_and_validation(
+    tmp_path: Path,
+) -> None:
+    """Verify GET/PUT /api/settings persistence and bounds validation."""
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200))
+    ) as http_client:
+        svc, _ = _build_test_services(tmp_path, http_client, [])
+        app = create_ingress_app(svc)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            await _exercise_fade_endpoints(client, svc)

@@ -8,6 +8,8 @@ import pytest
 
 from app.db import Database
 from app.engine import EngineDeps, EngineOptions, StreamEngine
+from app.engine_mixer import PcmMixer
+from app.engine_proc import InputWorker
 from app.engine_state import EngineConfig, RetryConfig
 from app.errors import ApiError
 from app.models import (
@@ -16,6 +18,7 @@ from app.models import (
     ProgramUpdate,
     SourcePayload,
 )
+from app.models_api import FadeSettingsPayload
 from app.pcm import CHUNK_BYTES
 from app.sources import SourceResolver
 from app.sources_media import ProbeResult
@@ -465,4 +468,88 @@ async def test_source_switch_slow_incoming_has_no_silent_gap(
         await asyncio.sleep(0.04)
         _assert_no_silent_ticks(spawned[0], pre_len)
         assert (await eng.get_status()).active_source_id == "br3_live"
+        await _close_stream(eng, gen)
+
+
+TEST_GLOB_FADE_MS = 1200
+TEST_SONG_FADE_MS = 300
+
+
+async def _setup_fade_policy_engine(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> tuple[Database, StreamEngine, str, str]:
+    """Build DB + StreamEngine seeded for global/same-source/podcast fades."""
+    _seed_nas(tmp_path, ["a.mp3", "b.mp3"])
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+
+    async def factory(_cmd: list[str], need_stdin: bool) -> FakeProcess:
+        proc = FakeProcess(stall=True, is_encoder=need_stdin)
+        if not need_stdin:
+            proc.push_pcm(PCM_BLOCK * 8)
+        return proc
+
+    db = Database(tmp_path / "radio.db")
+    resolver = SourceResolver(
+        tmp_path / "media", BERLIN_TZ, client, probe_fn=_probe_60s
+    )
+    cfg = EngineConfig(tick_sec=0.25, watchdog_sec=2.0, idle_shutdown_sec=0.05)
+    opts = EngineOptions(
+        cfg,
+        factory,  # type: ignore[arg-type]
+        clock.get_now,
+        clock.get_mono,
+    )
+    engine = StreamEngine(
+        EngineDeps(db, resolver, BERLIN_TZ, "Europe/Berlin", "http://x/s", opts)
+    )
+    db.fade_settings(
+        FadeSettingsPayload(
+            crossfade_ms=TEST_GLOB_FADE_MS,
+            same_source_crossfade_ms=TEST_SONG_FADE_MS,
+        )
+    )
+    p_rad = db.create_program(
+        ProgramCreate(name="Radio", source_ids=["br3_live", "nas_default"])
+    )
+    p_pod = db.create_program(
+        ProgramCreate(name="Pod", source_ids=["ard_0630", "br3_live"])
+    )
+    return db, engine, p_rad.id, p_pod.id
+
+
+async def _run_fade_transitions(
+    db: Database,
+    eng: StreamEngine,
+    rad_id: str,
+    pod_id: str,
+) -> None:
+    """Trigger same-source song skip, cross-source switch, and podcast cut."""
+    await eng.skip_song()
+    db.set_active_program_id(rad_id)
+    await eng.on_program_changed()
+    db.set_active_program_id(pod_id)
+    await eng.on_program_changed()
+
+
+async def test_fade_settings_global_same_source_and_podcast_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Apply same-source/global fade durations and disable fade on podcasts."""
+    recorded: list[int] = []
+    orig_begin = PcmMixer.begin_crossfade
+
+    def spy_begin(self: PcmMixer, outgoing: InputWorker, ms: int) -> None:
+        recorded.append(ms)
+        orig_begin(self, outgoing, ms)
+
+    monkeypatch.setattr(PcmMixer, "begin_crossfade", spy_begin)
+    tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=RSS_TWO_EPS))
+    async with httpx.AsyncClient(transport=tr) as client:
+        db, eng, rad_id, pod_id = await _setup_fade_policy_engine(
+            tmp_path, client
+        )
+        gen = await _start_stream(eng)
+        await _wait_playing(eng)
+        await _run_fade_transitions(db, eng, rad_id, pod_id)
+        assert recorded == [TEST_SONG_FADE_MS, TEST_GLOB_FADE_MS, 0]
         await _close_stream(eng, gen)

@@ -86,7 +86,7 @@ function buildTopToolbar(actions, dirtyBadge, saveBtn) {
 function buildSettingsForm(prog, state, actions, syncSave, onSourcesChanged) {
   prog._picker = prog._picker || defaultSourceFilter();
   return el("section", { className: "card" }, [
-    buildNameCrossfadeGrid(prog, syncSave),
+    buildNameField(prog, syncSave),
     el("div", { className: "field" }, [
       el("label", { text: t("program_sources") }),
       el("div", { className: "muted", text: t("program_sources_hint") }),
@@ -107,32 +107,16 @@ function buildSettingsForm(prog, state, actions, syncSave, onSourcesChanged) {
   ]);
 }
 
-function buildNameCrossfadeGrid(prog, syncSave) {
-  return el("div", { className: "form-grid" }, [
-    el("div", { className: "field" }, [
-      el("label", { text: t("program_name") }),
-      el("input", {
-        type: "text",
-        value: prog.name,
-        onInput: (e) => {
-          prog.name = e.target.value;
-          syncSave();
-        },
-      }),
-    ]),
-    el("div", { className: "field" }, [
-      el("label", { text: t("crossfade_ms") }),
-      el("input", {
-        type: "number",
-        min: 0,
-        max: 5000,
-        step: 50,
-        value: prog.crossfade_ms,
-        onInput: (e) => {
-          prog.crossfade_ms = Number(e.target.value) || 0;
-          syncSave();
-        },
-      }),
-    ]),
+function buildNameField(prog, syncSave) {
+  return el("div", { className: "field" }, [
+    el("label", { text: t("program_name") }),
+    el("input", {
+      type: "text",
+      value: prog.name,
+      onInput: (e) => {
+        prog.name = e.target.value;
+        syncSave();
+      },
+    }),
   ]);
 }

@@ -62,6 +62,12 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ language }),
     }),
+  getSettings: () => request("./api/settings"),
+  updateSettings: (payload) =>
+    request("./api/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
   vote: (payload) =>
     request("./api/votes", {
       method: "POST",

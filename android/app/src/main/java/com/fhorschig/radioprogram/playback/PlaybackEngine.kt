@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.radio_core.ActiveSnapshot
 import uniffi.radio_core.EpisodeInfo
+import uniffi.radio_core.FadeSettings
 import uniffi.radio_core.PlaybackItem
 import uniffi.radio_core.ProgramDetail
 import uniffi.radio_core.ProjectionResult
@@ -265,6 +266,10 @@ class PlaybackEngine(
 
     private var activeItem: PlaybackItem? = null
     private var activeProgram: ProgramDetail? = null
+    private var fadeSettings: FadeSettings = FadeSettings(
+        crossfadeMs = CrossfadeMath.DEFAULT_CROSSFADE_MS,
+        sameSourceCrossfadeMs = CrossfadeMath.DEFAULT_CROSSFADE_MS,
+    )
     private var startedAtMs: Long = 0L
     private var overrunStartMs: Long? = null
     private var historyRecorded: Boolean = false
@@ -395,14 +400,21 @@ class PlaybackEngine(
     private fun nowIso(): String =
         ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 
+    fun onFadeSettingsChanged(updated: FadeSettings) {
+        fadeSettings = updated
+    }
+
     suspend fun syncActiveProgramMeta() {
-        val prog = withContext(Dispatchers.IO) {
-            runCatching { core.getActiveProgram() }.getOrNull()
-        } ?: return
-        activeProgram = prog
+        val (prog, fades) = withContext(Dispatchers.IO) {
+            runCatching { core.getActiveProgram() }.getOrNull() to
+                runCatching { core.getFadeSettings() }.getOrNull()
+        }
+        if (fades != null) fadeSettings = fades
+        val activeProg = prog ?: return
+        activeProgram = activeProg
         _uiState.value = _uiState.value.copy(
-            activeProgramId = prog.id,
-            activeProgramName = prog.name,
+            activeProgramId = activeProg.id,
+            activeProgramName = activeProg.name,
         )
     }
 
@@ -663,11 +675,15 @@ class PlaybackEngine(
 
         val deckDurMs = activeDeck.duration
         val deckPosMs = activeDeck.currentPosition
-        val fadeCfgMs = activeProgram?.crossfadeMs ?: 500
         if (preTriggeredItem !== cur &&
             activeDeck.playbackState == Player.STATE_READY &&
             deckDurMs != C.TIME_UNSET &&
-            CrossfadeMath.shouldPreTriggerEof(cur.source.sourceType, deckDurMs, deckPosMs, fadeCfgMs)
+            CrossfadeMath.shouldPreTriggerEof(
+                cur.source.sourceType,
+                deckDurMs,
+                deckPosMs,
+                fadeSettings.sameSourceCrossfadeMs,
+            )
         ) {
             preTriggeredItem = cur
             handleCleanEof(preTriggered = true)
@@ -679,9 +695,12 @@ class PlaybackEngine(
         }
         lastScheduleCheckMs = nowMs
 
-        val prog = withContext(Dispatchers.IO) {
-            runCatching { core.getActiveProgram() }.getOrNull()
-        } ?: return
+        val (loadedProg, fades) = withContext(Dispatchers.IO) {
+            runCatching { core.getActiveProgram() }.getOrNull() to
+                runCatching { core.getFadeSettings() }.getOrNull()
+        }
+        if (fades != null) fadeSettings = fades
+        val prog = loadedProg ?: return
         activeProgram = prog
 
         if (isOverrunningPodcast(cur, nowMs)) {
@@ -1206,9 +1225,13 @@ class PlaybackEngine(
             return
         }
 
-        val prog = activeProgram
         val fadeMs = if (crossfade && activeItem != null) {
-            (prog?.crossfadeMs ?: 500).coerceIn(0, CrossfadeMath.MAX_CROSSFADE_MS)
+            CrossfadeMath.resolveCrossfadeMs(
+                oldSource = activeItem?.source,
+                newSource = item.source,
+                globalCrossfadeMs = fadeSettings.crossfadeMs,
+                sameSourceCrossfadeMs = fadeSettings.sameSourceCrossfadeMs,
+            )
         } else {
             0
         }

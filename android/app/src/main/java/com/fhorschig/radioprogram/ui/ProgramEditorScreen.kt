@@ -87,7 +87,6 @@ fun ProgramEditorScreen(
     val programSources = remember(program.id) {
         mutableStateListOf<String>().apply { addAll(initialProgramSources(program)) }
     }
-    var crossfade by remember(program.id) { mutableStateOf(program.crossfadeMs.toString()) }
     val slots = remember(program.id) {
         mutableStateListOf<ProgramSlotInput>().apply {
             addAll(program.slots.map { it.toSlotInput() })
@@ -98,27 +97,23 @@ fun ProgramEditorScreen(
         name = program.name
         programSources.clear()
         programSources.addAll(initialProgramSources(program))
-        crossfade = program.crossfadeMs.toString()
         slots.clear()
         program.slots.forEach { s -> slots.add(s.toSlotInput()) }
     }
 
-    fun buildUpdateInput(): ProgramUpdateInput {
-        val ms = crossfade.toIntOrNull()?.coerceIn(0, 10_000) ?: 500
-        return ProgramUpdateInput(
+    fun buildUpdateInput(): ProgramUpdateInput =
+        ProgramUpdateInput(
             name = name.trim(),
             sourceIds = programSources.toList(),
-            crossfadeMs = ms,
+            crossfadeMs = program.crossfadeMs,
             slots = slots.mapIndexed { idx, s ->
                 s.copy(sortOrder = idx, weekdays = s.weekdays.sorted())
             },
         )
-    }
 
     val isDirty = isProgramEditorDirty(
         program = program,
         name = name,
-        crossfade = crossfade,
         programSources = programSources.toList(),
         slots = slots.toList(),
     )
@@ -129,7 +124,6 @@ fun ProgramEditorScreen(
         isDirty,
         canSave,
         name,
-        crossfade,
         programSources.toList(),
         slots.toList(),
     ) {
@@ -209,13 +203,6 @@ fun ProgramEditorScreen(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text(strings.programName) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = crossfade,
-                        onValueChange = { crossfade = it.filter(Char::isDigit) },
-                        label = { Text(strings.crossfadeMs) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

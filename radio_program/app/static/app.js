@@ -1,13 +1,18 @@
 import { api } from "./api.js";
 import { createActions } from "./app_actions.js";
+import { renderCastPopover } from "./cast_popover.js";
 import { buildContentActions } from "./content_actions.js";
 import { renderContentFormModal } from "./content_modal.js";
 import { renderContentView } from "./content_view.js";
 import { clearEl, el } from "./dom.js";
 import { renderEditorView } from "./editor_view.js";
-import { renderCastPopover, renderHeader } from "./header.js";
+import { renderHeader } from "./header.js";
 import { getLang, setLang, t } from "./i18n.js";
 import { renderNewProgramModal, renderProgramsView } from "./programs_view.js";
+import {
+  buildSettingsActions, clearSettingsDraft, guardSettingsLeave,
+  isSettingsDirty, loadSettingsView, renderSettingsView,
+} from "./settings_view.js";
 import { renderSlotModal } from "./slot_modal.js";
 import {
   renderSourceFormModal, renderSourcesListModal,
@@ -34,6 +39,9 @@ const state = {
   mediaFolders: [""],
   editorProgram: null,
   editorBaseline: "",
+  settings: null,
+  settingsDraft: null,
+  settingsBaseline: "",
   currentHash: "",
   timelineDetailed: false,
   status: null,
@@ -57,9 +65,7 @@ function notify(msg, isErr = false) {
 async function runAction(fn, okMsg = "") {
   try {
     await fn();
-    if (okMsg) {
-      notify(okMsg);
-    }
+    if (okMsg) notify(okMsg);
     return true;
   } catch (err) {
     notify(err.message || t("err_internal_error"), true);
@@ -89,15 +95,11 @@ async function refreshStatus() {
       return;
     }
     render.header();
-    if (prev && prev.listeners !== st.listeners) {
-      actions.refreshCastQuiet();
-    }
-    if (
-      state.modal?.kind === "upcoming" &&
-      (statusChanged(prev, st) || state.upcomingData?.probing_remaining > 0)
-    ) {
-      actions.refreshUpcomingQuiet();
-    }
+    if (prev && prev.listeners !== st.listeners) actions.refreshCastQuiet();
+    const up = state.modal?.kind === "upcoming";
+    const needUp = statusChanged(prev, st) ||
+      state.upcomingData?.probing_remaining > 0;
+    if (up && needUp) actions.refreshUpcomingQuiet();
   } catch {
     // Keep polling quietly on transient network hiccups.
   }
@@ -120,6 +122,7 @@ const render = {
     const views = {
       editor: renderEditorView,
       content: renderContentView,
+      settings: renderSettingsView,
       programs: renderProgramsView,
     };
     (views[state.view] || renderProgramsView)(mainRoot, state, actions);
@@ -157,11 +160,10 @@ const baseActions = createActions(actionCtx);
 const actions = {
   ...baseActions,
   ...buildContentActions(actionCtx),
+  ...buildSettingsActions(actionCtx),
   ...createUpcomingActions({ state, runAction, refreshStatus, render }),
   closeModal: async () => {
-    if (await baseActions.closeModal()) {
-      render.header();
-    }
+    if (await baseActions.closeModal()) render.header();
   },
 };
 
@@ -177,6 +179,11 @@ async function applyHashRoute(targetHash) {
       state.editorProgram = await api.getProgram(id);
       state.editorBaseline = programSnapshot(state.editorProgram);
     });
+  } else if (targetHash === "#settings") {
+    state.view = "settings";
+    state.editorProgram = null;
+    state.editorBaseline = "";
+    await runAction(() => loadSettingsView(state));
   } else {
     state.view = targetHash === "#content" ? "content" : "programs";
     state.editorProgram = null;
@@ -187,23 +194,19 @@ async function applyHashRoute(targetHash) {
 }
 
 async function leaveAndClear() {
-  if (!(await guardPageLeave(state, actions.saveProgram))) {
-    return false;
-  }
+  if (!(await guardPageLeave(state, actions.saveProgram))) return false;
+  if (!(await guardSettingsLeave(state, actions.saveSettings))) return false;
   clearDirtyState(state);
+  clearSettingsDraft(state);
   return true;
 }
 
 async function navigateTo(targetHash) {
   if (targetHash === state.currentHash && state.view === "editor") {
-    if (state.modal) {
-      await actions.closeModal();
-    }
+    if (state.modal) await actions.closeModal();
     return;
   }
-  if (!(await leaveAndClear())) {
-    return;
-  }
+  if (!(await leaveAndClear())) return;
   if (window.location.hash !== targetHash) {
     window.location.hash = targetHash;
   } else {
@@ -217,9 +220,7 @@ async function handleHashRoute() {
     revertingHash = null;
     return;
   }
-  if (isConfirmOpen()) {
-    return;
-  }
+  if (isConfirmOpen()) return;
   if (state.currentHash && targetHash !== state.currentHash) {
     if (!(await leaveAndClear())) {
       revertingHash = state.currentHash;
@@ -234,7 +235,7 @@ async function boot() {
   setLang(getLang());
   window.addEventListener("hashchange", handleHashRoute);
   window.addEventListener("beforeunload", (evt) => {
-    if (hasAnyUnsaved(state)) {
+    if (hasAnyUnsaved(state) || isSettingsDirty(state)) {
       evt.preventDefault();
       evt.returnValue = "";
     }
