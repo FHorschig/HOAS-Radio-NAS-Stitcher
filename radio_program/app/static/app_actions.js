@@ -21,6 +21,7 @@ function buildNavActions(ctx) {
   const { state, runAction, refreshCatalog, refreshStatus, render } = ctx;
   return {
     goPrograms: () => ctx.navigateTo("#programs"),
+    goSources: () => ctx.navigateTo("#sources"),
     openProgram: (id) => ctx.navigateTo(`#program/${encodeURIComponent(id)}`),
     activateProgram: (id) =>
       runAction(async () => {
@@ -128,8 +129,6 @@ function buildSlotActions(state, render) {
 
 function buildSourceActions(state, runAction, refreshCatalog, render) {
   return {
-    openSourcesModal: () =>
-      setModalGuarded(state, render, { kind: "sources_list" }),
     openSourceForm: async (source) => {
       const next = { kind: "source_form", source, draft: null };
       if (!(await setModalGuarded(state, render, next))) {

@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { createActions } from "./app_actions.js";
 import { createInitialState, statusChanged } from "./app_state.js";
+import { renderBottomNav } from "./bottom_nav.js";
 import { renderCastPopover } from "./cast_popover.js";
 import { buildContentActions } from "./content_actions.js";
 import { renderContentFormModal } from "./content_modal.js";
@@ -16,7 +17,7 @@ import {
 } from "./settings_view.js";
 import { renderSlotModal } from "./slot_modal.js";
 import { renderSourceFormModal } from "./source_modal.js";
-import { renderSourcesListModal } from "./sources_list_modal.js";
+import { renderSourcesView } from "./sources_view.js";
 import { createUpcomingActions } from "./upcoming_actions.js";
 import { renderUpcomingModal } from "./upcoming_modal.js";
 import {
@@ -26,6 +27,7 @@ import {
 
 const headerRoot = document.getElementById("app-header");
 const mainRoot = document.getElementById("app-main");
+const bottomNavRoot = document.getElementById("app-bottom-nav");
 const modalRoot = document.getElementById("modal-root");
 const popoverRoot = document.getElementById("popover-root");
 const toastRoot = document.getElementById("toast-root");
@@ -88,10 +90,12 @@ async function refreshCatalog() {
 const render = {
   header: () => renderHeader(headerRoot, state, actions),
   cast: () => renderCastPopover(popoverRoot, state, actions),
+  bottomNav: () => renderBottomNav(bottomNavRoot, state, actions),
   main: () => {
     const views = {
       editor: renderEditorView,
       content: renderContentView,
+      sources: renderSourcesView,
       settings: renderSettingsView,
       programs: renderProgramsView,
     };
@@ -107,7 +111,6 @@ const render = {
     const handlers = {
       new_program: renderNewProgramModal,
       slot: renderSlotModal,
-      sources_list: renderSourcesListModal,
       source_form: renderSourceFormModal,
       content_form: renderContentFormModal,
       upcoming: renderUpcomingModal,
@@ -117,6 +120,7 @@ const render = {
   all: () => {
     render.header();
     render.main();
+    render.bottomNav();
     render.modal();
     render.cast();
   },
@@ -155,7 +159,12 @@ async function applyHashRoute(targetHash) {
     state.editorBaseline = "";
     await runAction(() => loadSettingsView(state));
   } else {
-    state.view = targetHash === "#content" ? "content" : "programs";
+    state.view =
+      targetHash === "#content"
+        ? "content"
+        : targetHash === "#sources"
+          ? "sources"
+          : "programs";
     state.editorProgram = null;
     state.editorBaseline = "";
     await runAction(refreshCatalog);

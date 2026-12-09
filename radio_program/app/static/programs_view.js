@@ -64,14 +64,6 @@ export function renderProgramsView(root, state, actions) {
       el("h2", { text: t("programs_heading") }),
       el("div", { className: "row" }, [
         fileIn,
-        el("button", {
-          text: t("content_tab"),
-          onClick: () => actions.goContent(),
-        }),
-        el("button", {
-          text: t("manage_sources"),
-          onClick: () => actions.openSourcesModal(),
-        }),
         importBtn,
         el("button", {
           className: "btn-primary",

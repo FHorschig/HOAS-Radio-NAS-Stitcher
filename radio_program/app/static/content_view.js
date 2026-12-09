@@ -24,10 +24,6 @@ export function renderContentView(root, state, actions) {
       el("h2", { text: t("content_heading") }),
       el("div", { className: "row" }, [
         el("button", {
-          text: t("manage_sources"),
-          onClick: () => actions.openSourcesModal(),
-        }),
-        el("button", {
           className: "btn-primary",
           disabled: !hasRoots,
           text: t("new_content"),

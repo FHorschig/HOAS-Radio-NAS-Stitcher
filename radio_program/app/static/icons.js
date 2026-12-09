@@ -151,3 +151,33 @@ export function importIcon() {
     "L13 14.17V6h-2z";
   return makeIconSvg([svgNode("path", { d })]);
 }
+
+export function exportIcon() {
+  const d = "M5 20h14v-2H5v2zm0-10h4v6h6v-6h4l-7-7-7 7z";
+  return makeIconSvg([svgNode("path", { d })]);
+}
+
+export function radioIcon() {
+  const d =
+    "M3.24 6.15C2.51 6.43 2 7.17 2 8v12c0 1.1.89 2 2 2h16c1.11 0 " +
+    "2-.9 2-2V8c0-1.11-.89-2-2-2H8.3l8.26-3.34L15.88 1 3.24 6.15z" +
+    "M7 20c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3z" +
+    "m13-8h-2v-2h-2v2H4V8h16v4z";
+  return makeIconSvg([svgNode("path", { d })]);
+}
+
+export function contentIcon() {
+  const d =
+    "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2z" +
+    "M7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z";
+  return makeIconSvg([svgNode("path", { d })]);
+}
+
+export function sourcesIcon() {
+  const d =
+    "M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 " +
+    "2-2V4c0-1.1-.9-2-2-2zm-2 5h-3v5.5a2.5 2.5 0 0 1-5 0 2.5 " +
+    "2.5 0 0 1 2.5-2.5c.57 0 1.08.19 1.5.51V5h4v2zM4 6H2v14c0 " +
+    "1.1.9 2 2 2h14v-2H4V6z";
+  return makeIconSvg([svgNode("path", { d })]);
+}

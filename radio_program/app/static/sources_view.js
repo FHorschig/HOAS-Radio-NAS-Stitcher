@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import { countChildContents, rootSourcesOnly } from "./content_summary.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { exportIcon } from "./icons.js";
 import {
   buildRescanButton, buildSourceFilterBar, defaultSourceFilter,
   filterAndSortSources, sourceTypeLabel,
@@ -17,39 +18,40 @@ function triggerSourcesExport() {
   link.remove();
 }
 
-export function renderSourcesListModal(root, state, actions) {
+export function renderSourcesView(root, state, actions) {
   clearEl(root);
-  const filter = state.modal.filter || defaultSourceFilter();
-  state.modal.filter = filter;
-  const listEl = el("div", { className: "list-scroll" });
-  const renderRows = () => populateSourceList(listEl, state, filter, actions);
-  renderRows();
+  const filter = state.sourcesFilter || defaultSourceFilter();
+  state.sourcesFilter = filter;
+  const listEl = el("div", { className: "card-grid" });
+  const redraw = () => populateSourceCards(listEl, state, filter, actions);
   root.appendChild(
-    el("div", { className: "modal-box" }, [
-      el("div", { className: "toolbar" }, [
-        el("h3", { text: t("sources_title") }),
-        el("div", { className: "row" }, [
-          el("button", {
-            text: t("export_sources"),
-            onClick: triggerSourcesExport,
-          }),
-          el("button", {
-            className: "btn-primary",
-            text: t("add_source"),
-            onClick: () => actions.openSourceForm(null),
-          }),
-        ]),
-      ]),
-      buildSourceFilterBar(filter, renderRows),
-      listEl,
+    el("div", { className: "toolbar" }, [
+      el("h2", { text: t("sources_tab") }),
       el("div", { className: "row" }, [
-        el("button", { text: t("close"), onClick: actions.closeModal }),
+        el(
+          "button",
+          {
+            className: "header-icon-btn",
+            title: t("export_sources"),
+            "aria-label": t("export_sources"),
+            onClick: triggerSourcesExport,
+          },
+          [exportIcon()]
+        ),
+        el("button", {
+          className: "btn-primary",
+          text: t("add_source"),
+          onClick: () => actions.openSourceForm(null),
+        }),
       ]),
     ])
   );
+  root.appendChild(buildSourceFilterBar(filter, redraw));
+  root.appendChild(listEl);
+  redraw();
 }
 
-function populateSourceList(listEl, state, filter, actions) {
+function populateSourceCards(listEl, state, filter, actions) {
   clearEl(listEl);
   const roots = rootSourcesOnly(state.sources);
   const shown = filterAndSortSources(roots, filter);
@@ -61,11 +63,11 @@ function populateSourceList(listEl, state, filter, actions) {
   }
   for (const src of shown) {
     const cnt = countChildContents(state.sources, src.id);
-    listEl.appendChild(buildSourceListRow(src, cnt, actions));
+    listEl.appendChild(buildSourceCard(src, cnt, actions));
   }
 }
 
-function buildSourceListRow(src, childCount, actions) {
+function buildSourceCard(src, childCount, actions) {
   const detail = src.type === "file" ? src.path || "/" : src.url || "";
   const sub = detail
     ? `${sourceTypeLabel(src.type)} · ${detail}`
@@ -86,19 +88,17 @@ function buildSourceListRow(src, childCount, actions) {
       onClick: () => actions.deleteSource(src),
     })
   );
-  return el("div", { className: "list-item" }, [
-    el("div", { className: "list-item-main" }, [
-      el("div", { className: "row" }, [
-        el("strong", { text: src.name }),
-        childCount > 0
-          ? el("span", {
-              className: "badge badge-content",
-              text: t("content_count_badge", { count: childCount }),
-            })
-          : null,
-      ]),
-      el("div", { className: "muted list-sub", text: sub }),
+  return el("article", { className: "card" }, [
+    el("div", { className: "toolbar" }, [
+      el("strong", { text: src.name }),
+      childCount > 0
+        ? el("span", {
+            className: "badge badge-content",
+            text: t("content_count_badge", { count: childCount }),
+          })
+        : null,
     ]),
-    el("div", { className: "row" }, btns),
+    el("div", { className: "muted list-sub", text: sub }),
+    el("div", { className: "card-actions" }, btns),
   ]);
 }

@@ -24,6 +24,10 @@ def test_icons_module_exports() -> None:
         "queueIcon",
         "settingsIcon",
         "importIcon",
+        "exportIcon",
+        "radioIcon",
+        "contentIcon",
+        "sourcesIcon",
     ):
         assert f"export function {fn_name}" in icons_js
     assert "createElementNS" in icons_js
@@ -37,15 +41,37 @@ def test_header_controls_and_translations() -> None:
     assert 'role: "switch"' in header_js
     assert "pauseIcon()" in header_js and "playIcon()" in header_js
     assert "castIcon(casting)" in header_js and "flagIcon(lang)" in header_js
-    assert "queueIcon()" in header_js and "settingsIcon()" in header_js
-    assert "actions.goSettings()" in header_js
+    assert "queueIcon()" in header_js
+    assert "program-pill" not in header_js
+    assert "settingsIcon()" not in header_js
+    assert "actions.goSettings()" not in header_js
     assert 'text: t("upcoming_btn")' not in header_js
     assert 'closest?.("button")' in header_js
     assert 'text: "DE"' not in header_js and 'text: "EN"' not in header_js
-
     for lang_file in ("i18n_de.js", "i18n_en.js"):
         src = (STATIC / lang_file).read_text(encoding="utf-8")
         assert "pause_listen:" in src and "lang_toggle:" in src
+
+
+def test_bottom_nav_and_sources_route() -> None:
+    """Assert index.html, bottom_nav.js, and app.js wire 4 bottom tabs."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    nav_js = (STATIC / "bottom_nav.js").read_text(encoding="utf-8")
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert 'id="app-bottom-nav"' in html
+    for token in (
+        "goPrograms",
+        "goContent",
+        "goSources",
+        "goSettings",
+        "radioIcon",
+        "contentIcon",
+        "sourcesIcon",
+        "settingsIcon",
+    ):
+        assert token in nav_js
+    assert "./bottom_nav.js" in app_js
+    assert "./sources_view.js" in app_js and "#sources" in app_js
 
 
 def test_settings_screen_wiring_and_translations() -> None:
@@ -60,6 +86,7 @@ def test_settings_screen_wiring_and_translations() -> None:
         "fade_same_source_label",
         "fade_podcast_notice",
         "export_sources",
+        "sources_tab",
         "settings_load_error",
     ):
         assert f"{key}:" in (STATIC / "i18n_de.js").read_text(encoding="utf-8")
@@ -96,14 +123,14 @@ def test_android_flag_toggle_assets_and_strings() -> None:
 def test_web_scoped_exports_and_settings_feedback() -> None:
     """Assert L9 scoped export UI and N4 blur/error handling on Web."""
     prog_js = (STATIC / "programs_view.js").read_text(encoding="utf-8")
-    src_list = (STATIC / "sources_list_modal.js").read_text(encoding="utf-8")
+    src_view = (STATIC / "sources_view.js").read_text(encoding="utf-8")
     cfg_js = (STATIC / "settings_view.js").read_text(encoding="utf-8")
 
     assert "importIcon()" in prog_js
     assert "api.exportConfigUrl()" not in prog_js
     assert "api.exportConfigUrl(prog.id)" in prog_js
-    assert "api.exportSourcesUrl()" in src_list
-    assert 't("export_sources")' in src_list
+    assert "api.exportSourcesUrl()" in src_view and "exportIcon()" in src_view
+    assert 't("export_sources")' in src_view
     assert '"blur"' in cfg_js
     assert "settingsError" in cfg_js and "settings_load_error" in cfg_js
 

@@ -135,10 +135,7 @@ function buildFadeControl(labelKey, hintKey, val, onChange) {
 function renderSettingsError(state, actions) {
   return el("div", {}, [
     el("div", { className: "toolbar" }, [
-      el("div", { className: "row" }, [
-        el("button", { text: t("back"), onClick: actions.goPrograms }),
-        el("h2", { text: t("settings_heading") }),
-      ]),
+      el("h2", { text: t("settings_heading") }),
     ]),
     el("section", { className: "card" }, [
       el("div", {
@@ -179,10 +176,7 @@ export function renderSettingsView(root, state, actions) {
   };
   root.appendChild(
     el("div", { className: "toolbar" }, [
-      el("div", { className: "row" }, [
-        el("button", { text: t("back"), onClick: actions.goPrograms }),
-        el("h2", { text: t("settings_heading") }),
-      ]),
+      el("h2", { text: t("settings_heading") }),
       el("div", { className: "row" }, [badge, saveBtn]),
     ])
   );

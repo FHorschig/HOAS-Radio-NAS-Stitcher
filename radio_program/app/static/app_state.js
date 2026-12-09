@@ -4,6 +4,7 @@ export function createInitialState() {
     activeProgramId: "",
     programs: [],
     sources: [],
+    sourcesFilter: null,
     mediaFolders: [""],
     editorProgram: null,
     editorBaseline: "",

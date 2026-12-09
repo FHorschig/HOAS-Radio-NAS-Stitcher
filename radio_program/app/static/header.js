@@ -1,8 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { formatError, formatNote, getLang, t } from "./i18n.js";
-import {
-  castIcon, flagIcon, pauseIcon, playIcon, queueIcon, settingsIcon,
-} from "./icons.js";
+import { castIcon, flagIcon, pauseIcon, playIcon, queueIcon } from "./icons.js";
 
 export function renderHeader(root, state, actions) {
   clearEl(root);
@@ -13,24 +11,18 @@ export function renderHeader(root, state, actions) {
 
 function renderLeft(state, actions) {
   const st = state.status;
-  const progName = st ? st.active_program_name : t("app_title");
-  const isContent = state.view === "content";
+  const progName = st?.active_program_name || "";
+  const brandText = [
+    el("span", { className: "brand-title", text: t("app_title") }),
+  ];
+  if (progName) {
+    brandText.push(el("span", { className: "brand-prog", text: progName }));
+  }
   return el("div", { className: "header-left" }, [
     el("span", { className: "brand", onClick: () => actions.goPrograms() }, [
       el("img", { className: "brand-logo", src: "./logo.png", alt: "" }),
-      el("span", { text: t("app_title") }),
+      el("span", { className: "brand-text" }, brandText),
     ]),
-    el("button", {
-      className: "program-pill",
-      text: progName,
-      onClick: () =>
-        st ? actions.openProgram(st.active_program_id) : actions.goPrograms(),
-    }),
-    el("button", {
-      className: isContent ? "program-pill btn-active" : "program-pill",
-      text: t("content_tab"),
-      onClick: () => actions.goContent(),
-    }),
   ]);
 }
 
@@ -179,23 +171,10 @@ function renderLangBtn(actions) {
   }, [flagIcon(lang)]);
 }
 
-function renderSettingsBtn(state, actions) {
-  const active = state.view === "settings";
-  const label = t("settings_heading");
-  return el("button", {
-    className: active ? "header-icon-btn btn-active" : "header-icon-btn",
-    title: label,
-    "aria-label": label,
-    "aria-pressed": String(active),
-    onClick: () => actions.goSettings(),
-  }, [settingsIcon()]);
-}
-
 function renderRight(state, actions) {
   return el("div", { className: "header-right" }, [
     renderListenBtn(state, actions),
     renderCastBtn(state, actions),
-    renderSettingsBtn(state, actions),
     renderLangBtn(actions),
   ]);
 }
