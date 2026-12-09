@@ -90,16 +90,17 @@ class AppUpdaterTest {
     fun checkAndDownloadApkVerifiesSha256OverHttp() = runBlocking {
         val fakeApkBytes = "PK\u0003\u0004fake-apk-payload-for-updater-test".toByteArray()
         val expectedSha = AppUpdater.sha256Hex(fakeApkBytes)
-        val blobGitSha = "0123456789abcdef0123456789abcdef01234567"
-        val requiredToken = "test-secret-token"
         var serveCorruptedBlob = false
+        var failManifestWith: Int? = null
 
         val server = LocalByteServer { path, headers ->
-            if (headers["authorization"] != "Bearer $requiredToken") {
-                return@LocalByteServer 404 to """{"message":"Not Found"}""".toByteArray()
-            }
+            assertNull(headers["authorization"])
             when {
-                path.endsWith("/contents/latest.json") -> {
+                path == "/latest.json" -> {
+                    val failCode = failManifestWith
+                    if (failCode != null) {
+                        return@LocalByteServer failCode to """{"message":"Error"}""".toByteArray()
+                    }
                     val body = """
                         {
                           "versionCode": 10,
@@ -114,19 +115,7 @@ class AppUpdaterTest {
                     200 to body
                 }
 
-                path.endsWith("/git/trees/android-apk") -> {
-                    val body = """
-                        {
-                          "tree": [
-                            {"path": "README.md", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size": 100},
-                            {"path": "RadioProgram-v1.0.9-debug.apk", "sha": "$blobGitSha", "size": ${fakeApkBytes.size}}
-                          ]
-                        }
-                    """.trimIndent().toByteArray()
-                    200 to body
-                }
-
-                path.endsWith("/git/blobs/$blobGitSha") -> {
+                path == "/RadioProgram-v1.0.9-debug.apk" -> {
                     val body = if (serveCorruptedBlob) "corrupted".toByteArray() else fakeApkBytes
                     200 to body
                 }
@@ -139,32 +128,28 @@ class AppUpdaterTest {
             try {
                 val updater = AppUpdater(
                     context = null,
-                    apiBaseUrl = srv.baseUrl,
+                    rawBaseUrl = srv.baseUrl,
                     currentVersionCode = 8,
                     currentVersionName = "1.0.7",
                     cacheRoot = tempCache,
                 )
 
-                // 1. Without token -> AuthRequired(invalidToken = false)
-                val noAuth = updater.checkForUpdate(tokenOverride = "")
-                assertEquals(UpdateCheckResult.AuthRequired(invalidToken = false), noAuth)
-
-                // 2. With valid token -> UpdateAvailable
-                val avail = updater.checkForUpdate(tokenOverride = requiredToken)
+                // 1. UpdateAvailable without auth header
+                val avail = updater.checkForUpdate()
                 assertTrue(avail is UpdateCheckResult.UpdateAvailable)
                 val manifest = (avail as UpdateCheckResult.UpdateAvailable).manifest
                 assertEquals(10, manifest.versionCode)
 
-                // 3. Corrupted download fails SHA-256 verification and cleans up .part
+                // 2. Corrupted download fails SHA-256 verification and cleans up .part
                 serveCorruptedBlob = true
-                val bad = updater.downloadApk(manifest, tokenOverride = requiredToken)
+                val bad = updater.downloadApk(manifest)
                 assertTrue(bad.isFailure)
                 assertFalse(File(tempCache, "updates/${manifest.apkFile}.part").exists())
 
-                // 4. Valid download verifies SHA-256 and saves final APK
+                // 3. Valid download verifies SHA-256 and saves final APK
                 serveCorruptedBlob = false
                 var lastProgress = 0L
-                val ok = updater.downloadApk(manifest, tokenOverride = requiredToken) { got, _ ->
+                val ok = updater.downloadApk(manifest) { got, _ ->
                     lastProgress = got
                 }
                 assertTrue(ok.isSuccess)
@@ -173,17 +158,21 @@ class AppUpdaterTest {
                 assertEquals(fakeApkBytes.size.toLong(), lastProgress)
                 assertEquals(expectedSha, AppUpdater.sha256Hex(apkFile.readBytes()))
 
-                // 5. Baked-in defaultToken works without passing tokenOverride
-                val bakedUpdater = AppUpdater(
+                // 4. UpToDate when installed version matches manifest
+                val upToDateUpdater = AppUpdater(
                     context = null,
-                    apiBaseUrl = srv.baseUrl,
-                    currentVersionCode = 8,
-                    currentVersionName = "1.0.7",
+                    rawBaseUrl = srv.baseUrl,
+                    currentVersionCode = 10,
+                    currentVersionName = "1.0.9",
                     cacheRoot = tempCache,
-                    defaultToken = requiredToken,
                 )
-                val bakedAvail = bakedUpdater.checkForUpdate()
-                assertTrue(bakedAvail is UpdateCheckResult.UpdateAvailable)
+                val upToDate = upToDateUpdater.checkForUpdate()
+                assertTrue(upToDate is UpdateCheckResult.UpToDate)
+
+                // 5. HTTP error on latest.json returns UpdateCheckResult.Error
+                failManifestWith = 503
+                val err = updater.checkForUpdate()
+                assertEquals(UpdateCheckResult.Error("HTTP 503"), err)
             } finally {
                 tempCache.deleteRecursively()
             }

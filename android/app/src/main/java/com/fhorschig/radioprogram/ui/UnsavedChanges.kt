@@ -115,14 +115,6 @@ internal fun isNewProgramDraftDirty(
         programSources != initialSources
 }
 
-internal fun isUpdateTokenDirty(
-    showTokenField: Boolean,
-    savedToken: String,
-    tokenInput: String,
-): Boolean {
-    return showTokenField && tokenInput.trim() != savedToken.trim()
-}
-
 @Composable
 internal fun UnsavedChangesDialog(
     strings: AppStrings,

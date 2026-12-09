@@ -3,9 +3,7 @@ package com.fhorschig.radioprogram.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -18,7 +16,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.ui.theme.AmberWarn
@@ -62,28 +58,13 @@ fun UpdateDialog(
     var downloadedFile by remember { mutableStateOf<File?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var infoNote by remember { mutableStateOf<String?>(null) }
-    var savedToken by remember { mutableStateOf(updater.getSavedToken()) }
-    var tokenInput by remember { mutableStateOf(savedToken) }
-    var showTokenField by remember { mutableStateOf(false) }
-    var showDiscardConfirm by remember { mutableStateOf(false) }
 
-    val tokenDirty = isUpdateTokenDirty(showTokenField, savedToken, tokenInput)
-    val requestClose = {
-        if (!downloading) {
-            if (tokenDirty) showDiscardConfirm = true else onDismiss()
-        }
-    }
-
-    fun runCheck(overrideToken: String? = null) {
+    fun runCheck() {
         checking = true
         actionError = null
         infoNote = null
         scope.launch {
-            val res = updater.checkForUpdate(overrideToken)
-            checkResult = res
-            if (res is UpdateCheckResult.AuthRequired) {
-                showTokenField = true
-            }
+            checkResult = updater.checkForUpdate()
             checking = false
         }
     }
@@ -132,7 +113,7 @@ fun UpdateDialog(
     }
 
     AlertDialog(
-        onDismissRequest = requestClose,
+        onDismissRequest = { if (!downloading) onDismiss() },
         title = { Text(strings.updateTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -218,15 +199,6 @@ fun UpdateDialog(
                         }
                     }
 
-                    checkResult is UpdateCheckResult.AuthRequired -> {
-                        val invalid = (checkResult as UpdateCheckResult.AuthRequired).invalidToken
-                        Text(
-                            text = if (invalid) strings.updateAuthInvalid else strings.updateAuthHint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (invalid) RoseErr else AmberWarn,
-                        )
-                    }
-
                     checkResult is UpdateCheckResult.Error -> {
                         Text(
                             text = (checkResult as UpdateCheckResult.Error).message,
@@ -241,29 +213,6 @@ fun UpdateDialog(
                 }
                 actionError?.let { err ->
                     Text(err, style = MaterialTheme.typography.bodySmall, color = RoseErr)
-                }
-
-                if (showTokenField) {
-                    Spacer(Modifier.height(2.dp))
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        label = { Text(strings.updateTokenLabel) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        enabled = !checking && !downloading,
-                        onClick = {
-                            updater.saveToken(tokenInput)
-                            savedToken = tokenInput.trim()
-                            runCheck(tokenInput.ifBlank { null })
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(strings.updateSaveAndCheck)
-                    }
                 }
 
                 OutlinedButton(
@@ -284,22 +233,11 @@ fun UpdateDialog(
             }
         },
         dismissButton = {
-            TextButton(enabled = !downloading, onClick = requestClose) {
+            TextButton(enabled = !downloading, onClick = onDismiss) {
                 Text(strings.updateClose)
             }
         },
     )
-
-    if (showDiscardConfirm) {
-        UnsavedChangesDialog(
-            strings = strings,
-            onStay = { showDiscardConfirm = false },
-            onDiscard = {
-                showDiscardConfirm = false
-                onDismiss()
-            },
-        )
-    }
 }
 
 private fun formatMb(bytes: Long): String {

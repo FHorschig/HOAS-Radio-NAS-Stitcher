@@ -4,7 +4,6 @@ import com.fhorschig.radioprogram.ui.isNewProgramDraftDirty
 import com.fhorschig.radioprogram.ui.isProgramEditorDirty
 import com.fhorschig.radioprogram.ui.isSlotDraftDirty
 import com.fhorschig.radioprogram.ui.isSourceDraftDirty
-import com.fhorschig.radioprogram.ui.isUpdateTokenDirty
 import com.fhorschig.radioprogram.ui.toSlotInput
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -127,7 +126,7 @@ class UnsavedChangesTest {
     }
 
     @Test
-    fun sourceNewProgramAndUpdateTokenDirtyChecksBehaveAsExpected() {
+    fun sourceAndNewProgramDirtyChecksBehaveAsExpected() {
         val existing = mkSource()
         assertFalse(
             isSourceDraftDirty(
@@ -168,9 +167,5 @@ class UnsavedChangesTest {
         assertTrue(isNewProgramDraftDirty(initProgSources, "Holiday", "500", initProgSources))
         assertTrue(isNewProgramDraftDirty(initProgSources, "", "250", initProgSources))
         assertTrue(isNewProgramDraftDirty(initProgSources, "", "500", listOf("br3_live")))
-
-        assertFalse(isUpdateTokenDirty(showTokenField = false, savedToken = "abc", tokenInput = "xyz"))
-        assertFalse(isUpdateTokenDirty(showTokenField = true, savedToken = "abc", tokenInput = " abc "))
-        assertTrue(isUpdateTokenDirty(showTokenField = true, savedToken = "abc", tokenInput = "ghp_new"))
     }
 }

@@ -30,7 +30,6 @@ data class UpdateManifest(
 sealed interface UpdateCheckResult {
     data class UpdateAvailable(val manifest: UpdateManifest) : UpdateCheckResult
     data class UpToDate(val manifest: UpdateManifest) : UpdateCheckResult
-    data class AuthRequired(val invalidToken: Boolean) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
 }
 
@@ -41,22 +40,18 @@ enum class InstallLaunchResult {
 
 class AppUpdater(
     private val context: Context?,
-    private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
+    private val rawBaseUrl: String = DEFAULT_RAW_BASE_URL,
     private val currentVersionCode: Int = BuildConfig.VERSION_CODE,
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val cacheRoot: File? = null,
-    private val defaultToken: String = BuildConfig.GITHUB_UPDATE_TOKEN,
 ) {
     companion object {
         const val REPO_OWNER = "FHorschig"
         const val REPO_NAME = "HOAS-Radio-NAS-Stitcher"
         const val APK_BRANCH = "android-apk"
-        const val DEFAULT_API_BASE_URL = "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME"
+        const val DEFAULT_RAW_BASE_URL =
+            "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$APK_BRANCH"
         const val BROWSER_BRANCH_URL = "https://github.com/$REPO_OWNER/$REPO_NAME/tree/$APK_BRANCH"
-        private const val PREFS_NAME = "radio_program_updater"
-        private const val KEY_GITHUB_TOKEN = "github_token"
-        private const val RAW_ACCEPT = "application/vnd.github.raw+json"
-        private const val JSON_ACCEPT = "application/vnd.github+json"
 
         internal fun isUpdateAvailable(currentVersionCode: Int, manifest: UpdateManifest): Boolean =
             manifest.versionCode > currentVersionCode
@@ -81,24 +76,6 @@ class AppUpdater(
                 commit = commit,
                 notes = notes,
             )
-        }
-
-        internal fun findTreeBlobSha(treeJson: String, targetPath: String): Pair<String, Long>? {
-            val pathRegex = Regex(
-                """"path"\s*:\s*"${Regex.escape(targetPath)}"[^}]*?"sha"\s*:\s*"([0-9a-fA-F]{40})"(?:[^}]*?"size"\s*:\s*(\d+))?"""
-            )
-            pathRegex.find(treeJson)?.let { m ->
-                val sha = m.groupValues[1]
-                val size = m.groupValues.getOrNull(2)?.toLongOrNull() ?: 0L
-                return sha to size
-            }
-            val shaBeforePath = Regex(
-                """"sha"\s*:\s*"([0-9a-fA-F]{40})"[^}]*?"path"\s*:\s*"${Regex.escape(targetPath)}""""
-            )
-            shaBeforePath.find(treeJson)?.let { m ->
-                return m.groupValues[1] to 0L
-            }
-            return null
         }
 
         internal fun sha256Hex(bytes: ByteArray): String {
@@ -148,36 +125,11 @@ class AppUpdater(
     val installedVersionCode: Int get() = currentVersionCode
     val installedVersionName: String get() = currentVersionName
 
-    fun getSavedToken(): String {
-        val ctx = context ?: return ""
-        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_GITHUB_TOKEN, "")
-            .orEmpty()
-    }
-
-    fun saveToken(token: String) {
-        val ctx = context ?: return
-        val cleaned = token.trim()
-        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_GITHUB_TOKEN, cleaned)
-            .apply()
-    }
-
-    private fun resolveToken(tokenOverride: String?): String {
-        if (tokenOverride != null) return tokenOverride.trim()
-        return getSavedToken().trim().ifEmpty { defaultToken.trim() }
-    }
-
-    suspend fun checkForUpdate(tokenOverride: String? = null): UpdateCheckResult =
+    suspend fun checkForUpdate(): UpdateCheckResult =
         withContext(Dispatchers.IO) {
-            val token = resolveToken(tokenOverride)
-            val req = buildRequest("$apiBaseUrl/contents/latest.json?ref=$APK_BRANCH", RAW_ACCEPT, token)
+            val req = buildRequest("$rawBaseUrl/latest.json")
             try {
                 client.newCall(req).execute().use { resp ->
-                    if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
-                        return@withContext UpdateCheckResult.AuthRequired(invalidToken = token.isNotEmpty())
-                    }
                     if (!resp.isSuccessful) {
                         return@withContext UpdateCheckResult.Error("HTTP ${resp.code}")
                     }
@@ -197,11 +149,16 @@ class AppUpdater(
 
     suspend fun downloadApk(
         manifest: UpdateManifest,
-        tokenOverride: String? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val token = resolveToken(tokenOverride)
+            if (manifest.apkFile.contains('/') ||
+                manifest.apkFile.contains('\\') ||
+                manifest.apkFile.contains("..")
+            ) {
+                throw IOException("Invalid APK filename")
+            }
+
             val updatesDir = resolveUpdatesDir()
             updatesDir.mkdirs()
 
@@ -212,28 +169,18 @@ class AppUpdater(
                 return@runCatching targetFile
             }
 
-            val treeReq = buildRequest("$apiBaseUrl/git/trees/$APK_BRANCH", JSON_ACCEPT, token)
-            val (blobSha, treeSize) = client.newCall(treeReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("Failed to inspect APK branch (HTTP ${resp.code})")
-                }
-                val treeBody = resp.body?.string().orEmpty()
-                findTreeBlobSha(treeBody, manifest.apkFile)
-                    ?: throw IOException("APK ${manifest.apkFile} not found on $APK_BRANCH")
-            }
-
             val partFile = File(updatesDir, "${manifest.apkFile}.part")
             if (partFile.exists()) partFile.delete()
 
-            val blobReq = buildRequest("$apiBaseUrl/git/blobs/$blobSha", RAW_ACCEPT, token)
+            val downloadReq = buildRequest("$rawBaseUrl/${manifest.apkFile}")
             val digest = MessageDigest.getInstance("SHA-256")
             try {
-                client.newCall(blobReq).execute().use { resp ->
+                client.newCall(downloadReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IOException("Failed to download APK (HTTP ${resp.code})")
                     }
                     val body = resp.body ?: throw IOException("Empty download body")
-                    val total = listOf(body.contentLength(), manifest.sizeBytes, treeSize)
+                    val total = listOf(body.contentLength(), manifest.sizeBytes)
                         .firstOrNull { it > 0L } ?: -1L
                     var downloaded = 0L
                     val buf = ByteArray(16 * 1024)
@@ -324,15 +271,10 @@ class AppUpdater(
         return actual.equals(expectedSha, ignoreCase = true)
     }
 
-    private fun buildRequest(url: String, accept: String, token: String): Request {
-        val builder = Request.Builder()
+    private fun buildRequest(url: String): Request =
+        Request.Builder()
             .url(url)
             .header("User-Agent", HttpFetcher.USER_AGENT)
-            .header("Accept", accept)
-            .header("X-GitHub-Api-Version", "2022-11-28")
-        if (token.isNotEmpty()) {
-            builder.header("Authorization", "Bearer $token")
-        }
-        return builder.build()
-    }
+            .header("Cache-Control", "no-cache")
+            .build()
 }
