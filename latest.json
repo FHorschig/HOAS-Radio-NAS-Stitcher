@@ -1,9 +1,9 @@
 {
-  "versionCode": 14,
-  "versionName": "1.0.13",
-  "apkFile": "RadioProgram-v1.0.13-debug.apk",
-  "sha256": "b8251aaa214538cf722072045c4b94d0a7be337e4a42a752f03b2a29026844b0",
-  "sizeBytes": 34378671,
-  "commit": "ecb4d60",
-  "notes": "Prompts before leaving unsaved edits and removes GitHub token/auth from the in-app updater now that the repository is public."
+  "versionCode": 15,
+  "versionName": "1.0.14",
+  "apkFile": "RadioProgram-v1.0.14-debug.apk",
+  "sha256": "d640db06941a8e2cda4e3d4977130cc502e5058036aa24383940a1945abaa461",
+  "sizeBytes": 34380033,
+  "commit": "a54a200",
+  "notes": "Replaces the TopAppBar DE/EN text button with a two-state DE/EN flag toggle (and updates the HAOS Web UI header to Play/Pause, Cast/Cast Active, and active flag icons)."
 }
