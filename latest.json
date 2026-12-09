@@ -1,9 +1,9 @@
 {
-  "versionCode": 13,
-  "versionName": "1.0.12",
-  "apkFile": "RadioProgram-v1.0.12-debug.apk",
-  "sha256": "66a18b3267f3a8071b6934f52d695c98d01f87e49a082e0687af5661e59aa2b1",
-  "sizeBytes": 34362291,
-  "commit": "d510c19",
-  "notes": "Adds custom stitched green & blue fabric radio logo as the Android adaptive/legacy launcher icon, TopAppBar emblem, HAOS add-on icon/logo, and Web UI favicon/header logo."
+  "versionCode": 14,
+  "versionName": "1.0.13",
+  "apkFile": "RadioProgram-v1.0.13-debug.apk",
+  "sha256": "b8251aaa214538cf722072045c4b94d0a7be337e4a42a752f03b2a29026844b0",
+  "sizeBytes": 34378671,
+  "commit": "ecb4d60",
+  "notes": "Prompts before leaving unsaved edits and removes GitHub token/auth from the in-app updater now that the repository is public."
 }
