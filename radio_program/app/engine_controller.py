@@ -66,7 +66,9 @@ class PlaybackController:
         if active.worker.is_stalled(self._deps.cfg.watchdog_sec):
             await self._handle_failure(program, active, "stream_stalled")
             return True
-        if active.worker.eof:
+        if engine_actions.eof_ready_for_switch(
+            active.worker, program.crossfade_ms
+        ):
             await self._handle_eof(program, active)
             return True
         return False
@@ -92,8 +94,9 @@ class PlaybackController:
         """Check whether active slot or Radio Content window requires switch."""
         rows = await self._deps.db.run(self._deps.db.list_sources)
         ctx = ({s.id: s for s in rows}, self.runtime.failed_sources)
-        skipped = self.runtime.skipped_for(program.id)
-        return needs_schedule_switch(active, program, now, skipped, ctx)
+        return needs_schedule_switch(
+            active, program, now, self.runtime.skipped_for(program.id), ctx
+        )
 
     async def _retry_recovery(
         self, program: ProgramDetail, now: datetime, mono: float
@@ -198,25 +201,34 @@ class PlaybackController:
         self, program: ProgramDetail, plan: TrackPlan, crossfade: bool
     ) -> None:
         """Spawn InputWorker for plan and crossfade from previous worker."""
-        old, self.active = self.active, None
-        await engine_actions.retire_previous(
-            old,
-            self._deps.history,
-            self._deps.mixer,
-            program.crossfade_ms,
-            crossfade,
-        )
         worker = await engine_actions.spawn_worker(
             self._deps.subprocess_factory, plan, self._deps.clocks.mono_fn
         )
         tr = PlaybackTrackers(duration_sec=plan.details.duration_sec)
-        self.active = ActivePlayback(
+        new_active = ActivePlayback(
             program.id, plan, worker, self._deps.clocks.mono_fn(), tr
         )
-        await self._deps.history.on_playback_started(self.active)
+        await self._activate_new_worker(new_active, program, crossfade)
+
+    async def _activate_new_worker(
+        self,
+        new_active: ActivePlayback,
+        program: ProgramDetail,
+        crossfade: bool,
+    ) -> None:
+        """Synchronously hand off old worker to mixer and finalize history."""
+        old, self.active = self.active, new_active
+        engine_actions.handoff_worker(
+            old, self._deps.mixer, program.crossfade_ms, crossfade
+        )
+        if old is not None:
+            await self._deps.history.on_playback_ended(old, clean_eof=False)
+        await self._deps.history.on_playback_started(new_active)
 
     async def teardown(self, clean_eof: bool) -> None:
         """Stop active worker and finalize its play history."""
+        if not clean_eof:
+            await self._deps.mixer.clear()
         if self.active is None:
             return
         old, self.active = self.active, None
@@ -225,24 +237,14 @@ class PlaybackController:
 
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""
-        active = engine_actions.require_skippable_slot(self.active)
-        await self._deps.history.on_slot_skipped(active)
-        program = await self._deps.db.run(self._deps.db.get_active_program)
-        now = self._deps.clocks.now_fn()
-        engine_actions.mark_overlapping_skipped(
-            self.runtime, program, active, now
+        prog, out = await engine_actions.prepare_slot_skip(
+            self._deps, self.runtime, self.active
         )
-        out = await self._deps.planner.resolve_default_or_fallback(
-            program, set(), now
-        )
-        await self._apply_outcome(program, out, crossfade=True)
+        await self._apply_outcome(prog, out, crossfade=True)
 
     async def skip_song(self) -> None:
         """Skip currently playing local NAS song to next shuffled track."""
-        active = engine_actions.require_skippable_song(self.active)
-        program = await self._deps.db.run(self._deps.db.get_active_program)
-        det = active.plan.details
-        out = await self._deps.planner.resolve_source_by_id(
-            program.id, active.plan.source.id, det.on_fallback, det.slot_match
+        prog, out = await engine_actions.prepare_song_skip(
+            self._deps, self.active
         )
-        await self._apply_outcome(program, out, crossfade=True)
+        await self._apply_outcome(prog, out, crossfade=True)

@@ -12,6 +12,7 @@ from app.engine_state import ActivePlayback, EngineConfig, TrackPlan
 from app.engine_transitions import EngineRuntime
 from app.errors import ApiError
 from app.models import ProgramDetail
+from app.pcm import CHUNK_BYTES, FRAME_BYTES, SAMPLE_RATE
 from app.proc_utils import build_file_input_cmd, build_http_input_cmd
 from app.scheduler import matching_slots
 
@@ -58,6 +59,32 @@ async def spawn_worker(
     return InputWorker(proc, plan.source.type == "radio", mono_fn)
 
 
+def eof_ready_for_switch(worker: InputWorker, crossfade_ms: int) -> bool:
+    """Return True when EOF error occurs or buffered tail enters fade window."""
+    if not worker.eof:
+        return False
+    if not worker.clean_eof:
+        return True
+    lead_frames = int(SAMPLE_RATE * max(0, crossfade_ms) / 1000.0)
+    lead_bytes = lead_frames * FRAME_BYTES + CHUNK_BYTES
+    return worker.buffered_bytes <= lead_bytes
+
+
+def handoff_worker(
+    old: ActivePlayback | None,
+    mixer: PcmMixer,
+    crossfade_ms: int,
+    crossfade: bool,
+) -> None:
+    """Hand outgoing worker to PcmMixer synchronously before swapping active."""
+    if old is None:
+        return
+    if crossfade and not old.worker.is_drained:
+        mixer.begin_crossfade(old.worker, crossfade_ms)
+    else:
+        mixer.retire_worker(old.worker)
+
+
 async def retire_previous(
     old: ActivePlayback | None,
     history: HistoryRecorder,
@@ -68,11 +95,8 @@ async def retire_previous(
     """Finalize history for previous playback and hand worker to mixer."""
     if old is None:
         return
+    handoff_worker(old, mixer, crossfade_ms, crossfade)
     await history.on_playback_ended(old, clean_eof=False)
-    if crossfade and crossfade_ms > 0 and not old.worker.eof:
-        await mixer.start_crossfade(old.worker, crossfade_ms)
-    else:
-        await old.worker.stop()
 
 
 def should_retry_nas(
@@ -158,6 +182,36 @@ def mark_overlapping_skipped(
         skipped.add(active.plan.details.slot_match.instance_key)
     for match in matching_slots(program.slots, now_dt):  # type: ignore[arg-type]
         skipped.add(match.instance_key)
+
+
+async def prepare_slot_skip(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    active: ActivePlayback | None,
+) -> tuple[ProgramDetail, PlanOutcome]:
+    """Finalize skipped slot history and resolve replacement outcome."""
+    cur = require_skippable_slot(active)
+    await deps.history.on_slot_skipped(cur)
+    program = await deps.db.run(deps.db.get_active_program)
+    now = deps.clocks.now_fn()
+    mark_overlapping_skipped(runtime, program, cur, now)
+    return program, await deps.planner.resolve_default_or_fallback(
+        program, set(), now
+    )
+
+
+async def prepare_song_skip(
+    deps: ControllerDeps,
+    active: ActivePlayback | None,
+) -> tuple[ProgramDetail, PlanOutcome]:
+    """Resolve replacement track when skipping a local music track."""
+    cur = require_skippable_song(active)
+    program = await deps.db.run(deps.db.get_active_program)
+    det = cur.plan.details
+    out = await deps.planner.resolve_source_by_id(
+        program.id, cur.plan.source.id, det.on_fallback, det.slot_match
+    )
+    return program, out
 
 
 def record_worker_failure(

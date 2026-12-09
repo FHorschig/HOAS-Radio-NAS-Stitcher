@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -9,6 +10,7 @@ from app.models import Language, ProgramDetail, StreamState
 from app.models_api import StatusResponse
 from app.pcm import (
     CHUNK_BYTES,
+    FRAME_BYTES,
     SAMPLE_RATE,
     TICK_FRAMES,
     CrossfadeSlice,
@@ -47,48 +49,102 @@ class PcmMixer:
     def __init__(self) -> None:
         """Initialize mixer with no active crossfade."""
         self.crossfade: CrossfadeState | None = None
+        self._retiring: set[asyncio.Task[None]] = set()
+
+    def retire_worker(self, worker: InputWorker) -> None:
+        """Schedule asynchronous worker stop without blocking PCM pump."""
+        task = asyncio.create_task(worker.stop())
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
+
+    def begin_crossfade(
+        self,
+        outgoing: InputWorker,
+        crossfade_ms: int,
+    ) -> None:
+        """Hold outgoing worker until incoming is ready, then crossfade."""
+        if outgoing.is_drained or (
+            self.crossfade is not None and not outgoing.has_pcm
+        ):
+            self.retire_worker(outgoing)
+            return
+        if self.crossfade is not None:
+            self.retire_worker(self.crossfade.outgoing)
+        total_frames = int(SAMPLE_RATE * max(0, crossfade_ms) / 1000.0)
+        self.crossfade = CrossfadeState(outgoing, total_frames, 0, False)
 
     async def start_crossfade(
         self,
         outgoing: InputWorker,
         crossfade_ms: int,
     ) -> None:
-        """Replace any prior outgoing worker and begin crossfading."""
-        await self.clear()
-        total_frames = int(SAMPLE_RATE * max(0, crossfade_ms) / 1000.0)
-        if total_frames <= 0:
-            await outgoing.stop()
-            return
-        self.crossfade = CrossfadeState(outgoing, total_frames)
+        """Begin crossfading outgoing worker (async compatibility wrapper)."""
+        self.begin_crossfade(outgoing, crossfade_ms)
 
-    async def next_tick(self, current: InputWorker | None) -> bytes:
-        """Produce one 100 ms s16le PCM chunk, mixing crossfade if active."""
-        cur_pcm = _read_worker_chunk(current)
-        if self.crossfade is None:
-            return cur_pcm
-        return await self._mix_crossfade(cur_pcm)
-
-    async def _mix_crossfade(self, cur_pcm: bytes) -> bytes:
-        """Blend outgoing worker PCM into current PCM and advance offset."""
+    def next_tick(self, current: InputWorker | None) -> bytes:
+        """Synchronously produce one 100 ms s16le PCM chunk."""
         fade = self.crossfade
-        assert fade is not None
+        if fade is None:
+            return _read_worker_chunk(current)
+        if not fade.started:
+            return self._tick_waiting_crossfade(fade, current)
+        return self._mix_crossfade(fade, current)
+
+    def _tick_waiting_crossfade(
+        self,
+        fade: CrossfadeState,
+        current: InputWorker | None,
+    ) -> bytes:
+        """Hold outgoing at full gain until incoming buffers PCM."""
+        if current is None or not current.ready_for_tick():
+            if fade.outgoing.is_drained:
+                self._finish_crossfade()
+                return _read_worker_chunk(current)
+            return _read_worker_chunk(fade.outgoing)
+        return self._activate_crossfade(fade, current)
+
+    def _activate_crossfade(
+        self,
+        fade: CrossfadeState,
+        current: InputWorker,
+    ) -> bytes:
+        """Start blending outgoing into ready incoming worker."""
+        fade.started = True
+        if fade.outgoing.eof:
+            avail_frames = fade.outgoing.buffered_bytes // FRAME_BYTES
+            fade.total_frames = min(fade.total_frames, avail_frames)
+        if fade.total_frames <= 0:
+            self._finish_crossfade()
+            return _read_worker_chunk(current)
+        return self._mix_crossfade(fade, current)
+
+    def _mix_crossfade(
+        self,
+        fade: CrossfadeState,
+        current: InputWorker | None,
+    ) -> bytes:
+        """Blend outgoing worker PCM into current PCM and advance offset."""
         old_pcm = _read_worker_chunk(fade.outgoing)
-        mixed = crossfade_chunks(
-            old_pcm,
-            cur_pcm,
-            CrossfadeSlice(fade.total_frames, fade.offset_frames),
-        )
+        cur_pcm = _read_worker_chunk(current)
+        slice_spec = CrossfadeSlice(fade.total_frames, fade.offset_frames)
+        mixed = crossfade_chunks(old_pcm, cur_pcm, slice_spec)
         fade.offset_frames += TICK_FRAMES
-        if fade.offset_frames >= fade.total_frames or fade.outgoing.eof:
-            await self.clear()
+        if fade.offset_frames >= fade.total_frames or fade.outgoing.is_drained:
+            self._finish_crossfade()
         return mixed
 
-    async def clear(self) -> None:
-        """Stop any outgoing crossfade worker and clear fade state."""
+    def _finish_crossfade(self) -> None:
+        """Detach active crossfade and retire its outgoing worker."""
         if self.crossfade is not None:
             outgoing = self.crossfade.outgoing
             self.crossfade = None
-            await outgoing.stop()
+            self.retire_worker(outgoing)
+
+    async def clear(self) -> None:
+        """Stop any outgoing/retiring workers and wait until terminated."""
+        self._finish_crossfade()
+        if self._retiring:
+            await asyncio.gather(*list(self._retiring), return_exceptions=True)
 
 
 def _read_worker_chunk(worker: InputWorker | None) -> bytes:
@@ -162,3 +218,13 @@ def _active_status(
         can_skip_song=is_playing and is_file,
         on_fallback=det.on_fallback,
     )
+
+
+def ensure_bg_task(
+    task: asyncio.Task[None] | None,
+    coro_fn: object,
+) -> tuple[asyncio.Task[None], bool]:
+    """Spawn a background asyncio task if None or already completed."""
+    if task is None or task.done():
+        return asyncio.create_task(coro_fn()), True  # type: ignore[operator]
+    return task, False

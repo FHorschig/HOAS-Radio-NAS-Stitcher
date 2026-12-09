@@ -1,9 +1,11 @@
 import asyncio
 from array import array
 
+from app.engine_mixer import PcmMixer
 from app.engine_proc import FILE_MAX_BUFFER_BYTES, InputWorker
 from app.pcm import (
     CHUNK_BYTES,
+    FRAME_BYTES,
     MAX_S16,
     MIN_S16,
     CrossfadeSlice,
@@ -23,6 +25,11 @@ SAMPLE_LOW = 0
 SAMPLE_MID = 500
 OUT_OF_RANGE_POS = 50000
 OUT_OF_RANGE_NEG = -50000
+SAMPLE_OLD = 1000
+SAMPLE_NEW = 2000
+SAMPLE_MID_THRESH = 1400
+SAMPLE_TAIL_THRESH = 1800
+HALF_CHUNK = CHUNK_BYTES // 2
 
 
 def test_align_frame_and_silence() -> None:
@@ -94,3 +101,76 @@ async def test_input_worker_stop_drains_backpressured_stdout() -> None:
     assert proc.terminated
     assert proc.stdout.at_eof()
     assert worker.eof
+
+
+def _solid_pcm(val: int, size: int = CHUNK_BYTES) -> bytes:
+    """Build constant s16le stereo PCM bytes of given sample value."""
+    return array("h", [val] * (size // 2)).tobytes()
+
+
+async def _spawn_worker(
+    sample: int | None, chunks: int = 3, is_live: bool = True
+) -> InputWorker:
+    """Build FakeProcess + InputWorker optionally pre-filled with PCM."""
+    proc = FakeProcess(stall=True)
+    if sample is not None:
+        proc.push_pcm(_solid_pcm(sample, CHUNK_BYTES * chunks))
+    worker = InputWorker(proc, is_live=is_live)
+    await asyncio.sleep(0.01)
+    return worker
+
+
+async def test_mixer_holds_outgoing_until_incoming_has_full_chunk() -> None:
+    """Mixer plays outgoing at full gain while incoming buffers < 100 ms."""
+    mixer = PcmMixer()
+    old_w = await _spawn_worker(SAMPLE_OLD, chunks=4)
+    new_w = await _spawn_worker(None)
+    mixer.begin_crossfade(old_w, 200)
+    assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_OLD)
+    new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, HALF_CHUNK))  # type: ignore[attr-defined]
+    await asyncio.sleep(0.01)
+    assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_OLD)
+    new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, CHUNK_BYTES * 2))  # type: ignore[attr-defined]
+    await asyncio.sleep(0.01)
+    t3, t4 = (
+        array("h", mixer.next_tick(new_w)),
+        array("h", mixer.next_tick(new_w)),
+    )
+    assert t3[0] == SAMPLE_OLD and t3[-1] > SAMPLE_OLD
+    assert t4[0] > SAMPLE_MID_THRESH and mixer.crossfade is None
+    await asyncio.gather(mixer.clear(), new_w.stop())
+
+
+async def test_mixer_zero_crossfade_holds_until_ready_and_cuts_cleanly() -> (
+    None
+):
+    """Zero-ms crossfade still holds outgoing while incoming connects."""
+    mixer = PcmMixer()
+    old_w = await _spawn_worker(SAMPLE_OLD, chunks=3)
+    new_w = await _spawn_worker(None)
+    mixer.begin_crossfade(old_w, 0)
+    assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_OLD)
+    new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, CHUNK_BYTES * 2))  # type: ignore[attr-defined]
+    await asyncio.sleep(0.01)
+    assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_NEW)
+    assert mixer.crossfade is None
+    await asyncio.gather(mixer.clear(), new_w.stop())
+
+
+async def test_mixer_clamps_eof_tail_and_preserves_rapid_switch() -> None:
+    """EOF tail clamps fade length; rapid silent swap keeps active outgoing."""
+    mixer = PcmMixer()
+    old_p = FakeProcess(
+        chunks=[_solid_pcm(SAMPLE_OLD, CHUNK_BYTES)], exit_code=0
+    )
+    old_w = InputWorker(old_p, is_live=False)
+    mid_w, new_w = await _spawn_worker(None), await _spawn_worker(None)
+    mixer.begin_crossfade(old_w, 500)
+    mixer.begin_crossfade(mid_w, 500)
+    assert mixer.crossfade is not None and mixer.crossfade.outgoing is old_w
+    new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, CHUNK_BYTES * 2))  # type: ignore[attr-defined]
+    await asyncio.sleep(0.01)
+    mixed = array("h", mixer.next_tick(new_w))
+    assert mixed[0] == SAMPLE_OLD and mixed[-1] > SAMPLE_TAIL_THRESH
+    assert (CHUNK_BYTES // FRAME_BYTES) > 0 and mixer.crossfade is None
+    await asyncio.gather(mixer.clear(), new_w.stop())

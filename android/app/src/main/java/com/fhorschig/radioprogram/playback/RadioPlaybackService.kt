@@ -14,6 +14,7 @@ import androidx.core.app.ServiceCompat
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import com.fhorschig.radioprogram.MainActivity
@@ -57,13 +58,10 @@ class RadioPlaybackService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var observeJob: Job? = null
+    private var deckObserveJob: Job? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        createNotificationChannel()
-        val app = application as RadioApplication
-        val engine = app.container.playbackEngine
-        val sessionPlayer = object : ForwardingPlayer(engine.player) {
+    private fun wrapSessionPlayer(engine: PlaybackEngine, deck: ExoPlayer): ForwardingPlayer =
+        object : ForwardingPlayer(deck) {
             override fun getAvailableCommands(): Player.Commands {
                 return super.getAvailableCommands()
                     .buildUpon()
@@ -86,8 +84,42 @@ class RadioPlaybackService : Service() {
             override fun seekToNextMediaItem() {
                 engine.skipCurrent()
             }
+
+            override fun play() {
+                engine.setPlayWhenReady(true)
+            }
+
+            override fun pause() {
+                engine.setPlayWhenReady(false)
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                engine.setPlayWhenReady(playWhenReady)
+            }
+
+            override fun stop() {
+                engine.stopPlayback(notifyService = true)
+            }
         }
-        mediaSession = MediaSession.Builder(this, sessionPlayer).build()
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        val app = application as RadioApplication
+        val engine = app.container.playbackEngine
+        mediaSession = MediaSession.Builder(
+            this,
+            wrapSessionPlayer(engine, engine.activeDeckFlow.value),
+        ).build()
+        deckObserveJob = serviceScope.launch {
+            var currentDeck = engine.activeDeckFlow.value
+            engine.activeDeckFlow.collectLatest { deck ->
+                if (deck !== currentDeck) {
+                    currentDeck = deck
+                    mediaSession?.setPlayer(wrapSessionPlayer(engine, deck))
+                }
+            }
+        }
         var lastPostedKey: String? = null
         observeJob = serviceScope.launch {
             engine.uiState.collectLatest { state ->
@@ -147,13 +179,14 @@ class RadioPlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val app = application as RadioApplication
-        if (!app.container.playbackEngine.player.playWhenReady) {
+        if (!app.container.playbackEngine.isActivelyPlaying) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        deckObserveJob?.cancel()
         observeJob?.cancel()
         serviceScope.cancel()
         mediaSession?.release()

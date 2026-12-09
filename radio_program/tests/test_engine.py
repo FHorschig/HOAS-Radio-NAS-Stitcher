@@ -10,7 +10,12 @@ from app.db import Database
 from app.engine import EngineDeps, EngineOptions, StreamEngine
 from app.engine_state import EngineConfig, RetryConfig
 from app.errors import ApiError
-from app.models import ProgramSlotInput, ProgramUpdate, SourcePayload
+from app.models import (
+    ProgramCreate,
+    ProgramSlotInput,
+    ProgramUpdate,
+    SourcePayload,
+)
 from app.pcm import CHUNK_BYTES
 from app.sources import SourceResolver
 from app.sources_media import ProbeResult
@@ -273,6 +278,15 @@ async def test_podcast_queue_overrun_and_completion(tmp_path: Path) -> None:
         await _close_stream(engine, gen)
 
 
+async def _wait_source(engine: StreamEngine, source_id: str) -> None:
+    """Wait until active_source_id matches source_id."""
+    max_steps = 30
+    for _ in range(max_steps):
+        if (await engine.get_status()).active_source_id == source_id:
+            return
+        await asyncio.sleep(0.01)
+
+
 async def _verify_overrun_then_eof(
     db: Database,
     engine: StreamEngine,
@@ -286,7 +300,7 @@ async def _verify_overrun_then_eof(
     await asyncio.sleep(0.04)
     assert (await engine.get_status()).current_title == "Ep One"
     spawned[-1].finish(0)
-    await asyncio.sleep(0.05)
+    await _wait_source(engine, "nas_default")
     assert (await engine.get_status()).active_source_id == "nas_default"
     prog_id = db.get_active_program().id
     assert db.history.get_played_guids(prog_id, pod_id) == {"e1"}
@@ -377,3 +391,78 @@ async def test_three_source_fallback_cascade(tmp_path: Path) -> None:
         st = await engine.get_status()
         assert st.on_fallback is True and st.active_source_id == "br3_live"
         await _close_stream(engine, gen)
+
+
+async def _setup_slow_switch_engine(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> tuple[
+    Database, StreamEngine, str, tuple[list[FakeProcess], list[FakeProcess]]
+]:
+    """Create engine playing standardprogramm first, then p2 with slow input."""
+    spawned: list[FakeProcess] = []
+    inputs: list[FakeProcess] = []
+    _seed_nas(tmp_path, ["track1.mp3"])
+    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+
+    async def factory(_cmd: list[str], need_stdin: bool) -> FakeProcess:
+        proc = FakeProcess(stall=True, is_encoder=need_stdin)
+        if not need_stdin:
+            inputs.append(proc)
+            if len(inputs) == 1:
+                proc.push_pcm(PCM_BLOCK * 20)
+        spawned.append(proc)
+        return proc
+
+    db, engine = _make_engine(tmp_path, client, factory, clock)
+    p2 = db.create_program(
+        ProgramCreate(
+            name="P2",
+            source_ids=["br3_live", "nas_default"],
+            crossfade_ms=200,
+        )
+    )
+    return db, engine, p2.id, (spawned, inputs)
+
+
+def _assert_no_silent_ticks(proc: FakeProcess, offset: int) -> None:
+    """Assert every complete PCM tick after offset is non-silent."""
+    assert proc.stdin is not None
+    written = bytes(proc.stdin.written[offset:])
+    silent = b"\x00" * CHUNK_BYTES
+    ticks = [
+        written[i : i + CHUNK_BYTES]
+        for i in range(0, len(written) - CHUNK_BYTES, CHUNK_BYTES)
+    ]
+    min_switch_ticks = 2
+    assert len(ticks) >= min_switch_ticks and all(t != silent for t in ticks)
+
+
+async def _wait_playing(engine: StreamEngine) -> None:
+    """Wait until stream engine reaches playing state with active PCM."""
+    max_steps = 30
+    for _ in range(max_steps):
+        if (await engine.get_status()).state == "playing":
+            return
+        await asyncio.sleep(0.01)
+
+
+async def test_source_switch_slow_incoming_has_no_silent_gap(
+    tmp_path: Path,
+) -> None:
+    """Hold outgoing PCM continuously while slow incoming stream connects."""
+    tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=""))
+    async with httpx.AsyncClient(transport=tr) as client:
+        db, eng, p2_id, (spawned, inputs) = await _setup_slow_switch_engine(
+            tmp_path, client
+        )
+        gen = await _start_stream(eng)
+        await _wait_playing(eng)
+        pre_len = len(spawned[0].stdin.written)  # type: ignore[union-attr]
+        db.set_active_program_id(p2_id)
+        await eng.on_program_changed()
+        await asyncio.sleep(0.04)
+        inputs[-1].push_pcm(PCM_BLOCK * 20)
+        await asyncio.sleep(0.04)
+        _assert_no_silent_ticks(spawned[0], pre_len)
+        assert (await eng.get_status()).active_source_id == "br3_live"
+        await _close_stream(eng, gen)

@@ -2,6 +2,7 @@ package com.fhorschig.radioprogram
 
 import com.fhorschig.radioprogram.i18n.Strings
 import com.fhorschig.radioprogram.media.SafMediaLibrary
+import com.fhorschig.radioprogram.playback.CrossfadeMath
 import com.fhorschig.radioprogram.playback.PlaybackEngine
 import com.fhorschig.radioprogram.playback.PlaybackUiState
 import com.fhorschig.radioprogram.playback.RadioPlaybackService
@@ -171,5 +172,46 @@ class PlaybackUiStateTest {
         assertFalse(SafMediaLibrary.isAudioFilename(".hidden.opus"))
         assertFalse(SafMediaLibrary.isAudioFilename("cover.jpg"))
         assertFalse(SafMediaLibrary.isAudioFilename("notes.txt"))
+    }
+
+    @Test
+    fun equalPowerGainsClampsAndPreservesConstantPower() {
+        val (out0, in0) = CrossfadeMath.equalPowerGains(-0.2f)
+        assertEquals(1f, out0, 0.0001f)
+        assertEquals(0f, in0, 0.0001f)
+
+        val (outMid, inMid) = CrossfadeMath.equalPowerGains(0.5f)
+        assertEquals(0.7071f, outMid, 0.01f)
+        assertEquals(0.7071f, inMid, 0.01f)
+        assertEquals(1.0f, outMid * outMid + inMid * inMid, 0.001f)
+
+        val (out1, in1) = CrossfadeMath.equalPowerGains(1.5f)
+        assertEquals(0f, out1, 0.0001f)
+        assertEquals(1f, in1, 0.0001f)
+    }
+
+    @Test
+    fun shouldPreTriggerEofRespectsSourceTypeDurationAndLeadWindow() {
+        assertFalse(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.RADIO, 60_000L, 59_500L, 500)
+        )
+        assertFalse(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.FILE, 2_000L, 1_800L, 500)
+        )
+        assertFalse(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.FILE, 60_000L, 58_000L, 500)
+        )
+        assertTrue(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.FILE, 60_000L, 59_100L, 500)
+        )
+        assertFalse(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 15_000L, 14_500L, 500)
+        )
+        assertFalse(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 120_000L, 118_500L, 500)
+        )
+        assertTrue(
+            CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 120_000L, 119_200L, 500)
+        )
     }
 }

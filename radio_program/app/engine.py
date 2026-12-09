@@ -4,19 +4,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from app.engine_controller import (
-    ClockPair,
-    ControllerDeps,
-    PlaybackController,
-)
+from app import engine_mixer
+from app.engine_controller import ClockPair, ControllerDeps, PlaybackController
 from app.engine_encoder import OutputEncoder
 from app.engine_history import HistoryRecorder
-from app.engine_mixer import (
-    PcmMixer,
-    ServerMeta,
-    StatusContext,
-    build_status_response,
-)
+from app.engine_mixer import PcmMixer, build_status_response, ensure_bg_task
 from app.engine_resolve import PlaybackPlanner
 from app.engine_state import EngineDeps, EngineOptions
 from app.models_api import StatusResponse
@@ -31,6 +23,7 @@ class _EngineTasks:
     """Background asyncio tasks owned by StreamEngine."""
 
     pump: asyncio.Task[None] | None = None
+    ctrl: asyncio.Task[None] | None = None
     idle: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -124,11 +117,16 @@ class StreamEngine:
             await self._ensure_pump_started()
 
     async def _ensure_pump_started(self) -> None:
-        """Start MP3 encoder and PCM pump if not already running."""
-        if self._tasks.pump is None or self._tasks.pump.done():
+        """Start MP3 encoder, controller loop, and lock-free PCM pump."""
+        await self._encoder.ensure_started()
+        self._tasks.ctrl, c_new = ensure_bg_task(
+            self._tasks.ctrl, self._ctrl_loop
+        )
+        self._tasks.pump, p_new = ensure_bg_task(
+            self._tasks.pump, self._pump_loop
+        )
+        if c_new or p_new:
             self._ctrl.state = "starting"
-            await self._encoder.ensure_started()
-            self._tasks.pump = asyncio.create_task(self._pump_loop())
 
     async def _idle_shutdown(self) -> None:
         """Wait idle_shutdown_sec and stop all FFmpeg processes if still 0."""
@@ -141,8 +139,10 @@ class StreamEngine:
             await self._stop_streaming(require_idle=True)
 
     async def _stop_streaming(self, require_idle: bool = False) -> None:
-        """Stop pump, active worker, crossfade worker, and MP3 encoder."""
+        """Stop ctrl/pump loops, active worker, mixer, and MP3 encoder."""
+        ctrl, self._tasks.ctrl = self._tasks.ctrl, None
         pump, self._tasks.pump = self._tasks.pump, None
+        await cancel_task(ctrl)
         await cancel_task(pump)
         async with self._tasks.lock:
             if require_idle and self._encoder.listener_count:
@@ -162,20 +162,21 @@ class StreamEngine:
         await cancel_task(idle)
         await self._stop_streaming()
 
-    async def _pump_loop(self) -> None:
-        """Master monotonic 100 ms PCM clock with >0.5 s drift clamp."""
+    async def _ctrl_loop(self) -> None:
+        """Periodically evaluate playback health, history, and schedule."""
         next_tick = self._deps.options.mono_fn()
         while True:
-            pcm = await self._produce_tick_pcm()
-            await self._encoder.write_pcm(pcm)
+            async with self._tasks.lock:
+                await self._ctrl.step()
             next_tick = await self._sleep_next_tick(next_tick)
 
-    async def _produce_tick_pcm(self) -> bytes:
-        """Run one controller step and mix one 100 ms PCM chunk under lock."""
-        async with self._tasks.lock:
-            await self._ctrl.step()
+    async def _pump_loop(self) -> None:
+        """Master lock-free 100 ms PCM clock with >0.5 s drift clamp."""
+        next_tick = self._deps.options.mono_fn()
+        while True:
             worker = self._ctrl.active.worker if self._ctrl.active else None
-            return await self._mixer.next_tick(worker)
+            await self._encoder.write_pcm(self._mixer.next_tick(worker))
+            next_tick = await self._sleep_next_tick(next_tick)
 
     async def _sleep_next_tick(self, next_tick: float) -> float:
         """Advance monotonic clock by tick_sec, clamping drift > 0.5 s."""
@@ -217,13 +218,13 @@ class StreamEngine:
         program = await self._deps.db.run(self._deps.db.get_active_program)
         language = await self._deps.db.run(self._deps.db.get_language)
         vote = await self._current_vote(program.id)
-        meta = ServerMeta(
+        meta = engine_mixer.ServerMeta(
             self._now(),
             self._deps.timezone_name,
             self._deps.stream_url,
             language,
         )
-        ctx = StatusContext(
+        ctx = engine_mixer.StatusContext(
             self._ctrl.state,
             self._encoder.listener_count,
             program,

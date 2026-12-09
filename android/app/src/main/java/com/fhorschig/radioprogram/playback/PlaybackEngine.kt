@@ -1,7 +1,12 @@
 package com.fhorschig.radioprogram.playback
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes as PlatformAudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -18,6 +23,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.fhorschig.radioprogram.media.HttpFetcher
 import com.fhorschig.radioprogram.media.SafMediaLibrary
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.radio_core.ActiveSnapshot
 import uniffi.radio_core.EpisodeInfo
 import uniffi.radio_core.PlaybackItem
@@ -118,6 +125,11 @@ class PlaybackEngine(
         private const val RADIO_HEARTBEAT_SEC = 30.0
         private const val PODCAST_PROGRESS_FLUSH_SEC = 5.0
         private const val MAX_FILE_ERRORS = 3
+        private const val TICK_INTERVAL_MS = 250L
+        private const val SCHEDULE_CHECK_INTERVAL_MS = 1_000L
+        private const val PREPARE_TIMEOUT_MS = 12_000L
+        private const val FADE_STEP_MS = 20L
+        private const val DUCK_VOLUME_SCALE = 0.25f
 
         internal fun fallbackRetryDelayMs(
             statusNoteCode: String?,
@@ -155,19 +167,100 @@ class PlaybackEngine(
         .setConnectTimeoutMs(10_000)
         .setReadTimeoutMs(15_000)
 
-    val player: ExoPlayer = ExoPlayer.Builder(context)
+    private val exoAudioAttrs = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+
+    private fun buildDeck(): ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
         )
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(),
-            true,
-        )
-        .setHandleAudioBecomingNoisy(true)
+        .setAudioAttributes(exoAudioAttrs, false)
+        .setHandleAudioBecomingNoisy(false)
         .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build()
+
+    private val deckA: ExoPlayer = buildDeck()
+    private val deckB: ExoPlayer = buildDeck()
+    private var activeDeck: ExoPlayer = deckA
+    private var standbyDeck: ExoPlayer = deckB
+
+    private val _activeDeckFlow = MutableStateFlow(activeDeck)
+    val activeDeckFlow: StateFlow<ExoPlayer> = _activeDeckFlow.asStateFlow()
+
+    val player: ExoPlayer
+        get() = activeDeck
+
+    val isActivelyPlaying: Boolean
+        get() = activeDeck.playWhenReady
+
+    private val audioManager = context.getSystemService(AudioManager::class.java)
+    private var hasAudioFocus: Boolean = false
+    private var resumeOnFocusGain: Boolean = false
+    private var focusVolumeScale: Float = 1f
+    private var activeBaseVolume: Float = 1f
+    private var outgoingBaseVolume: Float = 0f
+
+    private var noisyRegistered: Boolean = false
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
+                _uiState.value.state.let {
+                    it == UiStreamState.PLAYING || it == UiStreamState.CONNECTING
+                }
+            ) {
+                pausePlaybackInternal()
+            }
+        }
+    }
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        scope.launch {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    focusVolumeScale = 1f
+                    applyDeckVolumes()
+                    if (resumeOnFocusGain && _uiState.value.isPaused) {
+                        resumeOnFocusGain = false
+                        resumePlaybackInternal()
+                    }
+                }
+
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    focusVolumeScale = DUCK_VOLUME_SCALE
+                    applyDeckVolumes()
+                }
+
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    if (_uiState.value.state == UiStreamState.PLAYING ||
+                        _uiState.value.state == UiStreamState.CONNECTING
+                    ) {
+                        resumeOnFocusGain = true
+                        pausePlaybackInternal()
+                    }
+                }
+
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    resumeOnFocusGain = false
+                    hasAudioFocus = false
+                    if (_uiState.value.isActive && !_uiState.value.isPaused) {
+                        pausePlaybackInternal()
+                    }
+                }
+            }
+        }
+    }
+
+    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(
+            PlatformAudioAttributes.Builder()
+                .setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+        )
+        .setAcceptsDelayedFocusGain(false)
+        .setOnAudioFocusChangeListener(focusListener)
         .build()
 
     private var activeItem: PlaybackItem? = null
@@ -183,32 +276,43 @@ class PlaybackEngine(
     private var consecutiveFileErrors: Int = 0
     private val failedMediaTargets = mutableSetOf<String>()
     private var tickJob: Job? = null
+    private var fadeJob: Job? = null
     private var switchLock: Boolean = false
+    private var transitionToken: Long = 0L
+    private var lastScheduleCheckMs: Long = 0L
+    private var preTriggeredItem: PlaybackItem? = null
 
     init {
-        player.addListener(object : Player.Listener {
+        attachDeckListener(deckA)
+        attachDeckListener(deckB)
+        scope.launch { syncActiveProgramMeta() }
+    }
+
+    private fun attachDeckListener(deck: ExoPlayer) {
+        deck.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (deck !== activeDeck) return
                 when (playbackState) {
                     Player.STATE_READY -> {
-                        val cur = activeItem
-                        if (cur != null) {
-                            consecutiveFileErrors = 0
-                            if (!cur.onFallback) {
-                                consecutiveRecoveryFailures = 0
-                                failedMediaTargets.remove(cur.mediaTarget)
-                            }
-                            val clearErr = !cur.onFallback
-                            _uiState.value = _uiState.value.copy(
-                                state = if (player.playWhenReady) UiStreamState.PLAYING else UiStreamState.PAUSED,
-                                errorCode = if (clearErr) null else _uiState.value.errorCode,
-                                errorDetail = if (clearErr) null else _uiState.value.errorDetail,
-                            )
+                        val cur = activeItem ?: return
+                        consecutiveFileErrors = 0
+                        if (!cur.onFallback) {
+                            consecutiveRecoveryFailures = 0
+                            failedMediaTargets.remove(cur.mediaTarget)
                         }
+                        val clearErr = !cur.onFallback
+                        _uiState.value = _uiState.value.copy(
+                            state = if (deck.playWhenReady) UiStreamState.PLAYING else UiStreamState.PAUSED,
+                            errorCode = if (clearErr) null else _uiState.value.errorCode,
+                            errorDetail = if (clearErr) null else _uiState.value.errorDetail,
+                        )
                     }
 
                     Player.STATE_ENDED -> {
-                        Log.i(TAG, "Player reached STATE_ENDED for ${activeItem?.title}")
-                        scope.launch { handleCleanEof() }
+                        val cur = activeItem ?: return
+                        if (preTriggeredItem === cur) return
+                        Log.i(TAG, "Player reached STATE_ENDED for ${cur.title}")
+                        scope.launch { handleCleanEof(preTriggered = false) }
                     }
 
                     else -> Unit
@@ -216,13 +320,13 @@ class PlaybackEngine(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (activeItem == null) return
+                if (deck !== activeDeck || activeItem == null) return
                 Log.i(TAG, "playWhenReady=$playWhenReady reason=$reason for ${activeItem?.title}")
                 val curState = _uiState.value.state
                 if (curState == UiStreamState.IDLE || curState == UiStreamState.ERROR) return
                 _uiState.value = _uiState.value.copy(
                     state = if (playWhenReady) {
-                        if (player.playbackState == Player.STATE_READY) UiStreamState.PLAYING else UiStreamState.CONNECTING
+                        if (deck.playbackState == Player.STATE_READY) UiStreamState.PLAYING else UiStreamState.CONNECTING
                     } else {
                         UiStreamState.PAUSED
                     },
@@ -230,13 +334,62 @@ class PlaybackEngine(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (deck !== activeDeck) return
                 Log.w(TAG, "Player error for ${activeItem?.title}: ${error.errorCodeName}", error)
                 scope.launch {
                     handlePlaybackFailure("decode_failed", error.localizedMessage ?: error.errorCodeName)
                 }
             }
         })
-        scope.launch { syncActiveProgramMeta() }
+    }
+
+    private fun applyDeckVolumes() {
+        activeDeck.volume = (activeBaseVolume * focusVolumeScale).coerceIn(0f, 1f)
+        standbyDeck.volume = (outgoingBaseVolume * focusVolumeScale).coerceIn(0f, 1f)
+    }
+
+    private fun cancelActiveFadeAndStandby() {
+        fadeJob?.cancel()
+        fadeJob = null
+        standbyDeck.stop()
+        standbyDeck.clearMediaItems()
+        activeBaseVolume = 1f
+        outgoingBaseVolume = 0f
+        applyDeckVolumes()
+    }
+
+    private fun ensureAudioFocusAndNoisyReceiver(): Boolean {
+        if (!noisyRegistered) {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(
+                context,
+                noisyReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyRegistered = true
+        }
+        if (hasAudioFocus) return true
+        val res = audioManager?.requestAudioFocus(focusRequest)
+            ?: AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasAudioFocus) {
+            focusVolumeScale = 1f
+            applyDeckVolumes()
+        }
+        return hasAudioFocus
+    }
+
+    private fun releaseAudioFocusAndNoisyReceiver() {
+        resumeOnFocusGain = false
+        if (hasAudioFocus) {
+            audioManager?.abandonAudioFocusRequest(focusRequest)
+            hasAudioFocus = false
+        }
+        if (noisyRegistered) {
+            runCatching { context.unregisterReceiver(noisyReceiver) }
+            noisyRegistered = false
+        }
     }
 
     private fun nowIso(): String =
@@ -259,6 +412,7 @@ class PlaybackEngine(
         }
         runCatching { ContextCompat.startForegroundService(context, startIntent) }
             .onFailure { Log.w(TAG, "Failed to start foreground service", it) }
+        ensureAudioFocusAndNoisyReceiver()
         scope.launch {
             consecutiveRecoveryFailures = 0
             consecutiveFileErrors = 0
@@ -269,31 +423,60 @@ class PlaybackEngine(
         }
     }
 
-    fun togglePause() {
-        when (_uiState.value.state) {
-            UiStreamState.IDLE, UiStreamState.ERROR -> startPlayback()
-            UiStreamState.PAUSED -> {
-                player.playWhenReady = true
-                _uiState.value = _uiState.value.copy(
-                    state = if (player.playbackState == Player.STATE_READY) {
-                        UiStreamState.PLAYING
-                    } else {
-                        UiStreamState.CONNECTING
-                    },
-                )
+    fun setPlayWhenReady(play: Boolean) {
+        if (play) {
+            when (_uiState.value.state) {
+                UiStreamState.IDLE, UiStreamState.ERROR -> startPlayback()
+                UiStreamState.PAUSED -> resumePlaybackInternal()
+                UiStreamState.PLAYING, UiStreamState.CONNECTING -> Unit
             }
-
-            UiStreamState.PLAYING, UiStreamState.CONNECTING -> {
-                player.playWhenReady = false
-                _uiState.value = _uiState.value.copy(state = UiStreamState.PAUSED)
-                scope.launch { flushActivePodcastProgressNow() }
+        } else {
+            if (_uiState.value.state == UiStreamState.PLAYING ||
+                _uiState.value.state == UiStreamState.CONNECTING
+            ) {
+                resumeOnFocusGain = false
+                pausePlaybackInternal()
             }
         }
     }
 
+    fun togglePause() {
+        when (_uiState.value.state) {
+            UiStreamState.IDLE, UiStreamState.ERROR -> startPlayback()
+            UiStreamState.PAUSED -> resumePlaybackInternal()
+            UiStreamState.PLAYING, UiStreamState.CONNECTING -> {
+                resumeOnFocusGain = false
+                pausePlaybackInternal()
+            }
+        }
+    }
+
+    private fun resumePlaybackInternal() {
+        ensureAudioFocusAndNoisyReceiver()
+        activeDeck.playWhenReady = true
+        _uiState.value = _uiState.value.copy(
+            state = if (activeDeck.playbackState == Player.STATE_READY) {
+                UiStreamState.PLAYING
+            } else {
+                UiStreamState.CONNECTING
+            },
+        )
+    }
+
+    private fun pausePlaybackInternal() {
+        transitionToken += 1
+        cancelActiveFadeAndStandby()
+        activeDeck.playWhenReady = false
+        _uiState.value = _uiState.value.copy(state = UiStreamState.PAUSED)
+        scope.launch { flushActivePodcastProgressNow() }
+    }
+
     fun stopPlayback(notifyService: Boolean = true) {
+        transitionToken += 1
         tickJob?.cancel()
         tickJob = null
+        cancelActiveFadeAndStandby()
+        releaseAudioFocusAndNoisyReceiver()
         if (notifyService) {
             val stopIntent = Intent(context, RadioPlaybackService::class.java).apply {
                 action = RadioPlaybackService.ACTION_STOP
@@ -302,9 +485,12 @@ class PlaybackEngine(
         }
         scope.launch {
             finalizeHistory(cleanEof = false)
-            player.stop()
-            player.clearMediaItems()
+            deckA.stop()
+            deckA.clearMediaItems()
+            deckB.stop()
+            deckB.clearMediaItems()
             activeItem = null
+            preTriggeredItem = null
             overrunStartMs = null
             val prog = activeProgram
             _uiState.value = PlaybackUiState(
@@ -448,9 +634,10 @@ class PlaybackEngine(
 
     private fun startTickLoop() {
         tickJob?.cancel()
+        lastScheduleCheckMs = 0L
         tickJob = scope.launch {
             while (isActive) {
-                delay(1_000L)
+                delay(TICK_INTERVAL_MS)
                 tickOnce()
             }
         }
@@ -473,6 +660,24 @@ class PlaybackEngine(
         _uiState.value = _uiState.value.copy(elapsedSec = elapsed, durationSec = dur)
 
         maybeRecordHistoryOnTick(cur, elapsed, dur)
+
+        val deckDurMs = activeDeck.duration
+        val deckPosMs = activeDeck.currentPosition
+        val fadeCfgMs = activeProgram?.crossfadeMs ?: 500
+        if (preTriggeredItem !== cur &&
+            activeDeck.playbackState == Player.STATE_READY &&
+            deckDurMs != C.TIME_UNSET &&
+            CrossfadeMath.shouldPreTriggerEof(cur.source.sourceType, deckDurMs, deckPosMs, fadeCfgMs)
+        ) {
+            preTriggeredItem = cur
+            handleCleanEof(preTriggered = true)
+            return
+        }
+
+        if (nowMs - lastScheduleCheckMs < SCHEDULE_CHECK_INTERVAL_MS) {
+            return
+        }
+        lastScheduleCheckMs = nowMs
 
         val prog = withContext(Dispatchers.IO) {
             runCatching { core.getActiveProgram() }.getOrNull()
@@ -508,7 +713,7 @@ class PlaybackEngine(
         if (cur.source.sourceType == SourceType.RADIO) {
             return ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)) / 1000.0
         }
-        val posMs = player.currentPosition
+        val posMs = activeDeck.currentPosition
         if (posMs > 0L) return posMs / 1000.0
         if (cur.source.sourceType == SourceType.PODCAST && cur.resumePositionSec > 0.0) {
             return cur.resumePositionSec
@@ -517,7 +722,7 @@ class PlaybackEngine(
     }
 
     private fun playerDurationSec(): Double? {
-        val d = player.duration
+        val d = activeDeck.duration
         return if (d != C.TIME_UNSET && d > 0L) d / 1000.0 else null
     }
 
@@ -647,10 +852,15 @@ class PlaybackEngine(
         }
     }
 
-    private suspend fun handleCleanEof() {
+    private suspend fun handleCleanEof(preTriggered: Boolean = false) {
         val cur = activeItem ?: return
         val prog = activeProgram ?: return
-        finalizeHistory(cleanEof = true)
+        if (preTriggered && cur.source.sourceType == SourceType.PODCAST) {
+            historyRecorded = true
+            persistPlayedItem(prog.id, cur)
+        } else if (!preTriggered) {
+            finalizeHistory(cleanEof = true)
+        }
         if (cur.source.sourceType == SourceType.FILE) {
             if (switchLock) return
             switchLock = true
@@ -668,7 +878,7 @@ class PlaybackEngine(
                         sourceErrors = env.sourceErrors,
                     )
                 }
-                applyDecision(dec, crossfade = true)
+                applyDecision(dec, crossfade = true, oldCleanEof = true)
             } finally {
                 switchLock = false
             }
@@ -681,7 +891,7 @@ class PlaybackEngine(
                 }
             }
         }
-        switchToPlanned(crossfade = true)
+        switchToPlanned(crossfade = true, oldCleanEof = true)
     }
 
     private suspend fun handlePlaybackFailure(code: String, detail: String) {
@@ -727,7 +937,10 @@ class PlaybackEngine(
         switchToPlanned(crossfade = false)
     }
 
-    private suspend fun switchToPlanned(crossfade: Boolean) {
+    private suspend fun switchToPlanned(
+        crossfade: Boolean,
+        oldCleanEof: Boolean = false,
+    ) {
         if (switchLock) return
         switchLock = true
         try {
@@ -742,7 +955,7 @@ class PlaybackEngine(
                     sourceErrors = env.sourceErrors,
                 )
             }
-            applyDecision(dec, crossfade = crossfade)
+            applyDecision(dec, crossfade = crossfade, oldCleanEof = oldCleanEof)
         } finally {
             switchLock = false
         }
@@ -803,16 +1016,180 @@ class PlaybackEngine(
         }
     }
 
+    private suspend fun awaitDeckReady(
+        deck: ExoPlayer,
+        timeoutMs: Long,
+        token: Long,
+    ): Boolean {
+        if (transitionToken != token) return false
+        if (deck.playbackState == Player.STATE_READY) return true
+        val deferred = CompletableDeferred<Boolean>()
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (transitionToken != token) {
+                    deferred.complete(false)
+                    return
+                }
+                when (playbackState) {
+                    Player.STATE_READY -> deferred.complete(true)
+                    Player.STATE_IDLE -> deferred.complete(false)
+                    else -> Unit
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "Standby deck prepare error: ${error.errorCodeName}", error)
+                deferred.complete(false)
+            }
+        }
+        deck.addListener(listener)
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() } == true && transitionToken == token
+        } finally {
+            deck.removeListener(listener)
+        }
+    }
+
+    private suspend fun prepareAndSwapOverlapping(
+        item: PlaybackItem,
+        dec: uniffi.radio_core.NextPlayDecision,
+        resolvedUri: Uri,
+        fadeMs: Int,
+        oldCleanEof: Boolean,
+        fallbackDepth: Int,
+    ) {
+        val myToken = ++transitionToken
+        cancelActiveFadeAndStandby()
+        ensureAudioFocusAndNoisyReceiver()
+
+        val incoming = standbyDeck
+        val mediaItem = buildMediaItem(item, resolvedUri)
+        val startPosMs = podcastResumePosMs(item)
+        incoming.playWhenReady = false
+        if (startPosMs > 0L) {
+            incoming.setMediaItem(mediaItem, startPosMs)
+        } else {
+            incoming.setMediaItem(mediaItem)
+        }
+        incoming.prepare()
+
+        val ready = awaitDeckReady(incoming, PREPARE_TIMEOUT_MS, myToken)
+        if (transitionToken != myToken) {
+            incoming.stop()
+            incoming.clearMediaItems()
+            return
+        }
+        if (!ready) {
+            incoming.stop()
+            incoming.clearMediaItems()
+            handleIncomingPrepareFailure(item, crossfade = true, oldCleanEof, fallbackDepth)
+            return
+        }
+
+        finalizeHistory(cleanEof = oldCleanEof)
+        if (transitionToken != myToken) {
+            incoming.stop()
+            incoming.clearMediaItems()
+            return
+        }
+        val outgoing = activeDeck
+        val doOverlapFade = fadeMs > 0 && outgoing.isPlaying
+        activeDeck = incoming
+        standbyDeck = outgoing
+        activeBaseVolume = if (doOverlapFade) 0f else 1f
+        outgoingBaseVolume = if (doOverlapFade) 1f else 0f
+        applyDeckVolumes()
+        activeDeck.playWhenReady = true
+        _activeDeckFlow.value = activeDeck
+
+        if (doOverlapFade) {
+            fadeJob = scope.launch {
+                try {
+                    val steps = (fadeMs / FADE_STEP_MS.toInt()).coerceAtLeast(1)
+                    for (step in 1..steps) {
+                        if (transitionToken != myToken) break
+                        val (outGain, inGain) = CrossfadeMath.equalPowerGains(step.toFloat() / steps.toFloat())
+                        outgoingBaseVolume = outGain
+                        activeBaseVolume = inGain
+                        applyDeckVolumes()
+                        delay(FADE_STEP_MS)
+                    }
+                } finally {
+                    if (transitionToken == myToken) {
+                        activeBaseVolume = 1f
+                        outgoingBaseVolume = 0f
+                        applyDeckVolumes()
+                        outgoing.stop()
+                        outgoing.clearMediaItems()
+                        fadeJob = null
+                    }
+                }
+            }
+        } else {
+            outgoing.stop()
+            outgoing.clearMediaItems()
+        }
+
+        updateStateForActivatedItem(item, dec)
+        scope.launch { refreshUpcoming() }
+    }
+
+    private suspend fun handleIncomingPrepareFailure(
+        failedItem: PlaybackItem,
+        crossfade: Boolean,
+        oldCleanEof: Boolean,
+        fallbackDepth: Int,
+    ) {
+        failedMediaTargets.add(failedItem.mediaTarget)
+        core.markSourceFailed(failedItem.source.id)
+        consecutiveRecoveryFailures += 1
+        if (fallbackDepth < MAX_FILE_ERRORS) {
+            val env = gatherEnv(includeAllSources = false)
+            val fallbackDec = withContext(Dispatchers.IO) {
+                core.resolveNextItem(
+                    nowIso = nowIso(),
+                    filesBySource = env.filesBySource,
+                    episodesBySource = env.episodesBySource,
+                    durations = env.durations,
+                    sourceErrors = env.sourceErrors,
+                )
+            }
+            applyDecision(
+                dec = fallbackDec,
+                crossfade = crossfade,
+                oldCleanEof = oldCleanEof,
+                fallbackDepth = fallbackDepth + 1,
+            )
+            return
+        }
+        val staleEnded = !activeDeck.isPlaying && activeDeck.playbackState == Player.STATE_ENDED
+        if (staleEnded) {
+            activeItem = null
+            preTriggeredItem = null
+        }
+        nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
+        _uiState.value = _uiState.value.copy(
+            state = if (staleEnded) UiStreamState.ERROR else _uiState.value.state,
+            errorCode = "source_unavailable",
+            errorDetail = failedItem.title,
+        )
+    }
+
     private suspend fun applyDecision(
         dec: uniffi.radio_core.NextPlayDecision,
         crossfade: Boolean,
+        oldCleanEof: Boolean = false,
+        fallbackDepth: Int = 0,
     ) {
         val item = dec.item
         if (item == null) {
-            finalizeHistory(cleanEof = false)
-            player.stop()
-            player.clearMediaItems()
+            transitionToken += 1
+            cancelActiveFadeAndStandby()
+            finalizeHistory(cleanEof = oldCleanEof)
+            activeDeck.stop()
+            activeDeck.clearMediaItems()
             activeItem = null
+            preTriggeredItem = null
             nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
             _uiState.value = _uiState.value.copy(
                 state = UiStreamState.ERROR,
@@ -825,24 +1202,69 @@ class PlaybackEngine(
 
         val resolvedUri = resolvePlayableUri(item)
         if (resolvedUri == null) {
-            core.markSourceFailed(item.source.id)
-            nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
-            _uiState.value = _uiState.value.copy(
-                state = UiStreamState.ERROR,
-                errorCode = "source_unavailable",
-                errorDetail = item.title,
-            )
+            handleIncomingPrepareFailure(item, crossfade, oldCleanEof, fallbackDepth)
             return
         }
 
         val prog = activeProgram
-        val fadeMs = if (crossfade && activeItem != null) (prog?.crossfadeMs ?: 500).coerceIn(0, 3000) else 0
-        if (fadeMs > 0 && player.isPlaying) {
-            fadeVolume(1f, 0f, fadeMs / 2L)
+        val fadeMs = if (crossfade && activeItem != null) {
+            (prog?.crossfadeMs ?: 500).coerceIn(0, CrossfadeMath.MAX_CROSSFADE_MS)
+        } else {
+            0
         }
-        finalizeHistory(cleanEof = false)
+        val canOverlap = crossfade && activeItem != null && activeDeck.isPlaying
+        if (canOverlap) {
+            prepareAndSwapOverlapping(item, dec, resolvedUri, fadeMs, oldCleanEof, fallbackDepth)
+            return
+        }
 
+        transitionToken += 1
+        cancelActiveFadeAndStandby()
+        ensureAudioFocusAndNoisyReceiver()
+        finalizeHistory(cleanEof = oldCleanEof)
+
+        updateStateForActivatedItem(item, dec)
+
+        val mediaItem = buildMediaItem(item, resolvedUri)
+        val startPosMs = podcastResumePosMs(item)
+        activeBaseVolume = 1f
+        outgoingBaseVolume = 0f
+        applyDeckVolumes()
+        if (startPosMs > 0L) {
+            activeDeck.setMediaItem(mediaItem, startPosMs)
+        } else {
+            activeDeck.setMediaItem(mediaItem)
+        }
+        activeDeck.prepare()
+        activeDeck.playWhenReady = true
+        scope.launch { refreshUpcoming() }
+    }
+
+    private fun buildMediaItem(item: PlaybackItem, resolvedUri: Uri): MediaItem =
+        MediaItem.Builder()
+            .setUri(resolvedUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(item.title)
+                    .setArtist(item.source.name)
+                    .build()
+            )
+            .build()
+
+    private fun podcastResumePosMs(item: PlaybackItem): Long =
+        if (item.source.sourceType == SourceType.PODCAST && item.resumePositionSec > 0.0) {
+            (item.resumePositionSec * 1000.0).toLong()
+        } else {
+            0L
+        }
+
+    private suspend fun updateStateForActivatedItem(
+        item: PlaybackItem,
+        dec: uniffi.radio_core.NextPlayDecision,
+    ) {
+        val prog = activeProgram
         activeItem = item
+        preTriggeredItem = null
         startedAtMs = System.currentTimeMillis()
         overrunStartMs = null
         historyRecorded = false
@@ -874,36 +1296,9 @@ class PlaybackEngine(
             0
         }
 
-        val mediaItem = MediaItem.Builder()
-            .setUri(resolvedUri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(item.title)
-                    .setArtist(item.source.name)
-                    .build()
-            )
-            .build()
-
-        val startPosMs = if (item.source.sourceType == SourceType.PODCAST && item.resumePositionSec > 0.0) {
-            (item.resumePositionSec * 1000.0).toLong()
-        } else {
-            0L
-        }
-        player.volume = if (fadeMs > 0) 0f else 1f
-        if (startPosMs > 0L) {
-            player.setMediaItem(mediaItem, startPosMs)
-        } else {
-            player.setMediaItem(mediaItem)
-        }
-        player.prepare()
-        player.playWhenReady = true
-        if (fadeMs > 0) {
-            fadeVolume(0f, 1f, fadeMs / 2L)
-        }
-
         val currentUiState = when {
-            !player.playWhenReady -> UiStreamState.PAUSED
-            player.playbackState == Player.STATE_READY -> UiStreamState.PLAYING
+            !activeDeck.playWhenReady -> UiStreamState.PAUSED
+            activeDeck.playbackState == Player.STATE_READY -> UiStreamState.PLAYING
             else -> UiStreamState.CONNECTING
         }
         _uiState.value = PlaybackUiState(
@@ -923,21 +1318,6 @@ class PlaybackEngine(
             elapsedSec = item.resumePositionSec,
             durationSec = item.durationSec,
         )
-        refreshUpcoming()
-    }
-
-    private suspend fun fadeVolume(from: Float, to: Float, durationMs: Long) {
-        if (durationMs <= 20L) {
-            player.volume = to
-            return
-        }
-        val steps = 8
-        val stepDelay = (durationMs / steps).coerceAtLeast(10L)
-        for (i in 1..steps) {
-            val frac = i.toFloat() / steps.toFloat()
-            player.volume = from + (to - from) * frac
-            delay(stepDelay)
-        }
     }
 
     private suspend fun resolvePlayableUri(item: PlaybackItem): Uri? {

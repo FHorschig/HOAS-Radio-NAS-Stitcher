@@ -10,8 +10,8 @@ from app.proc_utils import AsyncProcess, cancel_task, drain_stderr, kill_proc
 
 LOGGER = logging.getLogger(__name__)
 LIVE_MAX_BUFFER_BYTES = CHUNK_BYTES * 20
-FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 8
-READ_SIZE = 4096
+FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 30
+READ_SIZE = CHUNK_BYTES
 
 SubprocessFactory = Callable[[list[str], bool], Awaitable[AsyncProcess]]
 
@@ -82,14 +82,28 @@ class InputWorker:
         return self.status.eof
 
     @property
+    def buffered_bytes(self) -> int:
+        """Return complete frame-aligned PCM bytes currently buffered."""
+        return len(self._buf) - (len(self._buf) % FRAME_BYTES)
+
+    @property
+    def is_drained(self) -> bool:
+        """Return True once EOF is reached and buffered PCM is empty."""
+        return self.status.eof and self.buffered_bytes == 0
+
+    @property
     def clean_eof(self) -> bool:
         """Return True if decoder exited cleanly after producing PCM."""
         return self.status.clean_eof
 
+    def ready_for_tick(self, min_bytes: int = CHUNK_BYTES) -> bool:
+        """Return True when buffered PCM or EOF tail audio is ready."""
+        avail = self.buffered_bytes
+        return avail >= min_bytes or (self.status.eof and avail > 0)
+
     def pop_pcm(self, num_bytes: int = CHUNK_BYTES) -> bytes:
         """Pop up to num_bytes of frame-aligned PCM from the worker buffer."""
-        avail = len(self._buf) - (len(self._buf) % FRAME_BYTES)
-        take = min(avail, num_bytes)
+        take = min(self.buffered_bytes, num_bytes)
         if take <= 0:
             return b""
         chunk = bytes(self._buf[:take])
@@ -104,9 +118,10 @@ class InputWorker:
         return (self._mono() - self.status.last_pcm_at) >= watchdog_sec
 
     async def stop(self) -> None:
-        """Cancel reader tasks and terminate subprocess cleanly."""
+        """Cancel readers, clear buffer, and terminate subprocess."""
         self._space_event.set()
         self.status.eof = True
+        self._buf.clear()
         for task in self._tasks:
             await cancel_task(task)
         await kill_proc(self.proc)

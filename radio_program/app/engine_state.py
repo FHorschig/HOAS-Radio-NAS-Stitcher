@@ -128,3 +128,4 @@ class CrossfadeState:
     outgoing: InputWorker
     total_frames: int
     offset_frames: int = 0
+    started: bool = False
