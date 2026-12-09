@@ -1,9 +1,9 @@
 {
-  "versionCode": 19,
-  "versionName": "1.2.0",
-  "apkFile": "RadioProgram-v1.2.0-debug.apk",
-  "sha256": "e7e1c6867ba56b2d800203f16a20e0be19e3998836f94d51b7a6b2c02ac2997e",
-  "sizeBytes": 35000037,
-  "commit": "b9ffa6b",
-  "notes": "Adds dedicated Settings screen for configuring global fading and same-source song fading (0-5000 ms), enforces zero fading on podcasts, and persists settings in SQLite and JSON export/import."
+  "versionCode": 20,
+  "versionName": "1.3.0",
+  "apkFile": "RadioProgram-v1.3.0-debug.apk",
+  "sha256": "1cd1658bffe335bb588a3d8772dac026680daaff8d91aef0288d16abaf3b9282",
+  "sizeBytes": 35063193,
+  "commit": "481c358",
+  "notes": "Resolves all 21 backlog findings: pre-trigger abort/pause recovery, gapless EOF tail preservation, DB cache & v1 fade migration, Settings/Editor navigation cleanup, and scoped program/sources exports."
 }
