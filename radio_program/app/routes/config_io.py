@@ -31,6 +31,8 @@ def _import_sync(db_path: str, text: str) -> ConfigImportResponse:
         sources_created=int(res.sources_created),
         sources_deduplicated=int(res.sources_deduplicated),
         sources_skipped_local=int(res.sources_skipped_local),
+        contents_created=int(res.contents_created),
+        contents_deduplicated=int(res.contents_deduplicated),
         programs_created=int(res.programs_created),
         programs_updated=int(res.programs_updated),
         slots_skipped=int(res.slots_skipped),

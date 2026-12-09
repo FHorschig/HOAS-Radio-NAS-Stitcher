@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.core_bridge import rc_filter_music_files
 from app.media_metadata import MediaMetadataCache
 from app.media_roots import MediaRoots, ensure_media_roots
 from app.models import Source, SourceTestRequest
@@ -14,7 +15,11 @@ from app.models_api import (
     SourceTestResponse,
 )
 from app.proc_utils import USER_AGENT
-from app.scheduler import EpisodeInfo, filter_podcast_episodes
+from app.scheduler import (
+    EpisodeInfo,
+    filter_content_episodes,
+    filter_podcast_episodes,
+)
 from app.sources_cache import NasScanCache
 from app.sources_media import (
     ProbeFn,
@@ -111,6 +116,19 @@ class SourceResolver:
             bypass_cache=bypass_cache,
         )
 
+    async def list_source_files(
+        self,
+        source: Source,
+        bypass_cache: bool = False,
+    ) -> list[str]:
+        """Scan NAS files for a file Source or filtered Music Content."""
+        files = await self.list_nas_files(
+            source.path or "", bypass_cache=bypass_cache
+        )
+        if source.parent_source_id and source.content_config is not None:
+            return rc_filter_music_files(files, source.content_config)
+        return files
+
     def warm_nas_cache(self, rel_paths: list[str]) -> None:
         """Warm NAS scan cache in the background without blocking startup."""
         self.nas_cache.warm_paths(rel_paths)
@@ -148,15 +166,9 @@ class SourceResolver:
         now: datetime,
         bypass_cache: bool = False,
     ) -> list[EpisodeInfo]:
-        """Fetch RSS episodes and apply source age filter and ordering."""
+        """Fetch RSS episodes and apply source or content episode filtering."""
         episodes = await self.rss.fetch(source.url, bypass_cache=bypass_cache)
-        return filter_podcast_episodes(
-            episodes,
-            source.podcast_age_filter,
-            source.podcast_order,
-            played_guids,
-            now,
-        )
+        return filter_content_episodes(episodes, source, played_guids, now)
 
     async def test_source(
         self,

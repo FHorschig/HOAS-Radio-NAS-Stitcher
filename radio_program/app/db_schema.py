@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS sources (
                                'all', 'today', 'this_week',
                                'this_month', 'this_year'
                            )),
+    parent_source_id   TEXT REFERENCES sources(id) ON DELETE RESTRICT,
+    content_config     TEXT,
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL
 );

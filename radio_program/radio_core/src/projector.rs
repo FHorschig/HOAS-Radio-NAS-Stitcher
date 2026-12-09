@@ -3,8 +3,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, FixedOffset};
 
+use crate::content_rules::{
+    earliest_dt, is_radio_content_playable_at, next_higher_radio_window_start,
+    next_radio_window_start_at, radio_window_of,
+};
 use crate::models::{
-    ActiveSnapshot, ProgramDetail, ProjectionData, ProjectionResult, SlotCandidate,
+    ActiveSnapshot, ProgramDetail, ProjectionData, ProjectionResult, SelectionMode, SlotCandidate,
     SlotInstanceKey, SlotMatch, SourceType, UpcomingEntry,
 };
 use crate::projector_emit::{
@@ -15,6 +19,23 @@ use crate::scheduler::{active_slot_matches_at, parse_dt};
 use crate::selector::TrackQueueManager;
 
 const MAX_SIM_STEPS_FACTOR: usize = 4;
+
+fn next_slot_radio_window_before_end(
+    data: &ProjectionData,
+    slot_match: &SlotMatch,
+    after: DateTime<FixedOffset>,
+) -> Option<DateTime<FixedOffset>> {
+    let win_end = parse_dt(&slot_match.window_end)?;
+    slot_match
+        .slot
+        .source_ids
+        .iter()
+        .filter_map(|sid| data.sources.get(sid))
+        .filter_map(radio_window_of)
+        .filter_map(|w| next_radio_window_start_at(w, after))
+        .filter(|dt| *dt < win_end)
+        .min()
+}
 
 fn step_slot(
     program: &ProgramDetail,
@@ -33,12 +54,29 @@ fn step_slot(
         .collect();
     let Some(chosen) = picker.choose_slot_candidate(program.id.clone(), slot_match.clone(), cands)
     else {
+        if let Some(next_open) = next_slot_radio_window_before_end(data, slot_match, state.cursor) {
+            let lim = earliest_dt(
+                next_interrupt_time(&program.slots, state.cursor, slot_match, &state.skipped),
+                Some(next_open),
+            );
+            return step_default_bounded(program, data, overrun_cap_sec, state, lim);
+        }
         state
             .skipped
             .insert((slot_match.slot.id.clone(), slot_match.window_start.clone()));
         return true;
     };
-    let boundary = next_interrupt_time(&program.slots, state.cursor, slot_match, &state.skipped);
+    let mut boundary =
+        next_interrupt_time(&program.slots, state.cursor, slot_match, &state.skipped);
+    if slot_match.slot.selection_mode == SelectionMode::Queue {
+        let higher = next_higher_radio_window_start(
+            &data.sources,
+            &slot_match.slot.source_ids,
+            Some(&chosen.source.id),
+            state.cursor,
+        );
+        boundary = earliest_dt(boundary, higher);
+    }
     match chosen.source.source_type {
         SourceType::File => emit_file(
             state,
@@ -95,20 +133,28 @@ fn try_emit_bg(
                 None => false,
             }
         }
-        SourceType::Radio => emit_radio(state, src, None, on_fb, boundary),
+        SourceType::Radio => {
+            if !is_radio_content_playable_at(src, state.cursor) {
+                return false;
+            }
+            emit_radio(state, src, None, on_fb, boundary)
+        }
     }
 }
 
-fn step_default(
+fn step_default_bounded(
     program: &ProgramDetail,
     data: &ProjectionData,
     overrun_cap_sec: f64,
     state: &mut SimState,
+    base_boundary: Option<DateTime<FixedOffset>>,
 ) -> bool {
-    let boundary = next_any_slot_start(&program.slots, state.cursor, &state.skipped);
     let source_ids = program.effective_source_ids();
     for (idx, src_id) in source_ids.iter().enumerate() {
         let on_fb = idx > 0;
+        let higher =
+            next_higher_radio_window_start(&data.sources, &source_ids, Some(src_id), state.cursor);
+        let eff_boundary = earliest_dt(base_boundary, higher);
         if try_emit_bg(
             program,
             data,
@@ -116,7 +162,7 @@ fn step_default(
             state,
             src_id,
             on_fb,
-            boundary,
+            eff_boundary,
         ) {
             return state
                 .items
@@ -126,6 +172,16 @@ fn step_default(
         }
     }
     false
+}
+
+fn step_default(
+    program: &ProgramDetail,
+    data: &ProjectionData,
+    overrun_cap_sec: f64,
+    state: &mut SimState,
+) -> bool {
+    let boundary = next_any_slot_start(&program.slots, state.cursor, &state.skipped);
+    step_default_bounded(program, data, overrun_cap_sec, state, boundary)
 }
 
 pub fn project_upcoming_inner(
@@ -246,6 +302,8 @@ mod tests {
             path: Some(String::new()),
             podcast_order: PodcastOrder::NewestFirst,
             podcast_age_filter: PodcastAgeFilter::All,
+            parent_source_id: None,
+            content_config: None,
             created_at: "2026-01-01T00:00:00+00:00".into(),
             updated_at: "2026-01-01T00:00:00+00:00".into(),
         }
@@ -447,5 +505,73 @@ mod tests {
         assert_eq!(res.items.len(), 1);
         assert_eq!(res.items[0].source_id, "rad");
         assert!(res.items[0].on_fallback);
+    }
+
+    #[test]
+    fn projects_timed_radio_content_window_clamping_and_return() {
+        use crate::models::{ContentConfig, RadioTimeWindow};
+        let mut news = mk_source("br3_news", SourceType::Radio);
+        news.parent_source_id = Some("br3_live".into());
+        news.content_config = Some(ContentConfig {
+            radio_window: Some(RadioTimeWindow {
+                start_minute: 7 * 60,
+                end_minute: 7 * 60 + 10,
+                repeat_hourly: true,
+                repeat_until_minute: Some(19 * 60),
+                weekdays: vec![0, 1, 2, 3, 4],
+            }),
+            ..ContentConfig::default()
+        });
+        let bg = mk_source("bg_radio", SourceType::Radio);
+        let prog = ProgramDetail {
+            id: "p1".into(),
+            name: "Timed News".into(),
+            default_source_id: "br3_news".into(),
+            fallback_source_id: "bg_radio".into(),
+            source_ids: vec!["br3_news".into(), "bg_radio".into()],
+            crossfade_ms: 500,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+            slots: vec![],
+        };
+        let picker = Arc::new(TrackQueueManager::new(Some(1)));
+        let data = ProjectionData {
+            sources: HashMap::from([("br3_news".into(), news), ("bg_radio".into(), bg)]),
+            peeked_decks: HashMap::new(),
+            durations: HashMap::new(),
+            episodes_by_source: HashMap::new(),
+            played_guids: HashMap::new(),
+        };
+        let res = project_upcoming(
+            prog,
+            picker,
+            data,
+            "2026-04-06T06:55:00+02:00".into(),
+            4,
+            vec![],
+            None,
+            1800.0,
+        );
+        assert_eq!(res.items.len(), 4);
+        // 06:55-07:00 bg_radio -> 07:00-07:10 br3_news -> 07:10-08:00 bg_radio -> 08:00-08:10 br3_news
+        assert_eq!(res.items[0].source_id, "bg_radio");
+        assert!(res.items[0]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T07:00:00"));
+        assert_eq!(res.items[1].source_id, "br3_news");
+        assert!(res.items[1]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T07:10:00"));
+        assert_eq!(res.items[2].source_id, "bg_radio");
+        assert!(res.items[2]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:00:00"));
+        assert_eq!(res.items[3].source_id, "br3_news");
     }
 }

@@ -3,12 +3,17 @@ use std::path::Path;
 
 use chrono::{DateTime, Duration, FixedOffset};
 
+use crate::content_rules::{
+    earliest_dt, effective_episodes_for_source, filter_content_episodes_at, history_source_id,
+    is_radio_content_playable_at, next_higher_radio_window_start, radio_window_active_end_at,
+    radio_window_of,
+};
 use crate::models::{
-    ActiveSnapshot, EpisodeInfo, ProgramDetail, ProjectionData, SlotCandidate, SlotMatch, Source,
-    SourceType, UpcomingEntry,
+    ActiveSnapshot, EpisodeInfo, ProgramDetail, ProjectionData, SelectionMode, SlotCandidate,
+    SlotMatch, Source, SourceType, UpcomingEntry,
 };
 use crate::projector_time::{next_any_slot_start, next_interrupt_time, next_preempt_start};
-use crate::scheduler::{filter_episodes_at, format_dt, parse_dt};
+use crate::scheduler::{format_dt, parse_dt};
 
 pub const DEFAULT_TRACK_DURATION_SEC: f64 = 210.0;
 pub const DEFAULT_PODCAST_DURATION_SEC: f64 = 900.0;
@@ -132,7 +137,7 @@ fn active_podcast_slot_end(
     if let Some(ref ep) = snap.episode {
         state
             .played_guids
-            .entry(snap.source.id.clone())
+            .entry(history_source_id(&snap.source).to_string())
             .or_default()
             .insert(ep.guid.clone());
     }
@@ -189,23 +194,54 @@ pub fn build_active_entry(
                 total_dur,
             )
         } else {
-            let boundary = next_any_slot_start(&program.slots, now, &state.skipped);
+            let eff_ids = program.effective_source_ids();
+            let boundary = earliest_dt(
+                next_any_slot_start(&program.slots, now, &state.skipped),
+                next_higher_radio_window_start(&data.sources, &eff_ids, Some(&snap.source.id), now),
+            );
             let rem = (total_dur.unwrap_or(DEFAULT_PODCAST_DURATION_SEC) - snap.elapsed_sec)
                 .max(MIN_REMAINING_SEC);
             let (end, trunc) = clamp_end(add_secs(now, rem), boundary);
             (Some(end), trunc)
         }
     } else {
-        let boundary = match snap.slot_match.as_ref() {
+        let base_boundary = match snap.slot_match.as_ref() {
             Some(m) => {
                 if parse_dt(&m.window_end).map(|we| now >= we).unwrap_or(false) {
                     Some(add_secs(now, MIN_REMAINING_SEC))
                 } else {
-                    next_interrupt_time(&program.slots, now, m, &state.skipped)
+                    let b = next_interrupt_time(&program.slots, now, m, &state.skipped);
+                    if m.slot.selection_mode == SelectionMode::Queue {
+                        earliest_dt(
+                            b,
+                            next_higher_radio_window_start(
+                                &data.sources,
+                                &m.slot.source_ids,
+                                Some(&snap.source.id),
+                                now,
+                            ),
+                        )
+                    } else {
+                        b
+                    }
                 }
             }
-            None => next_any_slot_start(&program.slots, now, &state.skipped),
+            None => {
+                let eff_ids = program.effective_source_ids();
+                earliest_dt(
+                    next_any_slot_start(&program.slots, now, &state.skipped),
+                    next_higher_radio_window_start(
+                        &data.sources,
+                        &eff_ids,
+                        Some(&snap.source.id),
+                        now,
+                    ),
+                )
+            }
         };
+        let radio_end =
+            radio_window_of(&snap.source).and_then(|w| radio_window_active_end_at(w, now));
+        let boundary = earliest_dt(base_boundary, radio_end);
         match total_dur {
             None => (boundary, false),
             Some(d) => {
@@ -247,22 +283,15 @@ pub fn eval_sim_source(data: &ProjectionData, state: &SimState, src: &Source) ->
             }
         }
         SourceType::Podcast => {
-            let eps = data
-                .episodes_by_source
-                .get(&src.id)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let eps = effective_episodes_for_source(src, &data.episodes_by_source);
             let empty_set = HashSet::new();
-            let played = state.played_guids.get(&src.id).unwrap_or(&empty_set);
-            let first = filter_episodes_at(
-                eps,
-                &src.podcast_age_filter,
-                &src.podcast_order,
-                played,
-                state.cursor,
-            )
-            .into_iter()
-            .next();
+            let played = state
+                .played_guids
+                .get(history_source_id(src))
+                .unwrap_or(&empty_set);
+            let first = filter_content_episodes_at(eps, src, played, state.cursor)
+                .into_iter()
+                .next();
             SlotCandidate {
                 source: src.clone(),
                 playable: first.is_some(),
@@ -271,7 +300,7 @@ pub fn eval_sim_source(data: &ProjectionData, state: &SimState, src: &Source) ->
         }
         SourceType::Radio => SlotCandidate {
             source: src.clone(),
-            playable: true,
+            playable: is_radio_content_playable_at(src, state.cursor),
             episode: None,
         },
     }
@@ -330,14 +359,17 @@ pub fn emit_podcast(
 ) -> bool {
     state
         .played_guids
-        .entry(source.id.clone())
+        .entry(history_source_id(source).to_string())
         .or_default()
         .insert(ep.guid.clone());
     let (dur, estimated) = episode_duration(ep);
     let nat_end = add_secs(state.cursor, dur);
     let (ends_at, truncated) = if let Some(m) = slot_match {
         if !m.slot.end_on_episode_conclude {
-            let lim = next_interrupt_time(&program.slots, state.cursor, m, &state.skipped);
+            let lim = earliest_dt(
+                next_interrupt_time(&program.slots, state.cursor, m, &state.skipped),
+                boundary,
+            );
             clamp_end(nat_end, lim)
         } else if let Some(pre) =
             next_preempt_start(&program.slots, state.cursor, m, &state.skipped)
@@ -387,14 +419,16 @@ pub fn emit_radio(
     on_fallback: bool,
     ends_at: Option<DateTime<FixedOffset>>,
 ) -> bool {
-    if let Some(e) = ends_at {
+    let win_end = radio_window_of(source).and_then(|w| radio_window_active_end_at(w, state.cursor));
+    let eff_end = earliest_dt(ends_at, win_end);
+    if let Some(e) = eff_end {
         if e <= state.cursor {
             return false;
         }
     }
     let entry = build_entry(EntrySpec {
         starts_at: state.cursor,
-        ends_at,
+        ends_at: eff_end,
         source,
         slot_match,
         on_fallback,
@@ -403,7 +437,7 @@ pub fn emit_radio(
         truncated: false,
     });
     state.items.push(entry);
-    if let Some(e) = ends_at {
+    if let Some(e) = eff_end {
         state.cursor = e;
     }
     true

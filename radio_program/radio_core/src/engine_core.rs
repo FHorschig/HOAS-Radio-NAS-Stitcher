@@ -1,6 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use crate::content_rules::{
+    effective_episodes_for_source, effective_files_for_source, effective_source_error,
+    filter_content_episodes_at, history_source_id, is_radio_content_playable_at,
+    next_radio_window_start_at, radio_window_of,
+};
 use crate::db::RadioDb;
 use crate::engine_resolve::{
     build_item_for_candidate, resolve_default_or_fallback, resolve_slot_fallback,
@@ -10,11 +15,12 @@ use crate::error::CoreError;
 use crate::models::{
     ActiveSnapshot, EpisodeInfo, FileMetadataRow, NextPlayDecision, ProgramCreateInput,
     ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList, ProjectionData,
-    ProjectionResult, SlotCandidate, SlotInstanceKey, SlotMatch, Source, SourceInput, SourceType,
+    ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch, Source,
+    SourceInput, SourceType,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
-use crate::scheduler::{active_slot_matches_at, filter_episodes_at, parse_dt};
+use crate::scheduler::{active_slot_matches_at, parse_dt};
 use crate::selector::TrackQueueManager;
 
 const DEFAULT_OVERRUN_CAP_SEC: f64 = 1800.0;
@@ -71,6 +77,17 @@ impl RadioCore {
 
     pub fn list_sources(&self) -> Result<Vec<Source>, CoreError> {
         self.db.list_sources()
+    }
+
+    pub fn list_root_sources(&self) -> Result<Vec<Source>, CoreError> {
+        self.db.list_root_sources()
+    }
+
+    pub fn list_contents(
+        &self,
+        parent_source_id: Option<String>,
+    ) -> Result<Vec<Source>, CoreError> {
+        self.db.list_contents(parent_source_id)
     }
 
     pub fn get_source(&self, source_id: String) -> Result<Option<Source>, CoreError> {
@@ -316,20 +333,60 @@ impl RadioCore {
         program_id: String,
         active_slot_id: Option<String>,
         active_window_start: Option<String>,
+        active_source_id: Option<String>,
         now_iso: String,
     ) -> Result<bool, CoreError> {
         let program = self.db.get_program(program_id.clone())?;
         let Some(now) = parse_dt(&now_iso) else {
             return Ok(false);
         };
-        let rt = self.runtime.lock().unwrap();
-        let empty = HashSet::new();
-        let skipped = rt.skipped_slots.get(&program_id).unwrap_or(&empty);
-        let matches = active_slot_matches_at(&program.slots, now, skipped);
-        let top_key = matches
-            .first()
-            .map(|m| (m.slot.id.clone(), m.window_start.clone()));
-        Ok(top_key != active_slot_id.zip(active_window_start))
+        let (skipped, failed) = {
+            let rt = self.runtime.lock().unwrap();
+            (
+                rt.skipped_slots
+                    .get(&program_id)
+                    .cloned()
+                    .unwrap_or_default(),
+                rt.failed_sources.clone(),
+            )
+        };
+        let matches = active_slot_matches_at(&program.slots, now, &skipped);
+        let top_match = matches.first();
+        let top_key = top_match.map(|m| (m.slot.id.clone(), m.window_start.clone()));
+        if top_key != active_slot_id.zip(active_window_start) {
+            return Ok(true);
+        }
+        let Some(cur_sid) = active_source_id else {
+            return Ok(false);
+        };
+        let sources = source_map(&self.db)?;
+        if let Some(cur_src) = sources.get(&cur_sid) {
+            if cur_src.source_type == SourceType::Radio
+                && !is_radio_content_playable_at(cur_src, now)
+            {
+                return Ok(true);
+            }
+        }
+        let check_list: Vec<String> = match top_match {
+            Some(m) if m.slot.selection_mode == SelectionMode::Queue => m.slot.source_ids.clone(),
+            Some(_) => Vec::new(),
+            None => program.effective_source_ids(),
+        };
+        let cur_pos = check_list
+            .iter()
+            .position(|sid| sid == &cur_sid)
+            .unwrap_or(check_list.len());
+        for sid in &check_list[..cur_pos] {
+            if failed.contains(sid) {
+                continue;
+            }
+            if let Some(src) = sources.get(sid) {
+                if radio_window_of(src).is_some() && is_radio_content_playable_at(src, now) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub fn resolve_next_item(
@@ -423,20 +480,29 @@ impl RadioCore {
         })?;
         let need = (limit as usize).max(1) + 5;
         let mut peeked_decks = HashMap::new();
-        for (sid, files) in &files_by_source {
-            let peeked =
-                self.picker
-                    .peek(program.id.clone(), sid.clone(), files.clone(), need as u32);
-            peeked_decks.insert(sid.clone(), peeked);
+        for src in sources.values() {
+            if src.source_type == SourceType::File {
+                let eff_files = effective_files_for_source(src, &files_by_source);
+                if !eff_files.is_empty() {
+                    let peeked = self.picker.peek(
+                        program.id.clone(),
+                        src.id.clone(),
+                        eff_files,
+                        need as u32,
+                    );
+                    peeked_decks.insert(src.id.clone(), peeked);
+                }
+            }
         }
         let mut played_guids = HashMap::new();
         for src in sources.values() {
             if src.source_type == SourceType::Podcast {
-                let guids = self
-                    .db
-                    .get_played_guids(program.id.clone(), src.id.clone())
-                    .unwrap_or_default();
-                played_guids.insert(src.id.clone(), guids);
+                let hist_sid = history_source_id(src).to_string();
+                played_guids.entry(hist_sid.clone()).or_insert_with(|| {
+                    self.db
+                        .get_played_guids(program.id.clone(), hist_sid)
+                        .unwrap_or_default()
+                });
             }
         }
         let data = ProjectionData {
@@ -622,8 +688,10 @@ impl RadioCore {
     ) -> NextPlayDecision {
         let mut candidates: Vec<SlotCandidate> = Vec::new();
         let mut had_error = false;
+        let mut has_deferred_radio_window = false;
         let mut err_code: Option<String> = None;
         let mut err_detail: Option<String> = None;
+        let slot_win_end = parse_dt(&m.window_end);
 
         for sid in &m.slot.source_ids {
             if failed.contains(sid) {
@@ -635,7 +703,7 @@ impl RadioCore {
                 err_code = Some("source_not_found".into());
                 continue;
             };
-            if let Some(detail) = env.source_errors.get(sid) {
+            if let Some(detail) = effective_source_error(src, env.source_errors) {
                 had_error = true;
                 err_code = Some("rss_fetch_failed".into());
                 err_detail = Some(detail.clone());
@@ -643,24 +711,15 @@ impl RadioCore {
             }
             match src.source_type {
                 SourceType::Podcast => {
+                    let hist_sid = history_source_id(src).to_string();
                     let played: HashSet<String> = self
                         .db
-                        .get_played_guids(program.id.clone(), src.id.clone())
+                        .get_played_guids(program.id.clone(), hist_sid)
                         .unwrap_or_default()
                         .into_iter()
                         .collect();
-                    let raw_eps = env
-                        .episodes_by_source
-                        .get(&src.id)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
-                    let eligible = filter_episodes_at(
-                        raw_eps,
-                        &src.podcast_age_filter,
-                        &src.podcast_order,
-                        &played,
-                        now_dt,
-                    );
+                    let raw_eps = effective_episodes_for_source(src, env.episodes_by_source);
+                    let eligible = filter_content_episodes_at(raw_eps, src, &played, now_dt);
                     if let Some(top) = eligible.into_iter().next() {
                         candidates.push(SlotCandidate {
                             source: src.clone(),
@@ -670,11 +729,7 @@ impl RadioCore {
                     }
                 }
                 SourceType::File => {
-                    let files = env
-                        .files_by_source
-                        .get(&src.id)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
+                    let files = effective_files_for_source(src, env.files_by_source);
                     if files.is_empty() {
                         had_error = true;
                         err_code = Some("nas_empty".into());
@@ -687,11 +742,22 @@ impl RadioCore {
                         });
                     }
                 }
-                SourceType::Radio => candidates.push(SlotCandidate {
-                    source: src.clone(),
-                    playable: true,
-                    episode: None,
-                }),
+                SourceType::Radio => {
+                    if is_radio_content_playable_at(src, now_dt) {
+                        candidates.push(SlotCandidate {
+                            source: src.clone(),
+                            playable: true,
+                            episode: None,
+                        });
+                    } else if let (Some(win), Some(we)) = (radio_window_of(src), slot_win_end) {
+                        if next_radio_window_start_at(win, now_dt)
+                            .map(|next| next < we)
+                            .unwrap_or(false)
+                        {
+                            has_deferred_radio_window = true;
+                        }
+                    }
+                }
             }
         }
 
@@ -729,6 +795,31 @@ impl RadioCore {
         }
 
         if !had_error {
+            if has_deferred_radio_window {
+                let mut def = if allow_fallback {
+                    resolve_default_or_fallback(
+                        &self.db,
+                        &self.picker,
+                        program,
+                        &HashSet::new(),
+                        now_dt,
+                        env,
+                    )
+                } else {
+                    NextPlayDecision {
+                        item: None,
+                        completed_slot_key: None,
+                        status_note_code: None,
+                        error_code: None,
+                        error_detail: None,
+                    }
+                };
+                if let Some(ref mut item) = def.item {
+                    item.slot_match = Some(m.clone());
+                }
+                def.status_note_code = Some("outside_window".into());
+                return def;
+            }
             let key = SlotInstanceKey {
                 slot_id: m.slot.id.clone(),
                 window_start: m.window_start.clone(),
@@ -972,6 +1063,7 @@ mod tests {
                 "standardprogramm".into(),
                 None,
                 None,
+                Some("br3_live".into()),
                 "2026-04-06T09:05:00+02:00".into(),
             )
             .unwrap());
@@ -1108,6 +1200,7 @@ mod tests {
                 "standardprogramm".into(),
                 Some(sm.slot.id.clone()),
                 Some(sm.window_start.clone()),
+                Some("nas_default".into()),
                 "2026-04-06T09:06:00+02:00".into(),
             )
             .unwrap());
@@ -1116,6 +1209,7 @@ mod tests {
                 "standardprogramm".into(),
                 Some(sm.slot.id),
                 Some(sm.window_start),
+                Some("nas_default".into()),
                 "2026-04-06T09:31:00+02:00".into(),
             )
             .unwrap());
@@ -1217,6 +1311,140 @@ mod tests {
             .unwrap();
         assert_eq!(rec.source.id, "nas_default");
         assert!(!rec.on_fallback);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn radio_content_window_switches_live_and_music_content_filters_tracks() {
+        use crate::models::{ContentConfig, PodcastAgeFilter, PodcastOrder, RadioTimeWindow};
+        let (path, core) = temp_core("content_engine");
+        let news = core
+            .create_source(SourceInput {
+                name: "Bayern 3 Nachrichten".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some("br3_live".into()),
+                content_config: Some(ContentConfig {
+                    radio_window: Some(RadioTimeWindow {
+                        start_minute: 7 * 60,
+                        end_minute: 7 * 60 + 10,
+                        repeat_hourly: true,
+                        repeat_until_minute: Some(19 * 60),
+                        weekdays: vec![0, 1, 2, 3, 4],
+                    }),
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        let jazz = core
+            .create_source(SourceInput {
+                name: "Jazz Playlist".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some("nas_default".into()),
+                content_config: Some(ContentConfig {
+                    selected_dirs: vec!["Jazz".into()],
+                    excluded_files: vec!["Jazz/skip.mp3".into()],
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        core.update_program(
+            "standardprogramm".into(),
+            ProgramUpdateInput {
+                name: "Standardprogramm".into(),
+                source_ids: vec![news.id.clone(), jazz.id.clone()],
+                crossfade_ms: 500,
+                slots: vec![],
+            },
+        )
+        .unwrap();
+
+        let files = HashMap::from([(
+            "nas_default".into(),
+            vec![
+                "Jazz/miles.mp3".into(),
+                "Jazz/skip.mp3".into(),
+                "Rock/other.mp3".into(),
+            ],
+        )]);
+
+        // At 06:55, news is outside its window -> cleanly yields to Jazz Playlist (only Jazz/miles.mp3)
+        let before = core
+            .resolve_next_item(
+                "2026-04-06T06:55:00+02:00".into(),
+                files.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        let before_item = before.item.unwrap();
+        assert_eq!(before_item.source.id, jazz.id);
+        assert_eq!(before_item.file_path.as_deref(), Some("Jazz/miles.mp3"));
+        assert_eq!(before.status_note_code.as_deref(), Some("outside_window"));
+        assert!(before.error_code.is_none());
+
+        // Still 06:59 -> no switch yet; at 07:00 -> switch live into news!
+        assert!(!core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                None,
+                None,
+                Some(jazz.id.clone()),
+                "2026-04-06T06:59:00+02:00".into(),
+            )
+            .unwrap());
+        assert!(core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                None,
+                None,
+                Some(jazz.id.clone()),
+                "2026-04-06T07:00:00+02:00".into(),
+            )
+            .unwrap());
+
+        let during = core
+            .resolve_next_item(
+                "2026-04-06T07:02:00+02:00".into(),
+                files,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(during.source.id, news.id);
+        assert!(during.media_target.contains("br3"));
+
+        // At 07:09 news stays active; at 07:10 window ends -> switches back!
+        assert!(!core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                None,
+                None,
+                Some(news.id.clone()),
+                "2026-04-06T07:09:00+02:00".into(),
+            )
+            .unwrap());
+        assert!(core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                None,
+                None,
+                Some(news.id),
+                "2026-04-06T07:10:00+02:00".into(),
+            )
+            .unwrap());
 
         let _ = std::fs::remove_file(path);
     }

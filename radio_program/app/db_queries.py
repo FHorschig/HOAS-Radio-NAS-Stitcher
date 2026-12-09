@@ -2,92 +2,30 @@ import json
 import sqlite3
 import uuid
 
+from app.db_sources import (
+    fetch_source,
+    insert_source,
+    row_to_source,
+    update_source_row,
+)
 from app.errors import ApiError
 from app.models import (
     ProgramDetail,
     ProgramSlot,
     ProgramSlotInput,
     ProgramSummary,
-    Source,
-    SourcePayload,
 )
 
-
-def row_to_source(row: sqlite3.Row) -> Source:
-    """Convert a SQLite sources row into a typed Source model."""
-    return Source(
-        id=str(row["id"]),
-        name=str(row["name"]),
-        type=row["type"],
-        url=row["url"],
-        path=row["path"],
-        podcast_order=row["podcast_order"],
-        podcast_age_filter=row["podcast_age_filter"],
-        created_at=str(row["created_at"]),
-        updated_at=str(row["updated_at"]),
-    )
-
-
-def fetch_source(conn: sqlite3.Connection, source_id: str) -> Source | None:
-    """Return a Source by ID or None if missing."""
-    row = conn.execute(
-        "SELECT * FROM sources WHERE id = ?",
-        (source_id,),
-    ).fetchone()
-    return row_to_source(row) if row is not None else None
-
-
-def insert_source(
-    conn: sqlite3.Connection,
-    payload: SourcePayload,
-    now_iso: str,
-) -> Source:
-    """Insert a new source row and return the persisted model."""
-    source_id = str(uuid.uuid4())
-    conn.execute(
-        "INSERT INTO sources (id, name, type, url, path, podcast_order, "
-        "podcast_age_filter, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            source_id,
-            payload.name,
-            payload.type,
-            payload.url,
-            payload.path,
-            payload.podcast_order,
-            payload.podcast_age_filter,
-            now_iso,
-            now_iso,
-        ),
-    )
-    return fetch_source(conn, source_id)  # type: ignore[return-value]
-
-
-def update_source_row(
-    conn: sqlite3.Connection,
-    source_id: str,
-    payload: SourcePayload,
-    now_iso: str,
-) -> Source:
-    """Update an existing source row or raise 404 ApiError."""
-    cur = conn.execute(
-        "UPDATE sources SET name = ?, type = ?, url = ?, path = ?, "
-        "podcast_order = ?, podcast_age_filter = ?, updated_at = ? "
-        "WHERE id = ?",
-        (
-            payload.name,
-            payload.type,
-            payload.url,
-            payload.path,
-            payload.podcast_order,
-            payload.podcast_age_filter,
-            now_iso,
-            source_id,
-        ),
-    )
-    if cur.rowcount == 0:
-        raise ApiError(404, "source_not_found")
-    return fetch_source(conn, source_id)  # type: ignore[return-value]
+__all__ = [
+    "ensure_sources_exist",
+    "fetch_program_detail",
+    "fetch_program_summaries",
+    "fetch_source",
+    "insert_source",
+    "replace_program_slots",
+    "row_to_source",
+    "update_source_row",
+]
 
 
 def ensure_sources_exist(

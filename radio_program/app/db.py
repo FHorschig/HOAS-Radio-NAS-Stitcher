@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, TypeVar
 
-from app import db_programs, db_queries, db_schema
+from app import db_programs, db_queries, db_schema, db_sources
 from app.db_history import HistoryStore
 from app.db_metadata import FileMetadataStore
 from app.errors import ApiError
@@ -66,9 +66,8 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(db_schema.SCHEMA_SQL)
-            db_programs.seed_if_empty(conn, now)
-            db_programs.backfill_seed_urls(conn, now)
-            db_programs.backfill_program_sources(conn)
+            db_sources.migrate_source_content_columns(conn)
+            db_programs.bootstrap_schema(conn, now)
 
     async def run(self, fn: Callable[..., T], *args: object) -> T:
         """Execute a synchronous DB method off the asyncio event loop."""
@@ -117,15 +116,24 @@ class Database:
         return program
 
     def list_sources(self) -> list[Source]:
-        """Return all saved audio sources."""
+        """Return all saved audio sources and content items."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM sources ORDER BY created_at ASC, name ASC"
-            ).fetchall()
-        return [db_queries.row_to_source(row) for row in rows]
+            return db_sources.list_all_sources(conn)
+
+    def list_root_sources(self) -> list[Source]:
+        """Return only root audio sources."""
+        with self._connect() as conn:
+            return db_sources.list_root_sources(conn)
+
+    def list_contents(
+        self, parent_source_id: str | None = None
+    ) -> list[Source]:
+        """Return content subsets, optionally filtered by parent source."""
+        with self._connect() as conn:
+            return db_sources.list_contents(conn, parent_source_id)
 
     def get_source(self, source_id: str) -> Source | None:
-        """Return a source by ID or None."""
+        """Return a source or content item by ID or None."""
         with self._connect() as conn:
             return db_queries.fetch_source(conn, source_id)
 

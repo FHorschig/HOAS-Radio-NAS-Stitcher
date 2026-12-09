@@ -2,6 +2,11 @@ import importlib
 from datetime import datetime, tzinfo
 from typing import Any, Literal, cast
 
+from app.content_helpers import (
+    ContentConfig,
+    PodcastContentMode,
+    RadioTimeWindow,
+)
 from app.models import (
     PodcastAgeFilter,
     PodcastOrder,
@@ -39,6 +44,10 @@ _MODE_TO_RC: dict[SelectionMode, Any] = {
     "random": rc.SelectionMode.RANDOM,
 }
 _RC_TO_MODE: dict[Any, SelectionMode] = {v: k for k, v in _MODE_TO_RC.items()}
+_POD_MODE_TO_RC: dict[PodcastContentMode, Any] = {
+    "filter": rc.PodcastContentMode.FILTER,
+    "episodes": rc.PodcastContentMode.EPISODES,
+}
 
 
 def parse_iso_dt(raw: str | None, tz: tzinfo | None = None) -> datetime | None:
@@ -69,6 +78,38 @@ def from_rc_mode(val: Any) -> SelectionMode | None:
     return _RC_TO_MODE[val] if val is not None else None
 
 
+def to_rc_radio_window(win: RadioTimeWindow | None) -> Any:
+    """Convert RadioTimeWindow to Rust UniFFI RadioTimeWindow or None."""
+    if win is None:
+        return None
+    return rc.RadioTimeWindow(
+        start_minute=win.start_minute,
+        end_minute=win.end_minute,
+        repeat_hourly=win.repeat_hourly,
+        repeat_until_minute=win.repeat_until_minute,
+        weekdays=list(win.weekdays),
+    )
+
+
+def to_rc_content_config(cfg: ContentConfig | None) -> Any:
+    """Convert ContentConfig to Rust UniFFI ContentConfig or None."""
+    if cfg is None:
+        return None
+    pod_mode = (
+        _POD_MODE_TO_RC[cfg.podcast_mode]
+        if cfg.podcast_mode is not None
+        else None
+    )
+    return rc.ContentConfig(
+        radio_window=to_rc_radio_window(cfg.radio_window),
+        podcast_mode=pod_mode,
+        episode_guids=list(cfg.episode_guids),
+        selected_dirs=list(cfg.selected_dirs),
+        selected_files=list(cfg.selected_files),
+        excluded_files=list(cfg.excluded_files),
+    )
+
+
 def to_rc_source(src: Source) -> Any:
     """Convert Pydantic Source to Rust UniFFI Source record."""
     return rc.Source(
@@ -79,6 +120,8 @@ def to_rc_source(src: Source) -> Any:
         path=src.path,
         podcast_order=_ORDER_TO_RC[src.podcast_order],
         podcast_age_filter=_AGE_TO_RC[src.podcast_age_filter],
+        parent_source_id=src.parent_source_id,
+        content_config=to_rc_content_config(src.content_config),
         created_at=src.created_at,
         updated_at=src.updated_at,
     )
@@ -132,3 +175,54 @@ def from_rc_slot(slot: Any) -> ProgramSlot:
         sort_order=int(slot.sort_order),
         source_ids=[str(s) for s in slot.source_ids],
     )
+
+
+def rc_filter_music_files(
+    files: list[str],
+    config: ContentConfig | None,
+) -> list[str]:
+    """Filter NAS files through Rust filter_music_files when config is set."""
+    if config is None:
+        return list(files)
+    return list(
+        rc.filter_music_files(list(files), to_rc_content_config(config))
+    )
+
+
+def rc_radio_window_active_end(
+    window: RadioTimeWindow,
+    now: datetime,
+) -> datetime | None:
+    """Return active radio window end timestamp via Rust core or None."""
+    raw = rc.radio_window_active_end(
+        to_rc_radio_window(window), now.isoformat()
+    )
+    return parse_iso_dt(raw, now.tzinfo)
+
+
+def rc_next_radio_window_start(
+    window: RadioTimeWindow,
+    after: datetime,
+) -> datetime | None:
+    """Return next upcoming radio window start timestamp via Rust core."""
+    raw = rc.next_radio_window_start(
+        to_rc_radio_window(window), after.isoformat()
+    )
+    return parse_iso_dt(raw, after.tzinfo)
+
+
+def is_radio_content_playable(source: Source, now: datetime) -> bool:
+    """Return True if radio source/content is playable at now."""
+    cfg = source.content_config
+    if source.type != "radio" or cfg is None or cfg.radio_window is None:
+        return True
+    return rc_radio_window_active_end(cfg.radio_window, now) is not None
+
+
+def radio_opens_before(source: Source, now: datetime, end_dt: datetime) -> bool:
+    """Return True if a radio content window opens before end_dt."""
+    cfg = source.content_config
+    if cfg is None or cfg.radio_window is None:
+        return False
+    nxt = rc_next_radio_window_start(cfg.radio_window, now)
+    return nxt is not None and nxt < end_dt

@@ -30,6 +30,8 @@ function buildImportButton(actions) {
             sc: res.sources_created,
             sd: res.sources_deduplicated,
             sl: res.sources_skipped_local,
+            cc: res.contents_created || 0,
+            cd: res.contents_deduplicated || 0,
             pc: res.programs_created,
             pu: res.programs_updated,
           })
@@ -60,6 +62,10 @@ export function renderProgramsView(root, state, actions) {
           onClick: () => triggerDownload(api.exportConfigUrl()),
         }),
         importBtn,
+        el("button", {
+          text: t("content_tab"),
+          onClick: () => actions.goContent(),
+        }),
         el("button", {
           text: t("manage_sources"),
           onClick: () => actions.openSourcesModal(),

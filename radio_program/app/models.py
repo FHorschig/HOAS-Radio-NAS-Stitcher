@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.content_helpers import ContentConfig, validate_weekdays
+
 SourceType = Literal["radio", "file", "podcast"]
 PodcastOrder = Literal["oldest_first", "newest_first"]
 PodcastAgeFilter = Literal[
@@ -30,7 +32,6 @@ def _is_valid_rel_path(path: str | None) -> bool:
 
 MAX_HOURLY_DURATION = 59
 MINUTES_PER_HOUR = 60
-MAX_WEEKDAY = 6
 
 
 def _validate_slot_minutes(
@@ -49,16 +50,6 @@ def _validate_slot_minutes(
         raise ValueError("repeat_hourly slot must fit within one clock hour")
 
 
-def _validate_weekdays(weekdays: list[int]) -> list[int]:
-    """Validate and deduplicate sorted weekday indices (0=Mon..6=Sun)."""
-    if not weekdays:
-        raise ValueError("weekdays must not be empty")
-    unique = sorted(set(weekdays))
-    if any(day < 0 or day > MAX_WEEKDAY for day in unique):
-        raise ValueError("weekdays must be integers between 0 and 6")
-    return unique
-
-
 def _validate_source_fields(
     source_type: SourceType,
     url: str | None,
@@ -72,7 +63,7 @@ def _validate_source_fields(
 
 
 class Source(BaseModel):
-    """Persisted audio source returned by API responses."""
+    """Persisted audio source or content subset returned by API responses."""
 
     id: str
     name: str
@@ -81,24 +72,29 @@ class Source(BaseModel):
     path: str | None = None
     podcast_order: PodcastOrder = "newest_first"
     podcast_age_filter: PodcastAgeFilter = "all"
+    parent_source_id: str | None = None
+    content_config: ContentConfig | None = None
     created_at: str
     updated_at: str
 
 
 class SourcePayload(BaseModel):
-    """Validated input schema for creating or updating a source."""
+    """Validated input schema for creating or updating a source or content."""
 
     name: str = Field(min_length=1, max_length=120)
-    type: SourceType
+    type: SourceType = "radio"
     url: str | None = None
     path: str | None = None
     podcast_order: PodcastOrder = "newest_first"
     podcast_age_filter: PodcastAgeFilter = "all"
+    parent_source_id: str | None = None
+    content_config: ContentConfig | None = None
 
     @model_validator(mode="after")
     def check_source_fields(self) -> "SourcePayload":
-        """Validate type-specific url/path fields."""
-        _validate_source_fields(self.type, self.url, self.path)
+        """Validate type-specific url/path fields for root sources."""
+        if not self.parent_source_id:
+            _validate_source_fields(self.type, self.url, self.path)
         return self
 
 
@@ -135,7 +131,7 @@ class ProgramSlotInput(BaseModel):
             self.end_minute,
             self.repeat_hourly,
         )
-        self.weekdays = _validate_weekdays(self.weekdays)
+        self.weekdays = validate_weekdays(self.weekdays)
         if len(set(self.source_ids)) != len(self.source_ids):
             raise ValueError("source_ids must be unique within a slot")
         return self

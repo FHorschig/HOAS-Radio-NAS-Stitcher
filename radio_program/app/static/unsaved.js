@@ -1,3 +1,4 @@
+import { contentDraftSnapshot } from "./content_summary.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 
@@ -110,6 +111,9 @@ export function isModalDirty(state) {
   }
   if (m.kind === "source_form") {
     return Boolean(m.draft) && sourceDraftSnapshot(m.draft) !== m.baseline;
+  }
+  if (m.kind === "content_form") {
+    return Boolean(m.draft) && contentDraftSnapshot(m.draft) !== m.baseline;
   }
   if (m.kind === "slot") {
     return Boolean(m.draft) && slotDraftSnapshot(m.draft) !== m.baseline;

@@ -142,6 +142,20 @@ def filter_podcast_episodes(
     return [episode_from_rc(ep, now.tzinfo) for ep in res]
 
 
+def filter_content_episodes(
+    episodes: list[EpisodeInfo],
+    source: Source,
+    played_guids: set[str],
+    now: datetime,
+) -> list[EpisodeInfo]:
+    """Filter episodes for a root Source or Podcast Content via Rust core."""
+    rc_eps = [episode_to_rc(ep) for ep in episodes]
+    res = rc.filter_content_episodes(
+        rc_eps, to_rc_source(source), list(played_guids), now.isoformat()
+    )
+    return [episode_from_rc(ep, now.tzinfo) for ep in res]
+
+
 def match_slot(slot: ProgramSlot, now: datetime) -> SlotMatch | None:
     """Return a SlotMatch if slot is enabled and active at now."""
     matches = matching_slots([slot], now)

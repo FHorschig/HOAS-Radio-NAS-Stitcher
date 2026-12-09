@@ -6,18 +6,22 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import uniffi.radio_core.ContentConfig
 import uniffi.radio_core.CoreException
 import uniffi.radio_core.EpisodeInfo
 import uniffi.radio_core.FileMetadataRow
 import uniffi.radio_core.PodcastAgeFilter
+import uniffi.radio_core.PodcastContentMode
 import uniffi.radio_core.PodcastOrder
 import uniffi.radio_core.ProgramCreateInput
 import uniffi.radio_core.ProgramSlotInput
 import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.RadioCore
+import uniffi.radio_core.RadioTimeWindow
 import uniffi.radio_core.SelectionMode
 import uniffi.radio_core.SourceInput
 import uniffi.radio_core.SourceType
+import uniffi.radio_core.filterMusicFiles
 import java.io.File
 
 class RadioCoreEngineTest {
@@ -36,6 +40,8 @@ class RadioCoreEngineTest {
                     path = "content://tree/music",
                     podcastOrder = PodcastOrder.NEWEST_FIRST,
                     podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = null,
+                    contentConfig = null,
                 )
             )
             assertEquals("Test Folder", createdSrc.name)
@@ -278,6 +284,8 @@ class RadioCoreEngineTest {
                     path = "content://com.android.externalstorage/tree/primary%3AMusic",
                     podcastOrder = PodcastOrder.NEWEST_FIRST,
                     podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = null,
+                    contentConfig = null,
                 )
             )
             val radioSrc = coreA.createSource(
@@ -288,6 +296,8 @@ class RadioCoreEngineTest {
                     path = null,
                     podcastOrder = PodcastOrder.NEWEST_FIRST,
                     podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = null,
+                    contentConfig = null,
                 )
             )
             coreA.createProgram(
@@ -362,6 +372,140 @@ class RadioCoreEngineTest {
             assertTrue(secondFb.onFallback)
         } finally {
             dbFile.delete()
+        }
+    }
+
+    @Test
+    fun contentRadioWindowPodcastEpisodesMusicPlaylistAndExportV2WorkViaUniffi() {
+        val dbFileA = File.createTempFile("radio_content_a_", ".db")
+        val dbFileB = File.createTempFile("radio_content_b_", ".db")
+        try {
+            val coreA = RadioCore.open(dbFileA.absolutePath, 9u)
+            val coreB = RadioCore.open(dbFileB.absolutePath, 10u)
+
+            val newsContent = coreA.createSource(
+                SourceInput(
+                    name = "Bayern 3 Nachrichten",
+                    sourceType = SourceType.RADIO,
+                    url = null,
+                    path = null,
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = "br3_live",
+                    contentConfig = ContentConfig(
+                        radioWindow = RadioTimeWindow(
+                            startMinute = 420,
+                            endMinute = 430,
+                            repeatHourly = true,
+                            repeatUntilMinute = 1140,
+                            weekdays = listOf(0, 1, 2, 3, 4, 5, 6),
+                        ),
+                        podcastMode = null,
+                        episodeGuids = emptyList(),
+                        selectedDirs = emptyList(),
+                        selectedFiles = emptyList(),
+                        excludedFiles = emptyList(),
+                    ),
+                )
+            )
+            assertEquals("br3_live", newsContent.parentSourceId)
+            assertNotNull(newsContent.url)
+
+            val podContent = coreA.createSource(
+                SourceInput(
+                    name = "Picked Episodes",
+                    sourceType = SourceType.PODCAST,
+                    url = null,
+                    path = null,
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = "ard_0630",
+                    contentConfig = ContentConfig(
+                        radioWindow = null,
+                        podcastMode = PodcastContentMode.EPISODES,
+                        episodeGuids = listOf("ep-2"),
+                        selectedDirs = emptyList(),
+                        selectedFiles = emptyList(),
+                        excludedFiles = emptyList(),
+                    ),
+                )
+            )
+
+            val musicCfg = ContentConfig(
+                radioWindow = null,
+                podcastMode = null,
+                episodeGuids = emptyList(),
+                selectedDirs = listOf("rock"),
+                selectedFiles = listOf("jazz/solo.opus"),
+                excludedFiles = listOf("rock/skip.mp3"),
+            )
+            assertEquals(
+                listOf("rock/keep.mp3", "jazz/solo.opus"),
+                filterMusicFiles(
+                    listOf("rock/keep.mp3", "rock/skip.mp3", "jazz/solo.opus", "pop/other.mp3"),
+                    musicCfg,
+                ),
+            )
+
+            coreA.updateProgram(
+                "standardprogramm",
+                ProgramUpdateInput(
+                    name = "Standardprogramm",
+                    sourceIds = listOf(newsContent.id, podContent.id, "antenne_bayern"),
+                    crossfadeMs = 500,
+                    slots = emptyList(),
+                ),
+            )
+
+            val eps = listOf(
+                EpisodeInfo("ep-1", "Ep 1", "https://cdn.example.com/1.mp3", "2026-04-06T07:00:00+02:00", 300.0),
+                EpisodeInfo("ep-2", "Ep 2", "https://cdn.example.com/2.mp3", "2026-04-06T06:00:00+02:00", 300.0),
+            )
+
+            // Inside 08:05 window -> Bayern 3 Nachrichten plays
+            val inside = coreA.resolveNextItem(
+                nowIso = "2026-04-06T08:05:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf(podContent.id to eps),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertEquals(newsContent.id, inside.source.id)
+            assertFalse(inside.onFallback)
+
+            // Outside window (08:15) -> needsScheduleSwitch = true and falls through to Picked Episodes (ep-2 only)
+            assertTrue(
+                coreA.needsScheduleSwitch(
+                    "standardprogramm",
+                    null,
+                    null,
+                    newsContent.id,
+                    "2026-04-06T08:15:00+02:00",
+                )
+            )
+            val outside = coreA.resolveNextItem(
+                nowIso = "2026-04-06T08:15:00+02:00",
+                filesBySource = emptyMap(),
+                episodesBySource = mapOf(podContent.id to eps),
+                durations = emptyMap(),
+                sourceErrors = emptyMap(),
+            ).item!!
+            assertEquals(podContent.id, outside.source.id)
+            assertEquals("ep-2", outside.episode!!.guid)
+
+            // Export v2 -> Import into fresh DB deduplicates Content cleanly
+            val exported = coreA.exportConfigJson(null)
+            assertTrue(exported.contains("\"schema_version\": 2"))
+            val imp1 = coreB.importConfigJson(exported)
+            assertEquals(2u, imp1.contentsCreated)
+            assertEquals(0u, imp1.contentsDeduplicated)
+            val imp2 = coreB.importConfigJson(exported)
+            assertEquals(0u, imp2.contentsCreated)
+            assertEquals(2u, imp2.contentsDeduplicated)
+            assertEquals(2, coreB.listContents(null).size)
+        } finally {
+            dbFileA.delete()
+            dbFileB.delete()
         }
     }
 }

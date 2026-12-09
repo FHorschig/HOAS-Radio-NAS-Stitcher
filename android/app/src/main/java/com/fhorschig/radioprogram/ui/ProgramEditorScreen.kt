@@ -76,6 +76,8 @@ fun ProgramEditorScreen(
     sources: List<Source>,
     onSave: (String, ProgramUpdateInput) -> Unit,
     onDirtyStateChanged: (Boolean, (() -> ProgramUpdateInput?)?) -> Unit = { _, _ -> },
+    pendingQuickSlot: ProgramSlotInput? = null,
+    onConsumeQuickSlot: () -> Unit = {},
 ) {
     if (program == null) {
         return
@@ -139,7 +141,15 @@ fun ProgramEditorScreen(
 
     var editingSlotIdx by remember { mutableStateOf<Int?>(null) }
     var addingSlot by remember { mutableStateOf(false) }
+    var quickSlotDraft by remember { mutableStateOf<ProgramSlotInput?>(null) }
     val sourceById = remember(sources) { sources.associateBy { it.id } }
+
+    LaunchedEffect(pendingQuickSlot) {
+        if (pendingQuickSlot != null) {
+            quickSlotDraft = pendingQuickSlot.copy(sortOrder = slots.size)
+            onConsumeQuickSlot()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -335,6 +345,20 @@ fun ProgramEditorScreen(
             onConfirm = { newSlot ->
                 slots.add(newSlot)
                 addingSlot = false
+            },
+        )
+    }
+
+    quickSlotDraft?.let { draft ->
+        SlotEditorDialog(
+            strings = strings,
+            title = strings.addSlot,
+            initial = draft,
+            sources = sources,
+            onDismiss = { quickSlotDraft = null },
+            onConfirm = { newSlot ->
+                slots.add(newSlot)
+                quickSlotDraft = null
             },
         )
     }

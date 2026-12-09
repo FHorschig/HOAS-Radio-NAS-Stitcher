@@ -80,13 +80,20 @@ class PlaybackController:
             active, now, mono, self._deps.cfg.retries.overrun_cap_sec
         ):
             return
-        if needs_schedule_switch(
-            active, program, now, self.runtime.skipped_for(program.id)
-        ):
+        if await self._schedule_due(program, active, now):
             self.runtime.failed_sources.clear()
             await self.switch_to_planned(program, crossfade=True)
         elif should_retry_recovery(active, self.runtime, mono):
             await self._retry_recovery(program, now, mono)
+
+    async def _schedule_due(
+        self, program: ProgramDetail, active: ActivePlayback, now: datetime
+    ) -> bool:
+        """Check whether active slot or Radio Content window requires switch."""
+        rows = await self._deps.db.run(self._deps.db.list_sources)
+        ctx = ({s.id: s for s in rows}, self.runtime.failed_sources)
+        skipped = self.runtime.skipped_for(program.id)
+        return needs_schedule_switch(active, program, now, skipped, ctx)
 
     async def _retry_recovery(
         self, program: ProgramDetail, now: datetime, mono: float

@@ -27,6 +27,8 @@ class PlaybackUiStateTest {
         path = "",
         podcastOrder = PodcastOrder.NEWEST_FIRST,
         podcastAgeFilter = PodcastAgeFilter.ALL,
+        parentSourceId = null,
+        contentConfig = null,
         createdAt = "2026-01-01T00:00:00Z",
         updatedAt = "2026-01-01T00:00:00Z",
     )

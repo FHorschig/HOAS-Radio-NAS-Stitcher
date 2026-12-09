@@ -1,5 +1,6 @@
 package com.fhorschig.radioprogram
 
+import com.fhorschig.radioprogram.ui.isContentDraftDirty
 import com.fhorschig.radioprogram.ui.isNewProgramDraftDirty
 import com.fhorschig.radioprogram.ui.isProgramEditorDirty
 import com.fhorschig.radioprogram.ui.isSlotDraftDirty
@@ -8,10 +9,12 @@ import com.fhorschig.radioprogram.ui.toSlotInput
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.radio_core.ContentConfig
 import uniffi.radio_core.PodcastAgeFilter
 import uniffi.radio_core.PodcastOrder
 import uniffi.radio_core.ProgramDetail
 import uniffi.radio_core.ProgramSlot
+import uniffi.radio_core.RadioTimeWindow
 import uniffi.radio_core.SelectionMode
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
@@ -58,6 +61,8 @@ class UnsavedChangesTest {
         path = null,
         podcastOrder = PodcastOrder.NEWEST_FIRST,
         podcastAgeFilter = PodcastAgeFilter.ALL,
+        parentSourceId = null,
+        contentConfig = null,
         createdAt = "2026-01-01T00:00:00Z",
         updatedAt = "2026-01-01T00:00:00Z",
     )
@@ -167,5 +172,51 @@ class UnsavedChangesTest {
         assertTrue(isNewProgramDraftDirty(initProgSources, "Holiday", "500", initProgSources))
         assertTrue(isNewProgramDraftDirty(initProgSources, "", "250", initProgSources))
         assertTrue(isNewProgramDraftDirty(initProgSources, "", "500", listOf("br3_live")))
+    }
+
+    @Test
+    fun contentDraftDirtyIgnoresOrderAndTracksConfigChanges() {
+        val baseCfg = ContentConfig(
+            radioWindow = RadioTimeWindow(420, 430, true, 1140, listOf(0, 1, 2)),
+            podcastMode = null,
+            episodeGuids = emptyList(),
+            selectedDirs = listOf("rock", "jazz"),
+            selectedFiles = emptyList(),
+            excludedFiles = emptyList(),
+        )
+        val reorderedCfg = baseCfg.copy(
+            radioWindow = RadioTimeWindow(420, 430, true, 1140, listOf(2, 0, 1)),
+            selectedDirs = listOf("jazz", "rock"),
+        )
+        assertFalse(
+            isContentDraftDirty(
+                initialName = "Nachrichten",
+                initialParentId = "br3_live",
+                initialOrder = PodcastOrder.NEWEST_FIRST,
+                initialAge = PodcastAgeFilter.ALL,
+                initialConfig = baseCfg,
+                name = "Nachrichten",
+                parentId = "br3_live",
+                order = PodcastOrder.NEWEST_FIRST,
+                age = PodcastAgeFilter.ALL,
+                config = reorderedCfg,
+            )
+        )
+        assertTrue(
+            isContentDraftDirty(
+                initialName = "Nachrichten",
+                initialParentId = "br3_live",
+                initialOrder = PodcastOrder.NEWEST_FIRST,
+                initialAge = PodcastAgeFilter.ALL,
+                initialConfig = baseCfg,
+                name = "Nachrichten",
+                parentId = "br3_live",
+                order = PodcastOrder.NEWEST_FIRST,
+                age = PodcastAgeFilter.ALL,
+                config = baseCfg.copy(
+                    radioWindow = RadioTimeWindow(420, 435, true, 1140, listOf(0, 1, 2)),
+                ),
+            )
+        )
     }
 }

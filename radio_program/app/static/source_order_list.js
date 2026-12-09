@@ -1,3 +1,7 @@
+import {
+  formatContentSummary,
+  isContentItem,
+} from "./content_summary.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import {
@@ -25,7 +29,7 @@ export function buildSourceOrderList(opts) {
   ctx.sync(false);
   return el("div", { className: "order-editor" }, [
     orderEl,
-    buildSourceFilterBar(filter, () => renderCandidates(ctx)),
+    buildSourceFilterBar(filter, () => renderCandidates(ctx), true, true),
     listEl,
   ]);
 }
@@ -42,7 +46,9 @@ function renderSelected(ctx) {
     const src = ctx.byId.get(id);
     const label = src ? src.name : id;
     const typeText = src ? ` · ${sourceTypeLabel(src.type)}` : "";
-    ctx.orderEl.appendChild(buildOrderRow(ctx, id, pos, label, typeText));
+    ctx.orderEl.appendChild(
+      buildOrderRow(ctx, id, pos, label, typeText, isContentItem(src))
+    );
   });
 }
 
@@ -72,7 +78,7 @@ function refreshRowBadges(ctx) {
   });
 }
 
-function buildOrderRow(ctx, id, pos, label, typeText) {
+function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
   const meta = roleMeta(pos, ctx.showRoleBadges);
   const handle = el("span", {
     className: "drag-handle",
@@ -86,6 +92,12 @@ function buildOrderRow(ctx, id, pos, label, typeText) {
         className: `order-role-badge ${meta.cls}`,
         text: meta.text,
       }),
+      isContent
+        ? el("span", {
+            className: "badge badge-content",
+            text: t("content_badge"),
+          })
+        : null,
       el("strong", { text: label }),
       typeText
         ? el("span", { className: "muted", text: typeText })
@@ -198,13 +210,24 @@ function renderCandidates(ctx) {
 }
 
 function buildCandidateRow(src, isAdded, ctx) {
+  const content = isContentItem(src);
+  const sub = content ? formatContentSummary(src, ctx.byId) : "";
   return el("div", { className: "list-item" }, [
     el("div", { className: "list-item-main" }, [
-      el("strong", { text: src.name }),
-      el("span", {
-        className: "muted",
-        text: ` · ${sourceTypeLabel(src.type)}`,
-      }),
+      el("div", { className: "row" }, [
+        content
+          ? el("span", {
+              className: "badge badge-content",
+              text: t("content_badge"),
+            })
+          : null,
+        el("strong", { text: src.name }),
+        el("span", {
+          className: "muted",
+          text: `· ${sourceTypeLabel(src.type)}`,
+        }),
+      ]),
+      sub ? el("div", { className: "muted list-sub", text: sub }) : null,
     ]),
     el("button", {
       disabled: isAdded,

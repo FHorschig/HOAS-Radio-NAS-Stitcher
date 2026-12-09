@@ -15,6 +15,7 @@ from app.engine import EngineDeps, StreamEngine
 from app.errors import register_error_handlers
 from app.routes import cast as cast_routes
 from app.routes import config_io as config_io_routes
+from app.routes import contents as content_routes
 from app.routes import programs as program_routes
 from app.routes import sources as source_routes
 from app.routes import stream as stream_routes
@@ -47,6 +48,7 @@ def _mount_ingress_routes(app: FastAPI) -> None:
     for router in (
         program_routes.router,
         source_routes.router,
+        content_routes.router,
         config_io_routes.router,
         stream_routes.api_router,
         upcoming_routes.router,

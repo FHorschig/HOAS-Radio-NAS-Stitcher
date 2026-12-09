@@ -111,6 +111,36 @@ export const api = {
     request(`./api/sources/${encodeURIComponent(id)}/rescan`, {
       method: "POST",
     }),
+  listSourceEpisodes: (id, fresh = false) =>
+    request(
+      `./api/sources/${encodeURIComponent(id)}/episodes` +
+        (fresh ? "?bypass_cache=true" : "")
+    ),
+  listSourceFiles: (id, fresh = false) =>
+    request(
+      `./api/sources/${encodeURIComponent(id)}/files` +
+        (fresh ? "?bypass_cache=true" : "")
+    ),
+  listContents: (pid = null) =>
+    request(
+      pid
+        ? `./api/contents?parent_source_id=${encodeURIComponent(pid)}`
+        : "./api/contents"
+    ),
+  createContent: (payload) =>
+    request("./api/contents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateContent: (id, payload) =>
+    request(`./api/contents/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteContent: (id) =>
+    request(`./api/contents/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   exportConfigUrl: (programId = null) =>
     programId
       ? `./api/config/export?program_id=${encodeURIComponent(programId)}`

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -85,6 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.radio_core.CoreException
 import uniffi.radio_core.ProgramDetail
+import uniffi.radio_core.ProgramSlotInput
 import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.ProgramsList
 import uniffi.radio_core.Source
@@ -116,6 +118,8 @@ fun RadioApp(container: AppContainer) {
     var editorBuildSaveInput by remember { mutableStateOf<(() -> ProgramUpdateInput?)?>(null) }
     var pendingNavAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var savingAndLeaving by remember { mutableStateOf(false) }
+    var preselectedContentParentId by remember { mutableStateOf<String?>(null) }
+    var pendingQuickSlot by remember { mutableStateOf<ProgramSlotInput?>(null) }
 
     val strings = Strings.forLang(lang)
 
@@ -210,7 +214,7 @@ fun RadioApp(container: AppContainer) {
                 reloadAll()
                 engine.onProgramOrConfigChanged()
                 snackbar.showSnackbar(
-                    "${strings.importDoneLabel}: +${res.sourcesCreated} (${res.sourcesDeduplicated} dedup, ${res.sourcesSkippedLocal} local) · +${res.programsCreated}/~${res.programsUpdated}"
+                    "${strings.importDoneLabel}: +${res.sourcesCreated} src (${res.sourcesDeduplicated} dedup, ${res.sourcesSkippedLocal} local) · +${res.contentsCreated} cnt (${res.contentsDeduplicated} dedup) · +${res.programsCreated}/~${res.programsUpdated}"
                 )
             }.onFailure(::showError)
         }
@@ -328,6 +332,12 @@ fun RadioApp(container: AppContainer) {
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { requestTabChange(2) },
+                        icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                        label = { Text(strings.tabContent) },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { requestTabChange(3) },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
                         label = { Text(strings.tabSources) },
                     )
@@ -397,6 +407,8 @@ fun RadioApp(container: AppContainer) {
                     strings = strings,
                     program = editingProgram,
                     sources = sources,
+                    pendingQuickSlot = pendingQuickSlot,
+                    onConsumeQuickSlot = { pendingQuickSlot = null },
                     onDirtyStateChanged = { dirty, buildInput ->
                         editorDirty = dirty
                         editorBuildSaveInput = buildInput
@@ -413,6 +425,57 @@ fun RadioApp(container: AppContainer) {
                                 snackbar.showSnackbar(strings.savedMsg)
                             }.onFailure(::showError)
                         }
+                    },
+                )
+
+                2 -> ContentScreen(
+                    strings = strings,
+                    allSources = sources,
+                    preselectedParentId = preselectedContentParentId,
+                    onConsumePreselectedParent = { preselectedContentParentId = null },
+                    onCreate = { input ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.createSource(input) }
+                            }.onSuccess {
+                                reloadAll()
+                                engine.onProgramOrConfigChanged()
+                                snackbar.showSnackbar(strings.savedMsg)
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onUpdate = { sid, input ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.updateSource(sid, input) }
+                            }.onSuccess {
+                                reloadAll()
+                                engine.onProgramOrConfigChanged()
+                                snackbar.showSnackbar(strings.savedMsg)
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onDelete = { sid ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { core.deleteSource(sid) }
+                            }.onSuccess {
+                                reloadAll()
+                                engine.onProgramOrConfigChanged()
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onFetchEpisodes = { src, bypass -> engine.fetchEpisodesForSource(src, bypass) },
+                    onListFiles = { src, force -> engine.listFilesForSource(src, force) },
+                    onQuickAddToSchedule = { content ->
+                        if (editingProgram == null) {
+                            reloadAll(programsList?.activeProgramId)
+                        }
+                        pendingQuickSlot = buildQuickSlotFromContent(
+                            content = content,
+                            sortOrder = editingProgram?.slots?.size ?: 0,
+                        )
+                        selectedTab = 1
                     },
                 )
 
@@ -463,6 +526,10 @@ fun RadioApp(container: AppContainer) {
                                 )
                             }
                         }
+                    },
+                    onCreateContentForSource = { src ->
+                        preselectedContentParentId = src.id
+                        selectedTab = 2
                     },
                 )
             }
@@ -757,6 +824,13 @@ private fun NowPlayingBar(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = strings.noteNoEligibleEpisodes,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberWarn,
+                )
+            } else if (state.statusNoteCode == "outside_window") {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = strings.noteOutsideWindow,
                     style = MaterialTheme.typography.labelSmall,
                     color = AmberWarn,
                 )

@@ -592,3 +592,58 @@ body.is-resizing, body.is-resizing * {
   border: 1px solid rgba(255, 255, 255, 0.24);
   overflow: hidden;
 }
+.badge-content {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+.content-modal {
+  width: min(680px, 100%);
+}
+.content-sub-box {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.35);
+}
+.music-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.music-tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 0.88rem;
+}
+.tree-row:hover {
+  background: rgba(56, 189, 248, 0.08);
+}
+.tree-chevron {
+  padding: 1px 6px;
+  min-width: 24px;
+  font-size: 0.85rem;
+}
+.tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.ep-row {
+  justify-content: flex-start;
+  cursor: pointer;
+}

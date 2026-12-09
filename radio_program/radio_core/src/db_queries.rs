@@ -4,15 +4,36 @@ use std::path::Path;
 use chrono::Utc;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
+use crate::content_rules::validate_and_normalize_content_config;
 use crate::db_schema::{
     ARD_0630_URL, DEFAULT_PROGRAM_ID, DEFAULT_PROGRAM_NAME, DEFAULT_SOURCE_ID, FALLBACK_SOURCE_ID,
     SEED_SOURCES,
 };
 use crate::error::CoreError;
 use crate::models::{
-    PodcastAgeFilter, PodcastOrder, ProgramDetail, ProgramSlot, ProgramSlotInput, SelectionMode,
-    Source, SourceInput, SourceType,
+    ContentConfig, PodcastAgeFilter, PodcastOrder, ProgramDetail, ProgramSlot, ProgramSlotInput,
+    SelectionMode, Source, SourceInput, SourceType,
 };
+
+pub const SOURCE_SELECT_SQL: &str = "SELECT s.id, s.name, \
+     COALESCE(p.type, s.type) AS type, \
+     COALESCE(p.url, s.url) AS url, \
+     COALESCE(p.path, s.path) AS path, \
+     s.podcast_order, s.podcast_age_filter, \
+     s.parent_source_id, s.content_config, \
+     s.created_at, s.updated_at \
+     FROM sources s LEFT JOIN sources p ON s.parent_source_id = p.id";
+
+pub struct NormalizedSourceWrite {
+    pub name: String,
+    pub source_type: SourceType,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub podcast_order: PodcastOrder,
+    pub podcast_age_filter: PodcastAgeFilter,
+    pub parent_source_id: Option<String>,
+    pub content_config_json: Option<String>,
+}
 
 pub fn utc_now_iso() -> String {
     Utc::now().to_rfc3339()
@@ -31,10 +52,33 @@ pub fn open_connection(path: &Path) -> Result<Connection, CoreError> {
     Ok(conn)
 }
 
+pub fn migrate_source_content_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(sources)")?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    if !cols.contains("parent_source_id") {
+        conn.execute(
+            "ALTER TABLE sources ADD COLUMN parent_source_id \
+             TEXT REFERENCES sources(id) ON DELETE RESTRICT",
+            [],
+        )?;
+    }
+    if !cols.contains("content_config") {
+        conn.execute("ALTER TABLE sources ADD COLUMN content_config TEXT", [])?;
+    }
+    Ok(())
+}
+
 pub fn row_to_source(row: &Row<'_>) -> rusqlite::Result<Source> {
     let raw_type: String = row.get("type")?;
     let raw_order: String = row.get("podcast_order")?;
     let raw_age: String = row.get("podcast_age_filter")?;
+    let parent_source_id: Option<String> = row.get("parent_source_id")?;
+    let raw_cfg: Option<String> = row.get("content_config")?;
+    let content_config: Option<ContentConfig> = raw_cfg
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<ContentConfig>(s).ok());
     Ok(Source {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -43,13 +87,16 @@ pub fn row_to_source(row: &Row<'_>) -> rusqlite::Result<Source> {
         path: row.get("path")?,
         podcast_order: PodcastOrder::parse(&raw_order),
         podcast_age_filter: PodcastAgeFilter::parse(&raw_age),
+        parent_source_id,
+        content_config,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
 }
 
 pub fn fetch_source_conn(conn: &Connection, source_id: &str) -> Result<Option<Source>, CoreError> {
-    let mut stmt = conn.prepare("SELECT * FROM sources WHERE id = ?1")?;
+    let sql = format!("{SOURCE_SELECT_SQL} WHERE s.id = ?1");
+    let mut stmt = conn.prepare(&sql)?;
     let res = stmt
         .query_row(params![source_id], row_to_source)
         .optional()?;
@@ -281,13 +328,98 @@ pub fn ensure_sources_exist(conn: &Connection, source_ids: &[String]) -> Result<
     Ok(())
 }
 
-pub fn validate_source_input(input: &SourceInput) -> Result<(), CoreError> {
-    if input.name.trim().is_empty() {
+pub fn resolve_and_validate_source_input(
+    conn: &Connection,
+    input: &SourceInput,
+    updating_id: Option<&str>,
+) -> Result<NormalizedSourceWrite, CoreError> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
         return Err(CoreError::validation(
             "invalid_name",
             "Source name required",
         ));
     }
+    let parent_id = input
+        .parent_source_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(pid) = parent_id {
+        if updating_id == Some(pid.as_str()) {
+            return Err(CoreError::validation(
+                "invalid_parent_source",
+                "Content cannot reference itself as parent",
+            ));
+        }
+        if let Some(uid) = updating_id {
+            let child_count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sources WHERE parent_source_id = ?1",
+                params![uid],
+                |r| r.get(0),
+            )?;
+            if child_count > 0 {
+                return Err(CoreError::validation(
+                    "invalid_parent_source",
+                    "Source with child content cannot become content",
+                ));
+            }
+        }
+        let parent = fetch_source_conn(conn, &pid)?.ok_or_else(|| {
+            CoreError::validation("parent_source_not_found", "Parent source not found")
+        })?;
+        if parent.parent_source_id.is_some() {
+            return Err(CoreError::validation(
+                "nested_content_not_allowed",
+                "Parent must be a root source, not another content item",
+            ));
+        }
+        let cfg = validate_and_normalize_content_config(
+            &parent.source_type,
+            input.content_config.clone(),
+        )?;
+        let cfg_json = serde_json::to_string(&cfg).map_err(|e| {
+            CoreError::validation("invalid_content_config", format!("JSON encode error: {e}"))
+        })?;
+        return Ok(NormalizedSourceWrite {
+            name,
+            source_type: parent.source_type,
+            url: None,
+            path: None,
+            podcast_order: input.podcast_order.clone(),
+            podcast_age_filter: input.podcast_age_filter.clone(),
+            parent_source_id: Some(pid),
+            content_config_json: Some(cfg_json),
+        });
+    }
+
+    if let Some(uid) = updating_id {
+        let existing_type: Option<String> = conn
+            .query_row(
+                "SELECT type FROM sources WHERE id = ?1",
+                params![uid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(old_t) = existing_type {
+            if old_t != input.source_type.as_str() {
+                let child_count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sources WHERE parent_source_id = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )?;
+                if child_count > 0 {
+                    return Err(CoreError::validation(
+                        "parent_type_locked",
+                        "Cannot change type of a source that has content items",
+                    ));
+                }
+            }
+        }
+    }
+
     match input.source_type {
         SourceType::Radio | SourceType::Podcast => {
             let url = input.url.as_deref().unwrap_or("").trim();
@@ -307,7 +439,16 @@ pub fn validate_source_input(input: &SourceInput) -> Result<(), CoreError> {
             }
         }
     }
-    Ok(())
+    Ok(NormalizedSourceWrite {
+        name,
+        source_type: input.source_type.clone(),
+        url: input.url.clone(),
+        path: input.path.clone(),
+        podcast_order: input.podcast_order.clone(),
+        podcast_age_filter: input.podcast_age_filter.clone(),
+        parent_source_id: None,
+        content_config_json: None,
+    })
 }
 
 pub fn validate_slot_input(slot: &ProgramSlotInput) -> Result<(), CoreError> {

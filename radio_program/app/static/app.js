@@ -1,5 +1,8 @@
 import { api } from "./api.js";
 import { createActions } from "./app_actions.js";
+import { buildContentActions } from "./content_actions.js";
+import { renderContentFormModal } from "./content_modal.js";
+import { renderContentView } from "./content_view.js";
 import { clearEl, el } from "./dom.js";
 import { renderEditorView } from "./editor_view.js";
 import { renderCastPopover, renderHeader } from "./header.js";
@@ -7,16 +10,12 @@ import { getLang, setLang, t } from "./i18n.js";
 import { renderNewProgramModal, renderProgramsView } from "./programs_view.js";
 import { renderSlotModal } from "./slot_modal.js";
 import {
-  renderSourceFormModal,
-  renderSourcesListModal,
+  renderSourceFormModal, renderSourcesListModal,
 } from "./source_modal.js";
 import { createUpcomingActions } from "./upcoming_actions.js";
 import { renderUpcomingModal } from "./upcoming_modal.js";
 import {
-  clearDirtyState,
-  guardPageLeave,
-  hasAnyUnsaved,
-  isConfirmOpen,
+  clearDirtyState, guardPageLeave, hasAnyUnsaved, isConfirmOpen,
   programSnapshot,
 } from "./unsaved.js";
 
@@ -117,10 +116,14 @@ async function refreshCatalog() {
 const render = {
   header: () => renderHeader(headerRoot, state, actions),
   cast: () => renderCastPopover(popoverRoot, state, actions),
-  main: () =>
-    state.view === "editor"
-      ? renderEditorView(mainRoot, state, actions)
-      : renderProgramsView(mainRoot, state, actions),
+  main: () => {
+    const views = {
+      editor: renderEditorView,
+      content: renderContentView,
+      programs: renderProgramsView,
+    };
+    (views[state.view] || renderProgramsView)(mainRoot, state, actions);
+  },
   modal: () => {
     if (!state.modal) {
       modalRoot.hidden = true;
@@ -133,12 +136,10 @@ const render = {
       slot: renderSlotModal,
       sources_list: renderSourcesListModal,
       source_form: renderSourceFormModal,
+      content_form: renderContentFormModal,
       upcoming: renderUpcomingModal,
     };
-    const fn = handlers[state.modal.kind];
-    if (fn) {
-      fn(modalRoot, state, actions);
-    }
+    handlers[state.modal.kind]?.(modalRoot, state, actions);
   },
   all: () => {
     render.header();
@@ -148,12 +149,14 @@ const render = {
   },
 };
 
-const baseActions = createActions({
+const actionCtx = {
   state, previewAudio, runAction, refreshCatalog, refreshStatus, render,
   navigateTo,
-});
+};
+const baseActions = createActions(actionCtx);
 const actions = {
   ...baseActions,
+  ...buildContentActions(actionCtx),
   ...createUpcomingActions({ state, runAction, refreshStatus, render }),
   closeModal: async () => {
     if (await baseActions.closeModal()) {
@@ -175,7 +178,7 @@ async function applyHashRoute(targetHash) {
       state.editorBaseline = programSnapshot(state.editorProgram);
     });
   } else {
-    state.view = "programs";
+    state.view = targetHash === "#content" ? "content" : "programs";
     state.editorProgram = null;
     state.editorBaseline = "";
     await runAction(refreshCatalog);

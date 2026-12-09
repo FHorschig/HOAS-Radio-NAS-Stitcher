@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.ui.theme.RoseErr
+import uniffi.radio_core.ContentConfig
 import uniffi.radio_core.PodcastAgeFilter
 import uniffi.radio_core.PodcastOrder
 import uniffi.radio_core.ProgramDetail
@@ -103,6 +104,35 @@ internal fun isSourceDraftDirty(
         order != (initial?.podcastOrder ?: PodcastOrder.NEWEST_FIRST) ||
         age != (initial?.podcastAgeFilter ?: PodcastAgeFilter.ALL)
 }
+
+internal fun isContentDraftDirty(
+    initialName: String,
+    initialParentId: String,
+    initialOrder: PodcastOrder,
+    initialAge: PodcastAgeFilter,
+    initialConfig: ContentConfig,
+    name: String,
+    parentId: String,
+    order: PodcastOrder,
+    age: PodcastAgeFilter,
+    config: ContentConfig,
+): Boolean {
+    return name != initialName ||
+        parentId != initialParentId ||
+        order != initialOrder ||
+        age != initialAge ||
+        normalizeContentConfigForCompare(config) != normalizeContentConfigForCompare(initialConfig)
+}
+
+private fun normalizeContentConfigForCompare(cfg: ContentConfig): ContentConfig =
+    ContentConfig(
+        radioWindow = cfg.radioWindow?.copy(weekdays = cfg.radioWindow!!.weekdays.sorted().distinct()),
+        podcastMode = cfg.podcastMode,
+        episodeGuids = cfg.episodeGuids.distinct().sorted(),
+        selectedDirs = cfg.selectedDirs.distinct().sorted(),
+        selectedFiles = cfg.selectedFiles.distinct().sorted(),
+        excludedFiles = cfg.excludedFiles.distinct().sorted(),
+    )
 
 internal fun isNewProgramDraftDirty(
     initialSources: List<String>,

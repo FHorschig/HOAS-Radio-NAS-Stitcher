@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.content_helpers import history_source_id
 from app.db import Database
 from app.engine_actions import ClockPair
 from app.engine_resolve import PlaybackPlanner
@@ -133,9 +134,9 @@ async def load_program_sources(
 async def list_files_safe(
     resolver: SourceResolver, source: Source
 ) -> list[str]:
-    """List NAS files for source, returning [] on resolve errors."""
+    """List NAS files (filtered for Music Content), returning [] on error."""
     try:
-        return await resolver.list_nas_files(source.path or "")
+        return await resolver.list_source_files(source)
     except SourceResolveError:
         return []
 
@@ -163,9 +164,11 @@ async def _fetch_podcast_maps(
     for src in sources.values():
         if src.type == "podcast":
             eps_by_src[src.id] = await fetch_eps_safe(resolver, src)
-            played_by_src[src.id] = await db.run(
-                db.history.get_played_guids, program_id, src.id
-            )
+            hist_sid = history_source_id(src)
+            if hist_sid not in played_by_src:
+                played_by_src[hist_sid] = await db.run(
+                    db.history.get_played_guids, program_id, hist_sid
+                )
     return eps_by_src, played_by_src
 
 

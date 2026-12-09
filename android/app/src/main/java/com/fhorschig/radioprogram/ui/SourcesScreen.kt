@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -39,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.ui.theme.EmeraldOk
 import com.fhorschig.radioprogram.ui.theme.RoseErr
+import com.fhorschig.radioprogram.ui.theme.SkyAccent
 import com.fhorschig.radioprogram.ui.theme.SlateBorder
 import com.fhorschig.radioprogram.ui.theme.SlateSurface
 import kotlinx.coroutines.launch
@@ -76,6 +79,7 @@ fun SourcesScreen(
     onDelete: (String) -> Unit,
     onTestSource: suspend (Source) -> Pair<Boolean, String>,
     onRescanSource: suspend (Source) -> Pair<Boolean, Int>,
+    onCreateContentForSource: (Source) -> Unit = {},
 ) {
     var search by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<SourceType?>(null) }
@@ -85,9 +89,14 @@ fun SourcesScreen(
     var rescanningId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    val filtered = remember(sources, search, filterType) {
+    val rootSources = remember(sources) { sources.filter { it.parentSourceId == null } }
+    val contentCountByParent = remember(sources) {
+        sources.mapNotNull { it.parentSourceId }.groupingBy { it }.eachCount()
+    }
+
+    val filtered = remember(rootSources, search, filterType) {
         val q = search.trim().lowercase()
-        sources.filter { src ->
+        rootSources.filter { src ->
             (filterType == null || src.sourceType == filterType) &&
                 (q.isEmpty() || src.name.lowercase().contains(q) ||
                     src.url.orEmpty().lowercase().contains(q) ||
@@ -158,6 +167,7 @@ fun SourcesScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(filtered, key = { it.id }) { src ->
+                val childCount = contentCountByParent[src.id] ?: 0
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -170,11 +180,32 @@ fun SourcesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = src.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = src.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (childCount > 0) {
+                                        Surface(
+                                            color = SkyAccent.copy(alpha = 0.18f),
+                                            shape = MaterialTheme.shapes.extraSmall,
+                                        ) {
+                                            Text(
+                                                text = "$childCount ${strings.contentCountSuffix}",
+                                                color = SkyAccent,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 val typeLabel = when (src.sourceType) {
                                     SourceType.FILE -> strings.typeFile
                                     SourceType.RADIO -> strings.typeRadio
@@ -195,6 +226,13 @@ fun SourcesScreen(
                                 )
                             }
                             Row {
+                                IconButton(onClick = { onCreateContentForSource(src) }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                                        contentDescription = strings.addContent,
+                                        tint = SkyAccent,
+                                    )
+                                }
                                 if (src.sourceType == SourceType.FILE) {
                                     val isScanning = rescanningId == src.id
                                     IconButton(
@@ -481,6 +519,8 @@ private fun SourceEditorDialog(
                             path = if (type == SourceType.FILE) folderUri else null,
                             podcastOrder = order,
                             podcastAgeFilter = age,
+                            parentSourceId = null,
+                            contentConfig = null,
                         )
                     )
                 },

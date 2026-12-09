@@ -1,0 +1,168 @@
+import { formatRadioWindowSummary, parseMin } from "./content_summary.js";
+import { el } from "./dom.js";
+import { t } from "./i18n.js";
+import { buildMusicTree } from "./music_tree.js";
+
+export function buildRadioWindowEditor(draft, rerender) {
+  const previewEl = el("div", { className: "badge" });
+  const updatePreview = () => {
+    const win = extractRadioWindow(draft);
+    previewEl.textContent = draft.hasWindow
+      ? win
+        ? formatRadioWindowSummary(win)
+        : t("err_validation_error")
+      : t("radio_window_always");
+  };
+  const items = [
+    el("label", { className: "check-row" }, [
+      el("input", {
+        type: "checkbox",
+        checked: draft.hasWindow,
+        onChange: (e) => {
+          draft.hasWindow = e.target.checked;
+          rerender();
+        },
+      }),
+      el("span", { text: t("radio_window_enable") }),
+    ]),
+  ];
+  if (draft.hasWindow) {
+    items.push(
+      buildTimeInputs(draft, updatePreview, rerender),
+      buildWeekdayButtons(draft, updatePreview)
+    );
+  }
+  updatePreview();
+  items.push(previewEl);
+  return el("div", { className: "field content-sub-box" }, items);
+}
+
+function buildTimeInputs(draft, updatePreview, rerender) {
+  const startIn = el("input", {
+    type: "time",
+    value: draft.startText,
+    onInput: (e) => {
+      draft.startText = e.target.value;
+      updatePreview();
+    },
+  });
+  const endIn = el("input", {
+    type: "time",
+    value: draft.endText,
+    onInput: (e) => {
+      draft.endText = e.target.value;
+      updatePreview();
+    },
+  });
+  const untilIn = el("input", {
+    type: "time",
+    value: draft.repeatUntilText,
+    disabled: !draft.repeat_hourly,
+    onInput: (e) => {
+      draft.repeatUntilText = e.target.value;
+      updatePreview();
+    },
+  });
+  return el("div", { className: "field" }, [
+    el("div", { className: "form-grid" }, [
+      el("div", { className: "field" }, [
+        el("label", { text: t("slot_start") }),
+        startIn,
+      ]),
+      el("div", { className: "field" }, [
+        el("label", { text: t("slot_end") }),
+        endIn,
+      ]),
+    ]),
+    el("div", { className: "form-grid" }, [
+      el("label", { className: "check-row" }, [
+        el("input", {
+          type: "checkbox",
+          checked: draft.repeat_hourly,
+          onChange: (e) => {
+            draft.repeat_hourly = e.target.checked;
+            rerender();
+          },
+        }),
+        el("span", { text: t("slot_repeat_hourly") }),
+      ]),
+      el("div", { className: "field" }, [
+        el("label", { text: t("radio_repeat_until") }),
+        untilIn,
+      ]),
+    ]),
+  ]);
+}
+
+function buildWeekdayButtons(draft, updatePreview) {
+  const names = t("weekdays");
+  const btns = names.map((lbl, idx) => {
+    const active = draft.weekdays.includes(idx);
+    const btn = el("button", {
+      className: active ? "btn-active" : "",
+      text: lbl,
+      onClick: () => {
+        const pos = draft.weekdays.indexOf(idx);
+        if (pos >= 0) {
+          draft.weekdays.splice(pos, 1);
+        } else {
+          draft.weekdays.push(idx);
+        }
+        btn.className = draft.weekdays.includes(idx) ? "btn-active" : "";
+        updatePreview();
+      },
+    });
+    return btn;
+  });
+  return el("div", { className: "field" }, [
+    el("label", { text: t("slot_weekdays") }),
+    el("div", { className: "row" }, btns),
+  ]);
+}
+
+export function extractRadioWindow(draft) {
+  if (!draft.hasWindow) {
+    return null;
+  }
+  const s = parseMin(draft.startText);
+  const e = parseMin(draft.endText);
+  if (s === null || e === null || e <= s || !draft.weekdays.length) {
+    return null;
+  }
+  const until =
+    draft.repeat_hourly && draft.repeatUntilText
+      ? parseMin(draft.repeatUntilText)
+      : null;
+  if (draft.repeat_hourly && draft.repeatUntilText && until === null) {
+    return null;
+  }
+  return {
+    start_minute: s,
+    end_minute: e,
+    repeat_hourly: Boolean(draft.repeat_hourly),
+    repeat_until_minute: until,
+    weekdays: [...draft.weekdays].sort((a, b) => a - b),
+  };
+}
+
+export function buildMusicContentEditor(draft, modal, loadFiles) {
+  const pid = draft.parent_source_id;
+  if (modal.loadingParentId === pid) {
+    return el("div", { className: "muted", text: t("loading_items") });
+  }
+  if (modal.loadError) {
+    return el("div", { className: "badge badge-err", text: modal.loadError });
+  }
+  const files = modal.fileCache.get(pid) || [];
+  if (!modal.treeUi) {
+    modal.treeUi = { query: "", sort: "name_asc", expanded: new Set() };
+  }
+  return el("div", { className: "field content-sub-box" }, [
+    buildMusicTree({
+      files,
+      cfg: draft,
+      ui: modal.treeUi,
+      onRefresh: () => loadFiles(true),
+    }),
+  ]);
+}

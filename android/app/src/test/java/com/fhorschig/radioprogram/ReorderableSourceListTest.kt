@@ -1,5 +1,6 @@
 package com.fhorschig.radioprogram
 
+import com.fhorschig.radioprogram.ui.PickerScope
 import com.fhorschig.radioprogram.ui.filterPickerSources
 import com.fhorschig.radioprogram.ui.reorderSourceIds
 import org.junit.Assert.assertEquals
@@ -16,6 +17,7 @@ class ReorderableSourceListTest {
         type: SourceType,
         url: String? = null,
         path: String? = null,
+        parentSourceId: String? = null,
     ): Source = Source(
         id = id,
         name = name,
@@ -24,6 +26,8 @@ class ReorderableSourceListTest {
         path = path,
         podcastOrder = PodcastOrder.NEWEST_FIRST,
         podcastAgeFilter = PodcastAgeFilter.ALL,
+        parentSourceId = parentSourceId,
+        contentConfig = null,
         createdAt = "2026-01-01T00:00:00Z",
         updatedAt = "2026-01-01T00:00:00Z",
     )
@@ -39,12 +43,13 @@ class ReorderableSourceListTest {
     }
 
     @Test
-    fun filterPickerSourcesSearchesMetadataFiltersTypeAndSortsAddedLast() {
+    fun filterPickerSourcesSearchesMetadataFiltersTypeScopeAndSortsAddedLast() {
         val sources = listOf(
             mkSource("s1", "Bayern 3", SourceType.RADIO, url = "https://br.de/br3.mp3"),
             mkSource("s2", "Antenne Bayern", SourceType.RADIO, url = "https://antenne.de/live"),
             mkSource("s3", "Morning News", SourceType.PODCAST, url = "https://wdr.de/0630.xml"),
             mkSource("s4", "USB Hits", SourceType.FILE, path = "content://tree/primary%3AHits"),
+            mkSource("c1", "Nachrichten", SourceType.RADIO, url = "https://br.de/br3.mp3", parentSourceId = "s1"),
         )
 
         val unfiltered = filterPickerSources(
@@ -53,7 +58,7 @@ class ReorderableSourceListTest {
             filterType = null,
             selectedIds = setOf("s2", "s3"),
         )
-        assertEquals(listOf("s1", "s4", "s2", "s3"), unfiltered.map { it.id })
+        assertEquals(listOf("s1", "c1", "s4", "s2", "s3"), unfiltered.map { it.id })
 
         val onlyRadio = filterPickerSources(
             sources = sources,
@@ -70,5 +75,23 @@ class ReorderableSourceListTest {
             selectedIds = emptySet(),
         )
         assertEquals(listOf("s3"), byTypeName.map { it.id })
+
+        val contentOnly = filterPickerSources(
+            sources = sources,
+            query = "Bayern 3",
+            filterType = null,
+            selectedIds = emptySet(),
+            scope = PickerScope.CONTENT,
+        )
+        assertEquals(listOf("c1"), contentOnly.map { it.id })
+
+        val rootsOnly = filterPickerSources(
+            sources = sources,
+            query = "",
+            filterType = SourceType.RADIO,
+            selectedIds = emptySet(),
+            scope = PickerScope.SOURCES,
+        )
+        assertEquals(listOf("s2", "s1"), rootsOnly.map { it.id })
     }
 }

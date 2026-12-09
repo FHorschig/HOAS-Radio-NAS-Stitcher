@@ -1,0 +1,103 @@
+import {
+  contentItemsOnly,
+  formatContentSummary,
+  rootSourcesOnly,
+} from "./content_summary.js";
+import { clearEl, el } from "./dom.js";
+import { t } from "./i18n.js";
+import {
+  buildSourceFilterBar,
+  defaultSourceFilter,
+  filterAndSortSources,
+  sourceTypeLabel,
+} from "./source_filter.js";
+
+export function renderContentView(root, state, actions) {
+  clearEl(root);
+  const filter = state.contentFilter || defaultSourceFilter();
+  state.contentFilter = filter;
+  const listRoot = el("div", { className: "card-grid" });
+  const hasRoots = rootSourcesOnly(state.sources).length > 0;
+  const redraw = () => populateContentGrid(listRoot, state, filter, actions);
+  root.appendChild(
+    el("div", { className: "toolbar" }, [
+      el("h2", { text: t("content_heading") }),
+      el("div", { className: "row" }, [
+        el("button", {
+          text: t("manage_sources"),
+          onClick: () => actions.openSourcesModal(),
+        }),
+        el("button", {
+          className: "btn-primary",
+          disabled: !hasRoots,
+          text: t("new_content"),
+          onClick: () => actions.openContentForm(null),
+        }),
+      ]),
+    ])
+  );
+  root.appendChild(buildSourceFilterBar(filter, redraw, true, false));
+  root.appendChild(listRoot);
+  redraw();
+}
+
+function populateContentGrid(listRoot, state, filter, actions) {
+  clearEl(listRoot);
+  const allContents = contentItemsOnly(state.sources);
+  const srcMap = new Map(state.sources.map((s) => [s.id, s]));
+  const shown = filterAndSortSources(allContents, filter);
+  if (!shown.length) {
+    const key = allContents.length ? "no_matching_content" : "content_empty";
+    listRoot.appendChild(el("div", { className: "muted", text: t(key) }));
+    return;
+  }
+  for (const item of shown) {
+    listRoot.appendChild(renderContentCard(item, srcMap, actions));
+  }
+}
+
+function renderContentCard(item, srcMap, actions) {
+  const hasRadioWin =
+    item.type === "radio" && Boolean(item.content_config?.radio_window);
+  const btns = [];
+  if (hasRadioWin) {
+    btns.push(
+      el("button", {
+        className: "btn-primary",
+        text: t("quick_add_schedule"),
+        onClick: () => actions.quickAddContentSlot(item),
+      })
+    );
+  }
+  btns.push(
+    el("button", {
+      text: t("edit"),
+      onClick: () => actions.openContentForm(item),
+    }),
+    el("button", {
+      className: "btn-danger",
+      text: t("delete"),
+      onClick: () => actions.deleteContent(item),
+    })
+  );
+  return el("article", { className: "card" }, [
+    el("div", { className: "toolbar" }, [
+      el("strong", { text: item.name }),
+      el("div", { className: "row" }, [
+        el("span", {
+          className: "badge badge-content",
+          text: t("content_badge"),
+        }),
+        el("span", {
+          className: `badge badge-${item.type}`,
+          text: sourceTypeLabel(item.type),
+        }),
+      ]),
+    ]),
+    el("div", {
+      className: "muted",
+      text: formatContentSummary(item, srcMap),
+    }),
+    el("div", { className: "card-actions" }, btns),
+  ]);
+}

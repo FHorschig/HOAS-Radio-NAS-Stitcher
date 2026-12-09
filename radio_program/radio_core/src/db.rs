@@ -8,9 +8,10 @@ use uuid::Uuid;
 use crate::db_history;
 use crate::db_queries::{
     backfill_program_sources, backfill_seed_urls, ensure_sources_exist, fetch_program_detail_conn,
-    fetch_program_sources, fetch_source_conn, is_constraint_err, normalize_program_sources,
-    open_connection, replace_program_sources, row_to_source, seed_if_empty, utc_now_iso,
-    validate_slot_input, validate_source_input,
+    fetch_program_sources, fetch_source_conn, is_constraint_err, migrate_source_content_columns,
+    normalize_program_sources, open_connection, replace_program_sources,
+    resolve_and_validate_source_input, row_to_source, seed_if_empty, utc_now_iso,
+    validate_slot_input, SOURCE_SELECT_SQL,
 };
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
@@ -48,6 +49,7 @@ impl RadioDb {
         let conn = open_connection(&self.path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate_source_content_columns(&conn)?;
         let now = utc_now_iso();
         seed_if_empty(&conn, &now)?;
         backfill_seed_urls(&conn, &now)?;
@@ -109,11 +111,60 @@ impl RadioDb {
 
     pub fn list_sources(&self) -> Result<Vec<Source>, CoreError> {
         let conn = open_connection(&self.path)?;
-        let mut stmt = conn.prepare("SELECT * FROM sources ORDER BY created_at ASC, name ASC")?;
+        let sql = format!(
+            "{SOURCE_SELECT_SQL} ORDER BY (s.parent_source_id IS NOT NULL) ASC, \
+             s.created_at ASC, s.name ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], row_to_source)?;
         let mut out = Vec::new();
         for item in rows {
             out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_root_sources(&self) -> Result<Vec<Source>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        let sql = format!(
+            "{SOURCE_SELECT_SQL} WHERE s.parent_source_id IS NULL \
+             ORDER BY s.created_at ASC, s.name ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], row_to_source)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_contents(
+        &self,
+        parent_source_id: Option<String>,
+    ) -> Result<Vec<Source>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        let mut out = Vec::new();
+        if let Some(pid) = parent_source_id {
+            let sql = format!(
+                "{SOURCE_SELECT_SQL} WHERE s.parent_source_id = ?1 \
+                 ORDER BY s.created_at ASC, s.name ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![pid], row_to_source)?;
+            for item in rows {
+                out.push(item?);
+            }
+        } else {
+            let sql = format!(
+                "{SOURCE_SELECT_SQL} WHERE s.parent_source_id IS NOT NULL \
+                 ORDER BY s.created_at ASC, s.name ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], row_to_source)?;
+            for item in rows {
+                out.push(item?);
+            }
         }
         Ok(out)
     }
@@ -124,23 +175,25 @@ impl RadioDb {
     }
 
     pub fn create_source(&self, input: SourceInput) -> Result<Source, CoreError> {
-        validate_source_input(&input)?;
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
+        let norm = resolve_and_validate_source_input(&conn, &input, None)?;
         let id = Uuid::new_v4().to_string();
         let now = utc_now_iso();
         conn.execute(
             "INSERT INTO sources (id, name, type, url, path, podcast_order, \
-             podcast_age_filter, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             podcast_age_filter, parent_source_id, content_config, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
-                input.name.trim(),
-                input.source_type.as_str(),
-                input.url,
-                input.path,
-                input.podcast_order.as_str(),
-                input.podcast_age_filter.as_str(),
+                norm.name,
+                norm.source_type.as_str(),
+                norm.url,
+                norm.path,
+                norm.podcast_order.as_str(),
+                norm.podcast_age_filter.as_str(),
+                norm.parent_source_id,
+                norm.content_config_json,
                 now,
                 now
             ],
@@ -155,21 +208,24 @@ impl RadioDb {
         source_id: String,
         input: SourceInput,
     ) -> Result<Source, CoreError> {
-        validate_source_input(&input)?;
         let _guard = self.lock.lock().unwrap();
         let conn = open_connection(&self.path)?;
+        let norm = resolve_and_validate_source_input(&conn, &input, Some(&source_id))?;
         let now = utc_now_iso();
         let changed = conn.execute(
             "UPDATE sources SET name = ?1, type = ?2, url = ?3, path = ?4, \
-             podcast_order = ?5, podcast_age_filter = ?6, updated_at = ?7 \
-             WHERE id = ?8",
+             podcast_order = ?5, podcast_age_filter = ?6, parent_source_id = ?7, \
+             content_config = ?8, updated_at = ?9 \
+             WHERE id = ?10",
             params![
-                input.name.trim(),
-                input.source_type.as_str(),
-                input.url,
-                input.path,
-                input.podcast_order.as_str(),
-                input.podcast_age_filter.as_str(),
+                norm.name,
+                norm.source_type.as_str(),
+                norm.url,
+                norm.path,
+                norm.podcast_order.as_str(),
+                norm.podcast_age_filter.as_str(),
+                norm.parent_source_id,
+                norm.content_config_json,
                 now,
                 source_id
             ],
@@ -668,6 +724,8 @@ mod tests {
                 path: None,
                 podcast_order: PodcastOrder::NewestFirst,
                 podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
             })
             .unwrap();
         let renamed = db
@@ -680,6 +738,8 @@ mod tests {
                     path: None,
                     podcast_order: PodcastOrder::NewestFirst,
                     podcast_age_filter: PodcastAgeFilter::All,
+                    parent_source_id: None,
+                    content_config: None,
                 },
             )
             .unwrap();
@@ -694,6 +754,8 @@ mod tests {
                 path: None,
                 podcast_order: PodcastOrder::NewestFirst,
                 podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
             })
             .unwrap_err(),
             CoreError::Validation { .. }
@@ -800,6 +862,8 @@ mod tests {
                 path: None,
                 podcast_order: PodcastOrder::NewestFirst,
                 podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
             })
             .unwrap();
 
@@ -851,6 +915,96 @@ mod tests {
 
         // Now s3 is no longer referenced and can be deleted cleanly
         reopened.delete_source(s3.id).unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn content_inherits_parent_url_and_blocks_parent_delete() {
+        use crate::models::{ContentConfig, RadioTimeWindow};
+        let (path, db) = temp_db("content_crud");
+        let parent = db
+            .create_source(SourceInput {
+                name: "Radio Parent".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://example.com/v1.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let content = db
+            .create_source(SourceInput {
+                name: "Nachrichten".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(parent.id.clone()),
+                content_config: Some(ContentConfig {
+                    radio_window: Some(RadioTimeWindow {
+                        start_minute: 420,
+                        end_minute: 430,
+                        repeat_hourly: true,
+                        repeat_until_minute: Some(1140),
+                        weekdays: vec![0, 1, 2, 3, 4],
+                    }),
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        assert_eq!(
+            content.parent_source_id.as_deref(),
+            Some(parent.id.as_str())
+        );
+        assert_eq!(content.url.as_deref(), Some("https://example.com/v1.mp3"));
+        assert_eq!(db.list_root_sources().unwrap().len(), 7);
+        assert_eq!(db.list_contents(None).unwrap().len(), 1);
+        assert_eq!(db.list_contents(Some(parent.id.clone())).unwrap().len(), 1);
+
+        // Updating parent URL propagates live to content
+        db.update_source(
+            parent.id.clone(),
+            SourceInput {
+                name: "Radio Parent".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://example.com/v2.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            },
+        )
+        .unwrap();
+        let refreshed = db.get_source(content.id.clone()).unwrap().unwrap();
+        assert_eq!(refreshed.url.as_deref(), Some("https://example.com/v2.mp3"));
+
+        // Nested content is rejected
+        assert!(matches!(
+            db.create_source(SourceInput {
+                name: "Nested".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(content.id.clone()),
+                content_config: None,
+            })
+            .unwrap_err(),
+            CoreError::Validation { .. }
+        ));
+
+        // Parent cannot be deleted while child content exists
+        assert!(matches!(
+            db.delete_source(parent.id.clone()).unwrap_err(),
+            CoreError::InUse { .. }
+        ));
+        db.delete_source(content.id).unwrap();
+        db.delete_source(parent.id).unwrap();
         let _ = std::fs::remove_file(path);
     }
 }

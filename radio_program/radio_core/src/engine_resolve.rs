@@ -3,12 +3,15 @@ use std::path::Path;
 
 use chrono::{DateTime, FixedOffset};
 
+use crate::content_rules::{
+    effective_episodes_for_source, effective_files_for_source, effective_source_error,
+    filter_content_episodes_at, history_source_id, is_radio_content_playable_at,
+};
 use crate::db::RadioDb;
 use crate::models::{
     EpisodeInfo, NextPlayDecision, PlaybackItem, ProgramDetail, SlotCandidate, SlotMatch, Source,
     SourceType,
 };
-use crate::scheduler::filter_episodes_at;
 use crate::selector::TrackQueueManager;
 
 pub struct ResolveEnv<'a> {
@@ -38,11 +41,7 @@ pub fn build_item_for_candidate(
 ) -> Result<PlaybackItem, (&'static str, String)> {
     match cand.source.source_type {
         SourceType::File => {
-            let files = env
-                .files_by_source
-                .get(&cand.source.id)
-                .cloned()
-                .unwrap_or_default();
+            let files = effective_files_for_source(&cand.source, env.files_by_source);
             let Some(chosen) = picker.pick_next(program_id.into(), cand.source.id.clone(), files)
             else {
                 return Err(("nas_empty", cand.source.name.clone()));
@@ -65,8 +64,9 @@ pub fn build_item_for_candidate(
             let Some(ep) = cand.episode.clone() else {
                 return Err(("no_eligible_episodes", cand.source.name.clone()));
             };
+            let hist_sid = history_source_id(&cand.source).to_string();
             let mut resume = db
-                .get_podcast_progress(program_id.into(), cand.source.id.clone(), ep.guid.clone())
+                .get_podcast_progress(program_id.into(), hist_sid, ep.guid.clone())
                 .ok()
                 .flatten()
                 .unwrap_or(0.0);
@@ -128,7 +128,7 @@ pub fn resolve_standalone_source(
             error_detail: Some(source_id.into()),
         };
     };
-    if let Some(err_detail) = env.source_errors.get(source_id) {
+    if let Some(err_detail) = effective_source_error(source, env.source_errors) {
         return NextPlayDecision {
             item: None,
             completed_slot_key: None,
@@ -139,23 +139,14 @@ pub fn resolve_standalone_source(
     }
     let cand = match source.source_type {
         SourceType::Podcast => {
+            let hist_sid = history_source_id(source).to_string();
             let played: HashSet<String> = db
-                .get_played_guids(program_id.into(), source.id.clone())
+                .get_played_guids(program_id.into(), hist_sid)
                 .unwrap_or_default()
                 .into_iter()
                 .collect();
-            let raw_eps = env
-                .episodes_by_source
-                .get(&source.id)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let eligible = filter_episodes_at(
-                raw_eps,
-                &source.podcast_age_filter,
-                &source.podcast_order,
-                &played,
-                now_dt,
-            );
+            let raw_eps = effective_episodes_for_source(source, env.episodes_by_source);
+            let eligible = filter_content_episodes_at(raw_eps, source, &played, now_dt);
             let Some(top) = eligible.into_iter().next() else {
                 return NextPlayDecision {
                     item: None,
@@ -171,7 +162,23 @@ pub fn resolve_standalone_source(
                 episode: Some(top),
             }
         }
-        _ => SlotCandidate {
+        SourceType::Radio => {
+            if !is_radio_content_playable_at(source, now_dt) {
+                return NextPlayDecision {
+                    item: None,
+                    completed_slot_key: None,
+                    status_note_code: Some("outside_window".into()),
+                    error_code: None,
+                    error_detail: None,
+                };
+            }
+            SlotCandidate {
+                source: source.clone(),
+                playable: true,
+                episode: None,
+            }
+        }
+        SourceType::File => SlotCandidate {
             source: source.clone(),
             playable: true,
             episode: None,

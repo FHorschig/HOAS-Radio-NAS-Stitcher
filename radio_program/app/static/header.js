@@ -6,14 +6,15 @@ import {
 
 export function renderHeader(root, state, actions) {
   clearEl(root);
-  const st = state.status;
-  root.appendChild(renderLeft(st, actions));
+  root.appendChild(renderLeft(state, actions));
   root.appendChild(renderCenter(state, actions));
   root.appendChild(renderRight(state, actions));
 }
 
-function renderLeft(st, actions) {
+function renderLeft(state, actions) {
+  const st = state.status;
   const progName = st ? st.active_program_name : t("app_title");
+  const isContent = state.view === "content";
   return el("div", { className: "header-left" }, [
     el("span", { className: "brand", onClick: () => actions.goPrograms() }, [
       el("img", { className: "brand-logo", src: "./logo.png", alt: "" }),
@@ -24,6 +25,11 @@ function renderLeft(st, actions) {
       text: progName,
       onClick: () =>
         st ? actions.openProgram(st.active_program_id) : actions.goPrograms(),
+    }),
+    el("button", {
+      className: isContent ? "program-pill btn-active" : "program-pill",
+      text: t("content_tab"),
+      onClick: () => actions.goContent(),
     }),
   ]);
 }

@@ -1,4 +1,5 @@
 pub mod config_io;
+pub mod content_rules;
 pub mod db;
 pub mod db_history;
 pub mod db_queries;

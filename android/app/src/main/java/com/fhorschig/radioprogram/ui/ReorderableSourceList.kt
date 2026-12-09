@@ -72,18 +72,34 @@ fun reorderSourceIds(
     return mutable
 }
 
+enum class PickerScope {
+    ALL,
+    CONTENT,
+    SOURCES,
+}
+
 fun filterPickerSources(
     sources: List<Source>,
     query: String,
     filterType: SourceType?,
     selectedIds: Set<String>,
+    scope: PickerScope = PickerScope.ALL,
 ): List<Source> {
     val q = query.trim().lowercase()
+    val byId = sources.associateBy { it.id }
     return sources
         .filter { src ->
-            (filterType == null || src.sourceType == filterType) &&
+            val scopeOk = when (scope) {
+                PickerScope.ALL -> true
+                PickerScope.CONTENT -> src.parentSourceId != null
+                PickerScope.SOURCES -> src.parentSourceId == null
+            }
+            val parentName = src.parentSourceId?.let { byId[it]?.name }.orEmpty().lowercase()
+            scopeOk &&
+                (filterType == null || src.sourceType == filterType) &&
                 (q.isEmpty() ||
                     src.name.lowercase().contains(q) ||
+                    parentName.contains(q) ||
                     src.url.orEmpty().lowercase().contains(q) ||
                     src.path.orEmpty().lowercase().contains(q) ||
                     src.sourceType.name.lowercase().contains(q))
@@ -106,6 +122,7 @@ fun ReorderableSourceList(
     val sourceById = remember(allSources) { allSources.associateBy { it.id } }
     var search by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<SourceType?>(null) }
+    var pickerScope by remember { mutableStateOf(PickerScope.ALL) }
 
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -247,18 +264,44 @@ fun ReorderableSourceList(
                                 }
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = src?.name ?: id,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    src?.let {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
                                         Text(
-                                            text = sourceTypeLabel(strings, it.sourceType),
+                                            text = src?.name ?: id,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (src?.parentSourceId != null) {
+                                            Surface(
+                                                color = SkyAccent.copy(alpha = 0.18f),
+                                                shape = MaterialTheme.shapes.extraSmall,
+                                            ) {
+                                                Text(
+                                                    text = strings.contentBadge,
+                                                    color = SkyAccent,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    src?.let {
+                                        val subtitle = if (it.parentSourceId != null) {
+                                            formatContentSummary(strings, it, sourceById)
+                                        } else {
+                                            sourceTypeLabel(strings, it.sourceType)
+                                        }
+                                        Text(
+                                            text = subtitle,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -306,6 +349,24 @@ fun ReorderableSourceList(
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(
+                selected = pickerScope == PickerScope.ALL,
+                onClick = { pickerScope = PickerScope.ALL },
+                label = { Text(strings.scopeAll) },
+            )
+            FilterChip(
+                selected = pickerScope == PickerScope.CONTENT,
+                onClick = { pickerScope = PickerScope.CONTENT },
+                label = { Text(strings.scopeContent) },
+            )
+            FilterChip(
+                selected = pickerScope == PickerScope.SOURCES,
+                onClick = { pickerScope = PickerScope.SOURCES },
+                label = { Text(strings.scopeSources) },
+            )
+        }
+
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(
                 selected = filterType == null,
                 onClick = { filterType = null },
                 label = { Text(strings.allTypes) },
@@ -327,8 +388,8 @@ fun ReorderableSourceList(
             )
         }
 
-        val candidates = remember(allSources, search, filterType, selectedIds.toList()) {
-            filterPickerSources(allSources, search, filterType, selectedIds.toSet())
+        val candidates = remember(allSources, search, filterType, pickerScope, selectedIds.toList()) {
+            filterPickerSources(allSources, search, filterType, selectedIds.toSet(), pickerScope)
         }
 
         Surface(
@@ -363,21 +424,47 @@ fun ReorderableSourceList(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = src.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (isAdded) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (src.parentSourceId != null) {
+                                        Surface(
+                                            color = SkyAccent.copy(alpha = 0.18f),
+                                            shape = MaterialTheme.shapes.extraSmall,
+                                        ) {
+                                            Text(
+                                                text = strings.contentBadge,
+                                                color = SkyAccent,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                val subtitle = if (src.parentSourceId != null) {
+                                    "${sourceTypeLabel(strings, src.sourceType)} · ${formatContentSummary(strings, src, sourceById)}"
+                                } else {
+                                    sourceTypeLabel(strings, src.sourceType)
+                                }
                                 Text(
-                                    text = src.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (isAdded) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = sourceTypeLabel(strings, src.sourceType),
+                                    text = subtitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (isAdded) {

@@ -39,6 +39,7 @@ import uniffi.radio_core.RadioCore
 import uniffi.radio_core.SlotMatch
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
+import uniffi.radio_core.filterMusicFiles
 import uniffi.radio_core.shouldCompletePodcast
 import uniffi.radio_core.shouldRecordPlayed
 import java.time.ZonedDateTime
@@ -325,6 +326,18 @@ class PlaybackEngine(
         }
     }
 
+    private fun historySourceId(source: Source): String =
+        source.parentSourceId ?: source.id
+
+    private fun applyMusicContentFilter(source: Source, files: List<String>): List<String> {
+        val cfg = source.contentConfig
+        return if (source.parentSourceId != null && cfg != null) {
+            filterMusicFiles(files, cfg)
+        } else {
+            files
+        }
+    }
+
     private fun skipPodcastEpisode() {
         val cur = activeItem ?: return
         val prog = activeProgram ?: return
@@ -335,7 +348,7 @@ class PlaybackEngine(
                 runCatching {
                     core.recordPodcastPlayed(
                         programId = prog.id,
-                        sourceId = cur.source.id,
+                        sourceId = historySourceId(cur.source),
                         episodeGuid = ep.guid,
                         episodeTitle = ep.title,
                         episodeUrl = ep.url,
@@ -388,7 +401,7 @@ class PlaybackEngine(
                     runCatching {
                         core.recordPodcastPlayed(
                             programId = prog.id,
-                            sourceId = cur.source.id,
+                            sourceId = historySourceId(cur.source),
                             episodeGuid = skippedEp.guid,
                             episodeTitle = skippedEp.title,
                             episodeUrl = skippedEp.url,
@@ -476,6 +489,7 @@ class PlaybackEngine(
                     programId = prog.id,
                     activeSlotId = cur.slotMatch?.slot?.id,
                     activeWindowStart = cur.slotMatch?.windowStart,
+                    activeSourceId = cur.source.id,
                     nowIso = nowIso(),
                 )
             }.getOrDefault(false)
@@ -531,7 +545,7 @@ class PlaybackEngine(
         lastPodcastProgressFlushSec = elapsed
         withContext(Dispatchers.IO) {
             runCatching {
-                core.upsertPodcastProgress(prog.id, cur.source.id, ep.guid, elapsed, dur)
+                core.upsertPodcastProgress(prog.id, historySourceId(cur.source), ep.guid, elapsed, dur)
             }
         }
     }
@@ -562,7 +576,7 @@ class PlaybackEngine(
                 lastPodcastProgressFlushSec = elapsed
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        core.upsertPodcastProgress(prog.id, cur.source.id, ep.guid, elapsed, duration)
+                        core.upsertPodcastProgress(prog.id, historySourceId(cur.source), ep.guid, elapsed, duration)
                     }
                 }
             }
@@ -596,7 +610,7 @@ class PlaybackEngine(
                 lastPodcastProgressFlushSec = elapsed
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        core.upsertPodcastProgress(prog.id, cur.source.id, ep.guid, elapsed, dur)
+                        core.upsertPodcastProgress(prog.id, historySourceId(cur.source), ep.guid, elapsed, dur)
                     }
                 }
             }
@@ -619,7 +633,7 @@ class PlaybackEngine(
                     SourceType.PODCAST -> item.episode?.let { ep ->
                         core.recordPodcastPlayed(
                             programId = programId,
-                            sourceId = item.source.id,
+                            sourceId = historySourceId(item.source),
                             episodeGuid = ep.guid,
                             episodeTitle = ep.title,
                             episodeUrl = ep.url,
@@ -956,23 +970,31 @@ class PlaybackEngine(
         val episodesBySource = mutableMapOf<String, List<EpisodeInfo>>()
         val durations = mutableMapOf<String, Double>()
         val sourceErrors = mutableMapOf<String, String>()
+        val scannedByPath = mutableMapOf<String, List<String>>()
+        val fetchedByUrl = mutableMapOf<String, Result<List<EpisodeInfo>>>()
 
         for (src in sources) {
             if (src.id !in neededIds) continue
             when (src.sourceType) {
                 SourceType.FILE -> {
-                    val scanned = library.scanFolder(src.path)
-                    filesBySource[src.id] = scanned.map { it.relPath }
-                    if (scanned.isNotEmpty()) {
-                        durations.putAll(library.getDurations(scanned, probeMissingLimit = 35))
+                    val pathKey = src.path.orEmpty()
+                    val allRel = scannedByPath.getOrPut(pathKey) {
+                        val scanned = library.scanFolder(src.path)
+                        if (scanned.isNotEmpty()) {
+                            durations.putAll(library.getDurations(scanned, probeMissingLimit = 35))
+                        }
+                        scanned.map { it.relPath }
                     }
+                    filesBySource[src.id] = applyMusicContentFilter(src, allRel)
                 }
 
                 SourceType.PODCAST -> {
                     val url = src.url.orEmpty()
                     if (url.isNotBlank()) {
-                        runCatching { fetcher.fetchPodcastEpisodes(url) }
-                            .onSuccess { episodesBySource[src.id] = it }
+                        val res = fetchedByUrl.getOrPut(url) {
+                            runCatching { fetcher.fetchPodcastEpisodes(url) }
+                        }
+                        res.onSuccess { episodesBySource[src.id] = it }
                             .onFailure { sourceErrors[src.id] = it.message ?: "RSS fetch failed" }
                     }
                 }
@@ -981,6 +1003,23 @@ class PlaybackEngine(
             }
         }
         return ResolvedEnv(filesBySource, episodesBySource, durations, sourceErrors)
+    }
+
+    suspend fun fetchEpisodesForSource(
+        source: Source,
+        bypassCache: Boolean = false,
+    ): List<EpisodeInfo> {
+        val url = source.url.orEmpty()
+        if (url.isBlank()) return emptyList()
+        return fetcher.fetchPodcastEpisodes(url, bypassCache = bypassCache)
+    }
+
+    suspend fun listFilesForSource(
+        source: Source,
+        forceRefresh: Boolean = false,
+    ): List<String> {
+        if (source.sourceType != SourceType.FILE) return emptyList()
+        return library.scanFolder(source.path, forceRefresh = forceRefresh).map { it.relPath }
     }
 
     suspend fun refreshUpcoming(limit: UInt = 30u): ProjectionResult? {
@@ -1020,7 +1059,7 @@ class PlaybackEngine(
     fun moveUpcoming(sourceId: String, filePath: String, fromIndex: Int, toIndex: Int) {
         scope.launch {
             val src = withContext(Dispatchers.IO) { core.getSource(sourceId) } ?: return@launch
-            val files = library.scanFolder(src.path).map { it.relPath }
+            val files = applyMusicContentFilter(src, library.scanFolder(src.path).map { it.relPath })
             withContext(Dispatchers.IO) {
                 core.moveUpcoming(sourceId, files, filePath, fromIndex.toUInt(), toIndex.toUInt())
             }
@@ -1031,7 +1070,7 @@ class PlaybackEngine(
     fun removeUpcoming(sourceId: String, filePath: String, deckIndex: Int) {
         scope.launch {
             val src = withContext(Dispatchers.IO) { core.getSource(sourceId) } ?: return@launch
-            val files = library.scanFolder(src.path).map { it.relPath }
+            val files = applyMusicContentFilter(src, library.scanFolder(src.path).map { it.relPath })
             withContext(Dispatchers.IO) {
                 core.removeUpcoming(sourceId, files, filePath, deckIndex.toUInt())
             }
@@ -1093,11 +1132,12 @@ class PlaybackEngine(
     suspend fun testSource(source: Source): Pair<Boolean, String> {
         return when (source.sourceType) {
             SourceType.FILE -> {
-                val files = library.scanFolder(source.path, forceRefresh = true)
-                if (files.isNotEmpty()) {
-                    library.getDurations(files, probeMissingLimit = 50)
+                val scanned = library.scanFolder(source.path, forceRefresh = true)
+                val filtered = applyMusicContentFilter(source, scanned.map { it.relPath })
+                if (filtered.isNotEmpty()) {
+                    library.getDurations(scanned, probeMissingLimit = 50)
                     refreshUpcoming()
-                    true to "${files.size} audio files"
+                    true to "${filtered.size} audio files"
                 } else {
                     false to "0 files"
                 }

@@ -181,6 +181,36 @@ class SourceRescanResponse(BaseModel):
     file_count: int
 
 
+class ContentsListResponse(BaseModel):
+    """Response model for GET /api/contents."""
+
+    contents: list[Source]
+
+
+class EpisodeItem(BaseModel):
+    """Podcast episode metadata returned by GET /api/sources/{id}/episodes."""
+
+    guid: str
+    title: str
+    url: str
+    published_at: str | None = None
+    duration_sec: float | None = None
+
+
+class SourceEpisodesResponse(BaseModel):
+    """Response model for GET /api/sources/{id}/episodes."""
+
+    source_id: str
+    episodes: list[EpisodeItem]
+
+
+class SourceFilesResponse(BaseModel):
+    """Response model for GET /api/sources/{id}/files."""
+
+    source_id: str
+    files: list[str]
+
+
 class ConfigImportResponse(BaseModel):
     """Response model for POST /api/config/import."""
 
@@ -188,6 +218,8 @@ class ConfigImportResponse(BaseModel):
     sources_created: int
     sources_deduplicated: int
     sources_skipped_local: int
+    contents_created: int = 0
+    contents_deduplicated: int = 0
     programs_created: int
     programs_updated: int
     slots_skipped: int

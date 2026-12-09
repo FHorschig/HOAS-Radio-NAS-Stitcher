@@ -3,7 +3,7 @@ import { el } from "./dom.js";
 import { t } from "./i18n.js";
 
 export function defaultSourceFilter() {
-  return { query: "", type: "all", sort: "name_asc" };
+  return { query: "", type: "all", scope: "all", sort: "name_asc" };
 }
 
 export function sourceTypeLabel(type) {
@@ -19,8 +19,15 @@ export function sourceTypeLabel(type) {
 export function filterAndSortSources(sources, filter) {
   const q = (filter.query || "").trim().toLowerCase();
   const typeFilter = filter.type || "all";
+  const scope = filter.scope || "all";
   const matched = sources.filter((src) => {
     if (typeFilter !== "all" && src.type !== typeFilter) {
+      return false;
+    }
+    if (scope === "content" && !src.parent_source_id) {
+      return false;
+    }
+    if (scope === "sources" && src.parent_source_id) {
       return false;
     }
     if (!q) {
@@ -50,7 +57,12 @@ function sortSources(list, sortKey) {
   });
 }
 
-export function buildSourceFilterBar(filter, onUpdate, includeType = true) {
+export function buildSourceFilterBar(
+  filter,
+  onUpdate,
+  includeType = true,
+  includeScope = false
+) {
   const searchIn = el("input", {
     type: "search",
     className: "filter-search",
@@ -62,11 +74,26 @@ export function buildSourceFilterBar(filter, onUpdate, includeType = true) {
     },
   });
   const children = [searchIn];
+  if (includeScope) {
+    children.push(buildScopeSelect(filter, onUpdate));
+  }
   if (includeType) {
     children.push(buildTypeFilterSelect(filter, onUpdate));
   }
   children.push(buildSortSelect(filter, onUpdate));
   return el("div", { className: "filter-bar" }, children);
+}
+
+function buildScopeSelect(filter, onUpdate) {
+  const pairs = [
+    ["all", t("scope_all")],
+    ["content", t("scope_content")],
+    ["sources", t("scope_sources")],
+  ];
+  return makeSelect(pairs, filter.scope || "all", (v) => {
+    filter.scope = v;
+    onUpdate();
+  });
 }
 
 function buildTypeFilterSelect(filter, onUpdate) {

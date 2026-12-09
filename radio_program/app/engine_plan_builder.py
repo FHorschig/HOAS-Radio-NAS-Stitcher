@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from app.content_helpers import history_source_id
+from app.core_bridge import is_radio_content_playable, radio_opens_before
 from app.db import Database
 from app.engine_state import PlanOutcome, TrackDetails, TrackPlan
 from app.models import Source
@@ -15,8 +17,7 @@ PlanResult = tuple[TrackPlan | None, tuple[str | None, str | None]]
 
 
 def merge_fallback_outcome(
-    default_out: PlanOutcome,
-    fallback_out: PlanOutcome,
+    default_out: PlanOutcome, fallback_out: PlanOutcome
 ) -> PlanOutcome:
     """Combine default miss/error metadata with fallback TrackPlan outcome."""
     return PlanOutcome(
@@ -41,6 +42,7 @@ class SlotEvalState:
 
     candidates: list[SlotCandidate] = field(default_factory=list)
     had_error: bool = False
+    has_deferred_radio_window: bool = False
     error_code: str | None = None
     error_detail: str | None = None
     allow_fallback: bool = True
@@ -93,28 +95,29 @@ class TrackPlanBuilder:
         on_fallback: bool,
     ) -> PlanResult:
         """Build a direct enclosure TrackPlan with optional saved resume pos."""
-        episode = cand.episode
-        if episode is None:
+        ep = cand.episode
+        if ep is None:
             return None, ("no_eligible_episodes", cand.source.name)
+        hist_sid = history_source_id(cand.source)
         resume_sec = (
             await self._db.run(
                 self._db.history.get_podcast_progress,
                 program_id,
-                cand.source.id,
-                episode.guid,
+                hist_sid,
+                ep.guid,
             )
             if self._db is not None
             else 0.0
         )
         details = TrackDetails(
-            episode=episode,
+            episode=ep,
             slot_match=slot_match,
             on_fallback=on_fallback,
-            duration_sec=episode.duration_sec,
+            duration_sec=ep.duration_sec,
             resume_position_sec=resume_sec,
         )
         return (
-            TrackPlan(cand.source, episode.url, True, episode.title, details),
+            TrackPlan(cand.source, ep.url, True, ep.title, details),
             (None, None),
         )
 
@@ -132,34 +135,32 @@ class TrackPlanBuilder:
             return None, ("folder_empty", source.path or "")
         full = self._resolver.resolve_file_path(picked)
         dur = await self._resolver.probe_file_duration(picked)
-        details = TrackDetails(
+        det = TrackDetails(
             file_path=picked,
             slot_match=slot_match,
             on_fallback=on_fallback,
             duration_sec=dur,
         )
-        return TrackPlan(
-            source, str(full), False, Path(picked).stem, details
-        ), (None, None)
+        return (
+            TrackPlan(source, str(full), False, Path(picked).stem, det),
+            (None, None),
+        )
 
     async def _build_radio(
-        self,
-        source: Source,
-        slot_match: SlotMatch | None,
-        on_fallback: bool,
+        self, source: Source, slot_match: SlotMatch | None, on_fallback: bool
     ) -> PlanResult:
         """Resolve radio playlist URL into a direct/HLS TrackPlan."""
         try:
             url = await self._resolver.resolve_radio_url(source.url)
         except SourceResolveError as exc:
             return None, (exc.code, exc.detail)
-        details = TrackDetails(slot_match=slot_match, on_fallback=on_fallback)
-        return TrackPlan(source, url, True, source.name, details), (None, None)
+        det = TrackDetails(slot_match=slot_match, on_fallback=on_fallback)
+        return TrackPlan(source, url, True, source.name, det), (None, None)
 
     async def list_files_safe(self, source: Source) -> list[str]:
-        """List NAS files for a file source, returning empty list on error."""
+        """List NAS files (filtered for Music Content), [] on error."""
         try:
-            return await self._resolver.list_nas_files(source.path or "")
+            return await self._resolver.list_source_files(source)
         except SourceResolveError:
             return []
 
@@ -168,10 +169,7 @@ class SlotSourceEvaluator:
     """Evaluates playability of slot and standalone podcast sources."""
 
     def __init__(
-        self,
-        db: Database,
-        resolver: SourceResolver,
-        builder: TrackPlanBuilder,
+        self, db: Database, resolver: SourceResolver, builder: TrackPlanBuilder
     ) -> None:
         """Store database, resolver, and plan builder dependencies."""
         self._db = db
@@ -193,50 +191,53 @@ class SlotSourceEvaluator:
                 continue
             source = await self._db.run(self._db.get_source, src_id)
             if source is not None:
-                await self._append_candidate(program_id, source, now, state)
+                await self._append_cand(program_id, source, now, match, state)
         return state
 
-    async def _append_candidate(
+    async def _append_cand(
         self,
         program_id: str,
         source: Source,
         now: datetime,
+        match: SlotMatch,
         state: SlotEvalState,
     ) -> None:
         """Evaluate one source and append its SlotCandidate to state."""
         if source.type == "podcast":
             await self._eval_podcast(program_id, source, now, state)
-            return
-        if source.type == "file":
+        elif source.type == "file":
             files = await self._builder.list_files_safe(source)
             state.candidates.append(SlotCandidate(source, bool(files)))
-            return
-        state.candidates.append(SlotCandidate(source, True))
+        else:
+            self._eval_radio(source, now, match, state)
+
+    def _eval_radio(
+        self, source: Source, now: datetime, match: SlotMatch, st: SlotEvalState
+    ) -> None:
+        """Evaluate a radio source or timed Radio Content candidate."""
+        playable = is_radio_content_playable(source, now)
+        if not playable and radio_opens_before(source, now, match.window_end):
+            st.has_deferred_radio_window = True
+        st.candidates.append(SlotCandidate(source, playable))
 
     async def _eval_podcast(
-        self,
-        program_id: str,
-        source: Source,
-        now: datetime,
-        state: SlotEvalState,
+        self, program_id: str, source: Source, now: datetime, st: SlotEvalState
     ) -> None:
         """Evaluate a podcast source against played GUIDs and date filter."""
         try:
             cand = await self.fetch_podcast_candidate(program_id, source, now)
         except RssFetchError as exc:
-            state.record_error(exc.code, exc.detail)
+            st.record_error(exc.code, exc.detail)
             cand = SlotCandidate(source, False)
-        state.candidates.append(cand)
+        st.candidates.append(cand)
 
     async def fetch_podcast_candidate(
-        self,
-        program_id: str,
-        source: Source,
-        now: datetime,
+        self, program_id: str, source: Source, now: datetime
     ) -> SlotCandidate:
         """Fetch eligible episodes and wrap the top episode as candidate."""
+        hist_sid = history_source_id(source)
         played = await self._db.run(
-            self._db.history.get_played_guids, program_id, source.id
+            self._db.history.get_played_guids, program_id, hist_sid
         )
         eps = await self._resolver.get_eligible_episodes(source, played, now)
         return SlotCandidate(source, bool(eps), eps[0] if eps else None)

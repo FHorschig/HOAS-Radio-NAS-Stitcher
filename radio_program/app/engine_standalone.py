@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from app.core_bridge import is_radio_content_playable
 from app.db import Database
 from app.engine_plan_builder import (
     SlotSourceEvaluator,
@@ -37,7 +38,6 @@ class StandaloneSourceResolver:
         opts: tuple[SlotMatch | None, datetime | None],
     ) -> PlanOutcome:
         """Resolve a standalone source by ID (including RSS podcasts)."""
-        slot_match, _ = opts
         source = await self._db.run(self._db.get_source, source_id)
         if source is None:
             return PlanOutcome(error_code="source_not_found")
@@ -45,18 +45,24 @@ class StandaloneSourceResolver:
             return await self._resolve_podcast(
                 program_id, source, on_fallback, opts
             )
-        return await self._build_direct(
-            program_id, source, on_fallback, slot_match
-        )
+        return await self._build_direct(program_id, source, on_fallback, opts)
 
     async def _build_direct(
         self,
         program_id: str,
         source: Source,
         on_fallback: bool,
-        slot_match: SlotMatch | None,
+        opts: tuple[SlotMatch | None, datetime | None],
     ) -> PlanOutcome:
         """Build TrackPlan directly for file or radio source."""
+        slot_match, now = opts
+        eff_now = (
+            now if now is not None else datetime.now(self._resolver.local_tz)
+        )
+        if source.type == "radio" and not is_radio_content_playable(
+            source, eff_now
+        ):
+            return PlanOutcome(status_note_code="outside_window")
         res = await self._builder.build(
             program_id, SlotCandidate(source, True), slot_match, on_fallback
         )

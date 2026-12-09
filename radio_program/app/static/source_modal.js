@@ -1,14 +1,11 @@
 import { api } from "./api.js";
+import { countChildContents, rootSourcesOnly } from "./content_summary.js";
 import { clearEl, el } from "./dom.js";
 import { buildSearchableFolderField } from "./folder_picker.js";
 import { formatTestPreview, t } from "./i18n.js";
 import {
-  buildRescanButton,
-  buildSourceFilterBar,
-  defaultSourceFilter,
-  filterAndSortSources,
-  makeSelect,
-  sourceTypeLabel,
+  buildRescanButton, buildSourceFilterBar, defaultSourceFilter,
+  filterAndSortSources, makeSelect, sourceTypeLabel,
 } from "./source_filter.js";
 import { initSourceDraft, sourceDraftSnapshot } from "./unsaved.js";
 
@@ -40,7 +37,8 @@ export function renderSourcesListModal(root, state, actions) {
 
 function populateSourceList(listEl, state, filter, actions) {
   clearEl(listEl);
-  const shown = filterAndSortSources(state.sources, filter);
+  const roots = rootSourcesOnly(state.sources);
+  const shown = filterAndSortSources(roots, filter);
   if (!shown.length) {
     listEl.appendChild(
       el("div", { className: "muted", text: t("no_matching_sources") })
@@ -48,17 +46,22 @@ function populateSourceList(listEl, state, filter, actions) {
     return;
   }
   for (const src of shown) {
-    listEl.appendChild(buildSourceListRow(src, actions));
+    const cnt = countChildContents(state.sources, src.id);
+    listEl.appendChild(buildSourceListRow(src, cnt, actions));
   }
 }
 
-function buildSourceListRow(src, actions) {
+function buildSourceListRow(src, childCount, actions) {
   const detail = src.type === "file" ? src.path || "/" : src.url || "";
   const sub = detail
     ? `${sourceTypeLabel(src.type)} · ${detail}`
     : sourceTypeLabel(src.type);
   const btns = src.type === "file" ? [buildRescanButton(src)] : [];
   btns.push(
+    el("button", {
+      text: t("add_content_short"),
+      onClick: () => actions.openContentForm(null, src.id),
+    }),
     el("button", {
       text: t("edit"),
       onClick: () => actions.openSourceForm(src),
@@ -71,7 +74,15 @@ function buildSourceListRow(src, actions) {
   );
   return el("div", { className: "list-item" }, [
     el("div", { className: "list-item-main" }, [
-      el("strong", { text: src.name }),
+      el("div", { className: "row" }, [
+        el("strong", { text: src.name }),
+        childCount > 0
+          ? el("span", {
+              className: "badge badge-content",
+              text: t("content_count_badge", { count: childCount }),
+            })
+          : null,
+      ]),
       el("div", { className: "muted list-sub", text: sub }),
     ]),
     el("div", { className: "row" }, btns),
@@ -135,9 +146,7 @@ function buildNameField(draft) {
     el("input", {
       type: "text",
       value: draft.name,
-      onInput: (e) => {
-        draft.name = e.target.value;
-      },
+      onInput: (e) => { draft.name = e.target.value; },
     }),
   ]);
 }
@@ -168,9 +177,7 @@ function buildTypeSpecificFields(draft, folders, folderFilter) {
       type: "url",
       value: draft.url,
       placeholder: "https://...",
-      onInput: (e) => {
-        draft.url = e.target.value;
-      },
+      onInput: (e) => { draft.url = e.target.value; },
     }),
   ]);
   if (draft.type === "radio") {
@@ -211,12 +218,9 @@ function buildPodcastOptions(draft) {
 }
 
 function buildTestRow(draft, testState, setTest) {
-  const cls =
-    testState.ok === null
-      ? "muted"
-      : testState.ok
-        ? "badge badge-ok"
-        : "badge badge-err";
+  const cls = testState.ok === null
+    ? "muted"
+    : testState.ok ? "badge badge-ok" : "badge badge-err";
   const badge = testState.text
     ? el("div", { className: cls, text: testState.text })
     : null;

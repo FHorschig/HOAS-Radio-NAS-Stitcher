@@ -53,7 +53,10 @@ class PlaybackPlanner:
             )
             if outcome.plan is not None or outcome.error_code is not None:
                 return outcome
-            return await self._resolve_default_with_note(program, outcome, now)
+            deferred = None if outcome.completed_slot_key else matches[0]
+            return await self._resolve_default_with_note(
+                program, outcome, now, deferred
+            )
         return await self.resolve_default_or_fallback(
             program, failed_sources, now
         )
@@ -102,10 +105,11 @@ class PlaybackPlanner:
         program: ProgramDetail,
         slot_outcome: PlanOutcome,
         now: datetime,
+        deferred_match: SlotMatch | None = None,
     ) -> PlanOutcome:
         """Play default source while preserving a clean-0-match slot note."""
         default_out = await self.resolve_default_or_fallback(
-            program, set(), now
+            program, set(), now, deferred_match
         )
         return PlanOutcome(
             plan=default_out.plan,
@@ -163,6 +167,8 @@ class PlaybackPlanner:
     ) -> PlanOutcome:
         """Decide between clean 0-match completion and fallback on error."""
         if not state.had_error:
+            if state.has_deferred_radio_window:
+                return PlanOutcome(status_note_code="outside_window")
             return PlanOutcome(
                 completed_slot_key=match.instance_key,
                 status_note_code="no_eligible_episodes",
@@ -205,6 +211,7 @@ class PlaybackPlanner:
         program: ProgramDetail,
         failed_sources: set[str],
         now: datetime | None = None,
+        slot_match: SlotMatch | None = None,
     ) -> PlanOutcome:
         """Resolve program default source, falling back through chain."""
         pairs = [
@@ -212,7 +219,7 @@ class PlaybackPlanner:
             for idx, sid in enumerate(program.effective_source_ids())
         ]
         return await self._resolve_cascade(
-            program.id, pairs, failed_sources, (None, now)
+            program.id, pairs, failed_sources, (slot_match, now)
         )
 
     async def resolve_fallback(

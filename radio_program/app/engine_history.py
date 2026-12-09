@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 
+from app.content_helpers import history_source_id
 from app.core_bridge import rc
 from app.db import Database
 from app.db_history import PodcastPlayedRecord
@@ -151,7 +152,7 @@ class HistoryRecorder:
         active.trackers.last_progress_flush = now
         rec = PodcastProgressRecord(
             program_id=active.program_id,
-            source_id=active.plan.source.id,
+            source_id=history_source_id(active.plan.source),
             episode_guid=ep.guid,
             position_sec=pos,
             duration_sec=active.trackers.duration_sec,
@@ -176,7 +177,9 @@ class HistoryRecorder:
         if active.plan.source.type != "podcast" or ep is None:
             return
         active.trackers.recorded_played = True
-        rec = _to_podcast_record(active.program_id, active.plan.source.id, ep)
+        rec = _to_podcast_record(
+            active.program_id, history_source_id(active.plan.source), ep
+        )
         await self._db.run(self._db.history.record_podcast, rec)
 
 

@@ -30,6 +30,13 @@ def backfill_seed_urls(conn: sqlite3.Connection, now: str) -> None:
     )
 
 
+def bootstrap_schema(conn: sqlite3.Connection, now: str) -> None:
+    """Run seeding and idempotent backfills after table creation."""
+    seed_if_empty(conn, now)
+    backfill_seed_urls(conn, now)
+    backfill_program_sources(conn)
+
+
 def _seed_program_and_settings(conn: sqlite3.Connection, now: str) -> None:
     """Insert default Standardprogramm and initial settings rows."""
     conn.execute(

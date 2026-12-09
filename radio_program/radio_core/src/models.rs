@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum SourceType {
     Radio,
@@ -100,6 +102,45 @@ impl SelectionMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PodcastContentMode {
+    Filter,
+    Episodes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct RadioTimeWindow {
+    pub start_minute: i32,
+    pub end_minute: i32,
+    #[serde(default)]
+    pub repeat_hourly: bool,
+    #[serde(default)]
+    pub repeat_until_minute: Option<i32>,
+    #[serde(default = "default_weekdays")]
+    pub weekdays: Vec<i32>,
+}
+
+fn default_weekdays() -> Vec<i32> {
+    vec![0, 1, 2, 3, 4, 5, 6]
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ContentConfig {
+    #[serde(default)]
+    pub radio_window: Option<RadioTimeWindow>,
+    #[serde(default)]
+    pub podcast_mode: Option<PodcastContentMode>,
+    #[serde(default)]
+    pub episode_guids: Vec<String>,
+    #[serde(default)]
+    pub selected_dirs: Vec<String>,
+    #[serde(default)]
+    pub selected_files: Vec<String>,
+    #[serde(default)]
+    pub excluded_files: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct Source {
     pub id: String,
@@ -109,6 +150,8 @@ pub struct Source {
     pub path: Option<String>,
     pub podcast_order: PodcastOrder,
     pub podcast_age_filter: PodcastAgeFilter,
+    pub parent_source_id: Option<String>,
+    pub content_config: Option<ContentConfig>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -121,6 +164,8 @@ pub struct SourceInput {
     pub path: Option<String>,
     pub podcast_order: PodcastOrder,
     pub podcast_age_filter: PodcastAgeFilter,
+    pub parent_source_id: Option<String>,
+    pub content_config: Option<ContentConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -387,6 +432,8 @@ pub struct ImportSummary {
     pub sources_created: u32,
     pub sources_deduplicated: u32,
     pub sources_skipped_local: u32,
+    pub contents_created: u32,
+    pub contents_deduplicated: u32,
     pub programs_created: u32,
     pub programs_updated: u32,
     pub slots_skipped: u32,

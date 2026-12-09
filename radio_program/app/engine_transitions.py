@@ -1,8 +1,9 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from app.core_bridge import is_radio_content_playable
 from app.engine_state import ActivePlayback, EngineConfig
-from app.models import ProgramDetail
+from app.models import ProgramDetail, Source
 from app.scheduler import SlotMatch, active_slot_matches
 
 
@@ -81,21 +82,63 @@ def is_overrunning_podcast(
     return (mono_now - active.trackers.overrun_started_mono) < overrun_cap_sec
 
 
+def _is_timed_radio_active(src: Source | None, now: datetime) -> bool:
+    """Return True if src is a Radio Content whose time window is open now."""
+    if src is None or src.type != "radio" or src.content_config is None:
+        return False
+    if src.content_config.radio_window is None:
+        return False
+    return is_radio_content_playable(src, now)
+
+
+def _priority_chain(program: ProgramDetail, top: SlotMatch | None) -> list[str]:
+    """Return ordered priority source IDs for current schedule context."""
+    if top is None:
+        return program.effective_source_ids()
+    return (
+        list(top.slot.source_ids) if top.slot.selection_mode == "queue" else []
+    )
+
+
+def _higher_radio_opened(
+    cur_id: str,
+    chain: list[str],
+    now: datetime,
+    radio_ctx: tuple[dict[str, Source], set[str]] | None,
+) -> bool:
+    """Return True if an earlier timed Radio Content just became playable."""
+    if not radio_ctx or not chain:
+        return False
+    sources, failed = radio_ctx
+    limit = chain.index(cur_id) if cur_id in chain else len(chain)
+    return any(
+        _is_timed_radio_active(sources.get(sid), now)
+        for sid in chain[:limit]
+        if sid not in failed
+    )
+
+
 def needs_schedule_switch(
     active: ActivePlayback,
     program: ProgramDetail,
     now: datetime,
     skipped: set[tuple[str, str]],
+    radio_ctx: tuple[dict[str, Source], set[str]] | None = None,
 ) -> bool:
-    """Return True if schedule requires switching away from active item."""
+    """Return True if schedule or Radio Content window requires switching."""
     if active.program_id != program.id:
         return True
     matches = active_slot_matches(program.slots, now, skipped)
     top = matches[0] if matches else None
     cur_match = active.plan.details.slot_match
-    if cur_match is None:
-        return top is not None
-    return _slot_changed(cur_match, top, now)
+    if (cur_match is None and top is not None) or (
+        cur_match is not None and _slot_changed(cur_match, top, now)
+    ):
+        return True
+    if not is_radio_content_playable(active.plan.source, now):
+        return True
+    chain = _priority_chain(program, top)
+    return _higher_radio_opened(active.plan.source.id, chain, now, radio_ctx)
 
 
 def _slot_changed(
