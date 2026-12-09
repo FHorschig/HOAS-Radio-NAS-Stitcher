@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +46,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -215,6 +216,11 @@ fun RadioApp(container: AppContainer) {
         }
     }
 
+    val openUpcoming: () -> Unit = {
+        showUpcoming = true
+        scope.launch { engine.refreshUpcoming() }
+    }
+
     Scaffold(
         containerColor = SlateBg,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -255,12 +261,11 @@ fun RadioApp(container: AppContainer) {
                     }
                 },
                 actions = {
-                    TextButton(onClick = {
-                        showUpcoming = true
-                        scope.launch { engine.refreshUpcoming() }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null)
-                        Text(" ${strings.upcomingBtn}")
+                    IconButton(onClick = openUpcoming) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = strings.upcomingBtn,
+                        )
                     }
                     IconButton(onClick = { showUpdateDialog = true }) {
                         Icon(
@@ -295,6 +300,7 @@ fun RadioApp(container: AppContainer) {
                 NowPlayingBar(
                     strings = strings,
                     state = playbackState,
+                    onOpenUpcoming = openUpcoming,
                     onTogglePause = { engine.togglePause() },
                     onStop = { engine.stopPlayback() },
                     onSkip = { engine.skipCurrent() },
@@ -565,9 +571,30 @@ private fun formatPlaybackClock(elapsedSec: Double, durationSec: Double?, liveLa
 }
 
 @Composable
+private fun NowPlayingIconButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val guard = if (!enabled) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {},
+        )
+    } else {
+        Modifier
+    }
+    Box(modifier = guard) {
+        IconButton(onClick = onClick, enabled = enabled, content = content)
+    }
+}
+
+@Composable
 private fun NowPlayingBar(
     strings: AppStrings,
     state: PlaybackUiState,
+    onOpenUpcoming: () -> Unit,
     onTogglePause: () -> Unit,
     onStop: () -> Unit,
     onSkip: () -> Unit,
@@ -575,6 +602,7 @@ private fun NowPlayingBar(
     onVote: (Int) -> Unit,
 ) {
     Card(
+        onClick = onOpenUpcoming,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -654,7 +682,7 @@ private fun NowPlayingBar(
                     )
                 }
 
-                IconButton(
+                NowPlayingIconButton(
                     onClick = onStop,
                     enabled = state.isActive,
                 ) {
@@ -664,7 +692,7 @@ private fun NowPlayingBar(
                     )
                 }
 
-                IconButton(
+                NowPlayingIconButton(
                     onClick = onSkip,
                     enabled = state.canSkip,
                 ) {
@@ -686,7 +714,7 @@ private fun NowPlayingBar(
 
                 Spacer(Modifier.weight(1f))
 
-                IconButton(
+                NowPlayingIconButton(
                     onClick = { onVote(if (state.currentVote == 1) 0 else 1) },
                     enabled = state.canVote,
                 ) {
@@ -700,7 +728,7 @@ private fun NowPlayingBar(
                         },
                     )
                 }
-                IconButton(
+                NowPlayingIconButton(
                     onClick = { onVote(if (state.currentVote == -1) 0 else -1) },
                     enabled = state.canVote,
                 ) {

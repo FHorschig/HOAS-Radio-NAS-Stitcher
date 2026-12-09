@@ -1,6 +1,8 @@
 import { clearEl, el } from "./dom.js";
 import { formatError, formatNote, getLang, t } from "./i18n.js";
-import { castIcon, flagIcon, pauseIcon, playIcon } from "./icons.js";
+import {
+  castIcon, flagIcon, pauseIcon, playIcon, queueIcon,
+} from "./icons.js";
 
 export function renderHeader(root, state, actions) {
   clearEl(root);
@@ -28,7 +30,7 @@ function renderLeft(st, actions) {
 
 function renderCenter(state, actions) {
   const st = state.status;
-  const items = [renderNowPlayingBox(st)];
+  const items = [renderNowPlayingBox(st, actions)];
   if (st && st.can_vote) {
     items.push(renderVoteBtn(st, 1, "👍", t("vote_up"), actions));
     items.push(renderVoteBtn(st, -1, "👎", t("vote_down"), actions));
@@ -43,26 +45,31 @@ function renderCenter(state, actions) {
       el("button", { text: t("skip_slot"), onClick: actions.skipSlot })
     );
   }
+  const upActive = state.modal?.kind === "upcoming";
   items.push(
     el("button", {
-      className: state.modal?.kind === "upcoming" ? "btn-active" : "",
-      text: t("upcoming_btn"),
+      className: upActive ? "header-icon-btn btn-active" : "header-icon-btn",
+      title: t("upcoming_btn"),
+      "aria-label": t("upcoming_btn"),
+      "aria-pressed": String(upActive),
       onClick: actions.openUpcoming,
-    })
+    }, [queueIcon()])
   );
-  return el("div", { className: "header-center" }, items);
+  return el("div", {
+    className: "header-center",
+    onClick: (evt) => {
+      if (!evt.target?.closest?.("button")) actions.openUpcoming();
+    },
+  }, items);
 }
 
-function renderNowPlayingBox(st) {
+function renderNowPlayingBox(st, actions) {
   const title = resolveNowTitle(st);
   const children = [el("span", { className: "now-title", text: title })];
   if (st && st.active_slot_name) {
-    children.push(
-      el("span", {
-        className: "badge",
-        text: t("slot_prefix", { name: st.active_slot_name }),
-      })
-    );
+    children.push(el("span", {
+      className: "badge", text: t("slot_prefix", { name: st.active_slot_name }),
+    }));
   }
   if (st && st.on_fallback) {
     children.push(
@@ -70,39 +77,40 @@ function renderNowPlayingBox(st) {
     );
   }
   appendFeedbackBadges(st, children);
-  return el("div", { className: "now-playing" }, children);
+  return el("div", {
+    className: "now-playing",
+    role: "button",
+    tabIndex: 0,
+    title: t("upcoming_btn"),
+    "aria-label": t("upcoming_btn"),
+    onKeyDown: (evt) => {
+      if (evt.key === "Enter" || evt.key === " ") {
+        evt.preventDefault();
+        actions.openUpcoming();
+      }
+    },
+  }, children);
 }
 
 function appendFeedbackBadges(st, children) {
   if (st && st.status_note_code) {
     children.push(
-      el("span", {
-        className: "badge",
-        text: formatNote(st.status_note_code),
-      })
+      el("span", { className: "badge", text: formatNote(st.status_note_code) })
     );
   }
   if (st && st.last_error_code) {
-    children.push(
-      el("span", {
-        className: "badge badge-err",
-        text: formatError(st.last_error_code),
-        title: st.last_error_detail || "",
-      })
-    );
+    children.push(el("span", {
+      className: "badge badge-err",
+      text: formatError(st.last_error_code),
+      title: st.last_error_detail || "",
+    }));
   }
 }
 
 function resolveNowTitle(st) {
-  if (!st || st.state === "dormant") {
-    return t("dormant");
-  }
-  if (st.state === "starting") {
-    return t("starting");
-  }
-  if (st.state === "error") {
-    return t("error_state");
-  }
+  if (!st || st.state === "dormant") return t("dormant");
+  if (st.state === "starting") return t("starting");
+  if (st.state === "error") return t("error_state");
   return st.current_title || st.active_source_name || t("dormant");
 }
 

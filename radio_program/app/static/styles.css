@@ -99,7 +99,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-radius: 999px;
   padding: 5px 12px;
   max-width: 480px;
+  cursor: pointer;
+  transition: border-color 0.12s;
 }
+.now-playing:hover { border-color: var(--accent); }
 .now-title {
   overflow: hidden;
   text-overflow: ellipsis;
