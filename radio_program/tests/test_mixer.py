@@ -1,0 +1,263 @@
+import asyncio
+import sqlite3
+from array import array
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.db import Database
+from app.engine_actions import ClockPair, ControllerDeps
+from app.engine_history import HistoryRecorder
+from app.engine_mixer import PcmMixer
+from app.engine_proc import FILE_MAX_BUFFER_BYTES, InputWorker
+from app.engine_resolve import PlaybackPlanner
+from app.engine_state import ActivePlayback, EngineConfig, TrackPlan
+from app.engine_switch import (
+    EOF_PREROLL_MS,
+    HTTP_MIN_READY_BYTES,
+    eof_ready_for_switch,
+    is_eof_ready,
+    spawn_worker,
+)
+from app.models_api import FadeSettingsPayload
+from app.pcm import (
+    CHUNK_BYTES,
+    FRAME_BYTES,
+    RAMP_DOWN_FRAMES,
+    TICK_FRAMES,
+    mix_ramp_down,
+)
+from app.sources import SourceResolver
+from tests.helpers import BERLIN_TZ, FakeProcess, berlin_dt, make_source
+
+SAMPLE_OLD = 1000
+SAMPLE_NEW = 2000
+SAMPLE_MID = 500
+RAMP_TAIL_MAX = 5
+FADE_5000_MS = 5000
+FADE_200_MS = 200
+PREROLL_CHUNKS = EOF_PREROLL_MS // 100
+FIVE_SEC_CHUNKS = FADE_5000_MS // 100
+
+
+def _pcm(val: int, size: int = CHUNK_BYTES) -> bytes:
+    """Build constant s16le stereo PCM bytes of given sample value."""
+    return array("h", [val] * (size // 2)).tobytes()
+
+
+async def _eof_worker(chunks: list[bytes], exit_code: int = 0) -> InputWorker:
+    """Create a non-live InputWorker pre-filled to EOF."""
+    worker = InputWorker(
+        FakeProcess(chunks=chunks, exit_code=exit_code), is_live=False
+    )
+    await asyncio.sleep(0.01)
+    return worker
+
+
+async def _make_deps(tmp_path: Path) -> ControllerDeps:
+    """Create minimal offline ControllerDeps for unit-testing switch helpers."""
+    media = tmp_path / "media"
+    media.mkdir(exist_ok=True)
+    db = Database(tmp_path / "m.db")
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, text=""))
+    client = httpx.AsyncClient(transport=transport)
+    resolver = SourceResolver(media, BERLIN_TZ, client)
+    clocks = ClockPair(lambda: berlin_dt(2026, 3, 2, 10, 0), lambda: 100.0)
+    return ControllerDeps(
+        db,
+        PlaybackPlanner(db, resolver),
+        HistoryRecorder(db, resolver, clocks.mono_fn),
+        PcmMixer(),
+        lambda _c, _s: asyncio.sleep(0, result=FakeProcess(stall=True)),
+        EngineConfig(),
+        clocks,
+    )
+
+
+def _spy_opens(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """Patch sqlite3.connect and return list capturing open calls."""
+    opens: list[object] = []
+    orig_connect = sqlite3.connect
+
+    def spy_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        opens.append(args)
+        return orig_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", spy_connect)
+    return opens
+
+
+async def test_eof_ready_for_switch_preroll_and_dirty_eof() -> None:
+    """Separate preroll from fade and switch immediately on dirty EOF."""
+    dirty_w = await _eof_worker([], exit_code=1)
+    assert eof_ready_for_switch(dirty_w, FADE_5000_MS)
+
+    file_w = await _eof_worker([_pcm(SAMPLE_OLD)] * (PREROLL_CHUNKS + 3))
+    assert not eof_ready_for_switch(file_w, 0)
+    assert not eof_ready_for_switch(file_w, FADE_200_MS)
+    for _ in range(3):
+        file_w.pop_pcm(CHUNK_BYTES)
+    assert eof_ready_for_switch(file_w, 0)
+    await asyncio.gather(dirty_w.stop(), file_w.stop())
+
+
+async def test_is_eof_ready_uses_same_source_or_zero_for_podcast(
+    tmp_path: Path,
+) -> None:
+    """Use same_source_crossfade_ms for files and 0 for podcasts/radio."""
+    deps = await _make_deps(tmp_path)
+    deps.db.set_fade_settings(
+        FadeSettingsPayload(crossfade_ms=2000, same_source_crossfade_ms=500)
+    )
+    chunks = [_pcm(SAMPLE_OLD)] * (PREROLL_CHUNKS + 2)
+    w_file, w_pod = await _eof_worker(chunks), await _eof_worker(chunks)
+    file_act = ActivePlayback(
+        "p",
+        TrackPlan(make_source("nas", "file", path="."), "a.mp3", False, "a"),
+        w_file,
+        0.0,
+    )
+    pod_act = ActivePlayback(
+        "p",
+        TrackPlan(make_source("pod", "podcast"), "e.mp3", True, "e"),
+        w_pod,
+        0.0,
+    )
+    assert await is_eof_ready(deps, file_act)
+    assert not await is_eof_ready(deps, pod_act)
+    await asyncio.gather(w_file.stop(), w_pod.stop())
+
+
+async def test_m3_is_eof_ready_zero_sqlite_opens_and_live_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Warm is_eof_ready opens 0 SQLite DBs and sees live fade updates."""
+    deps = await _make_deps(tmp_path)
+    deps.db.set_fade_settings(
+        FadeSettingsPayload(crossfade_ms=1000, same_source_crossfade_ms=500)
+    )
+    worker = await _eof_worker([_pcm(SAMPLE_OLD)] * (PREROLL_CHUNKS + 2))
+    active = ActivePlayback(
+        "p",
+        TrackPlan(make_source("nas", "file", path="."), "a.mp3", False, "a"),
+        worker,
+        0.0,
+    )
+    assert await is_eof_ready(deps, active)
+    opens = _spy_opens(monkeypatch)
+    assert await is_eof_ready(deps, active) and not opens
+    deps.db.set_fade_settings(
+        FadeSettingsPayload(crossfade_ms=1000, same_source_crossfade_ms=0)
+    )
+    assert not await is_eof_ready(deps, active)
+    await worker.stop()
+
+
+async def test_h2_eof_zero_fade_slow_incoming_preserves_full_tail() -> None:
+    """EOF with fade=0 holds all outgoing tail bytes then hard-cuts cleanly."""
+    mixer = PcmMixer()
+    half = CHUNK_BYTES // 2
+    old_w = await _eof_worker([_pcm(SAMPLE_OLD)] * 3 + [_pcm(SAMPLE_OLD, half)])
+    new_proc = FakeProcess(stall=True)
+    new_w = InputWorker(new_proc, is_live=True)
+    mixer.begin_crossfade(old_w, 0, preserve_eof_tail=True)
+    new_proc.push_pcm(_pcm(SAMPLE_NEW) * 4)
+    await asyncio.sleep(0.01)
+    ticks = [mixer.next_tick(new_w) for _ in range(5)]
+    assert ticks[:3] == [_pcm(SAMPLE_OLD)] * 3
+    assert ticks[3][:half] == _pcm(SAMPLE_OLD, half)
+    assert ticks[3][half:] == b"\x00" * (CHUNK_BYTES - half)
+    assert ticks[4] == _pcm(SAMPLE_NEW) and mixer.crossfade is None
+    await asyncio.gather(mixer.clear(), new_w.stop())
+
+
+async def test_h2_eof_fade_holds_full_gain_until_fade_window() -> None:
+    """EOF with fade>0 plays full gain until buffered_bytes <= fade_bytes."""
+    mixer = PcmMixer()
+    old_w = await _eof_worker([_pcm(SAMPLE_OLD)] * 4)
+    new_w = await _eof_worker([_pcm(SAMPLE_NEW)] * 4)
+    mixer.begin_crossfade(old_w, FADE_200_MS, preserve_eof_tail=True)
+    assert mixer.next_tick(new_w) == _pcm(SAMPLE_OLD)
+    assert mixer.next_tick(new_w) == _pcm(SAMPLE_OLD)
+    t3 = array("h", mixer.next_tick(new_w))
+    t4 = array("h", mixer.next_tick(new_w))
+    assert t3[0] == SAMPLE_OLD and t3[-1] > SAMPLE_OLD
+    assert t4[0] > SAMPLE_OLD and t4[100] < SAMPLE_NEW and t4[-1] <= SAMPLE_NEW
+    assert mixer.crossfade is None
+    await asyncio.gather(mixer.clear(), new_w.stop())
+
+
+async def test_m1_5000ms_eof_fade_not_shortened() -> None:
+    """Verify 5000 ms file EOF crossfade keeps full 220500-frame duration."""
+    assert FILE_MAX_BUFFER_BYTES >= CHUNK_BYTES * 70
+    mixer = PcmMixer()
+    old_w = await _eof_worker([_pcm(SAMPLE_OLD)] * (FIVE_SEC_CHUNKS + 2))
+    new_w = await _eof_worker([_pcm(SAMPLE_NEW)] * 4)
+    mixer.begin_crossfade(old_w, FADE_5000_MS, preserve_eof_tail=True)
+    assert mixer.next_tick(new_w) == _pcm(SAMPLE_OLD)
+    assert mixer.next_tick(new_w) == _pcm(SAMPLE_OLD)
+    blended = array("h", mixer.next_tick(new_w))
+    assert mixer.crossfade is not None
+    assert mixer.crossfade.total_frames == TICK_FRAMES * FIVE_SEC_CHUNKS
+    assert blended[0] == SAMPLE_OLD
+    await asyncio.gather(mixer.clear(), new_w.stop())
+
+
+async def test_m5_http_min_ready_bytes_and_short_eof_clip() -> None:
+    """HTTP workers wait for min_ready_bytes; short EOF clips ready fast."""
+    plan = TrackPlan(
+        make_source("pod", "podcast"), "https://x/ep.mp3", True, "e"
+    )
+    http_proc = FakeProcess(stall=True)
+
+    async def _factory(_cmd: list[str], _stdin: bool) -> FakeProcess:
+        return http_proc
+
+    http_w = await spawn_worker(_factory, plan, lambda: 100.0)
+    assert http_w.status.min_ready_bytes == HTTP_MIN_READY_BYTES
+    http_proc.push_pcm(_pcm(SAMPLE_NEW) * 2)
+    await asyncio.sleep(0.01)
+    assert not http_w.ready_for_tick()
+    http_proc.push_pcm(_pcm(SAMPLE_NEW) * 3)
+    await asyncio.sleep(0.01)
+    assert http_w.ready_for_tick()
+    short_w = InputWorker(
+        FakeProcess(chunks=[_pcm(SAMPLE_NEW)]),
+        is_live=False,
+        min_ready_bytes=HTTP_MIN_READY_BYTES,
+    )
+    await asyncio.sleep(0.01)
+    assert short_w.ready_for_tick()
+    await asyncio.gather(http_w.stop(), short_w.stop())
+
+
+def test_mix_ramp_down_linear_decay_and_bounds() -> None:
+    """Verify mix_ramp_down decays tail linearly to 0 over ramp frames."""
+    base = _pcm(0, CHUNK_BYTES)
+    tail = _pcm(SAMPLE_OLD, RAMP_DOWN_FRAMES * FRAME_BYTES)
+    out = array("h", mix_ramp_down(base, tail, start_gain=0.5))
+    assert out[0] == SAMPLE_MID
+    mid_idx = (RAMP_DOWN_FRAMES // 2) * 2
+    assert 0 < out[mid_idx] < SAMPLE_MID
+    last_ramp_idx = (RAMP_DOWN_FRAMES - 1) * 2
+    assert 0 <= out[last_ramp_idx] < RAMP_TAIL_MAX
+    assert out[RAMP_DOWN_FRAMES * 2] == 0
+
+
+async def test_l4_superseded_outgoing_ramps_down_over_50ms() -> None:
+    """Superseded outgoing worker ramps down 50 ms; no-PCM swap ignored."""
+    mixer = PcmMixer()
+    w1 = await _eof_worker([_pcm(SAMPLE_OLD)] * 4)
+    w2 = await _eof_worker([_pcm(SAMPLE_MID)] * 4)
+    w_empty = InputWorker(FakeProcess(stall=True), is_live=True)
+    w_cur = await _eof_worker([_pcm(0)] * 4)
+    mixer.begin_crossfade(w1, FADE_200_MS)
+    mixer.begin_crossfade(w_empty, FADE_200_MS)
+    assert mixer.crossfade is not None and mixer.crossfade.outgoing is w1
+    mixer.begin_crossfade(w2, 0)
+    samples = array("h", mixer.next_tick(w_cur))
+    assert samples[0] == SAMPLE_OLD
+    assert samples[RAMP_DOWN_FRAMES * 2 - 2] < RAMP_TAIL_MAX
+    assert samples[RAMP_DOWN_FRAMES * 2] == 0 and w1.eof
+    await asyncio.gather(mixer.clear(), w_cur.stop())

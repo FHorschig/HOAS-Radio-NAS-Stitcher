@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { importIcon } from "./icons.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 import { newProgramSnapshot } from "./unsaved.js";
 
@@ -41,10 +42,16 @@ function buildImportButton(actions) {
       }
     },
   });
-  const btn = el("button", {
-    text: t("import_json"),
-    onClick: () => fileIn.click(),
-  });
+  const btn = el(
+    "button",
+    {
+      className: "header-icon-btn",
+      title: t("import_json"),
+      "aria-label": t("import_json"),
+      onClick: () => fileIn.click(),
+    },
+    [importIcon()]
+  );
   return [fileIn, btn];
 }
 
@@ -58,11 +65,6 @@ export function renderProgramsView(root, state, actions) {
       el("div", { className: "row" }, [
         fileIn,
         el("button", {
-          text: t("export_json"),
-          onClick: () => triggerDownload(api.exportConfigUrl()),
-        }),
-        importBtn,
-        el("button", {
           text: t("content_tab"),
           onClick: () => actions.goContent(),
         }),
@@ -70,6 +72,7 @@ export function renderProgramsView(root, state, actions) {
           text: t("manage_sources"),
           onClick: () => actions.openSourcesModal(),
         }),
+        importBtn,
         el("button", {
           className: "btn-primary",
           text: t("new_program"),

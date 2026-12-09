@@ -121,6 +121,14 @@ class ActivePlayback:
     trackers: PlaybackTrackers = field(default_factory=PlaybackTrackers)
 
 
+@dataclass(frozen=True)
+class TransitionMode:
+    """Policy flags controlling outgoing worker handoff."""
+
+    crossfade: bool = True
+    preserve_eof_tail: bool = False
+
+
 @dataclass
 class CrossfadeState:
     """State of an active PCM crossfade between outgoing and current worker."""
@@ -129,3 +137,4 @@ class CrossfadeState:
     total_frames: int
     offset_frames: int = 0
     started: bool = False
+    preserve_eof_tail: bool = False

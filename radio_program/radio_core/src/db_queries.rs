@@ -5,6 +5,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Row};
 
 use crate::content_rules::validate_and_normalize_content_config;
+use crate::db::MAX_CROSSFADE_MS;
 use crate::db_schema::{
     ARD_0630_URL, DEFAULT_PROGRAM_ID, DEFAULT_PROGRAM_NAME, DEFAULT_SOURCE_ID, FALLBACK_SOURCE_ID,
     SEED_SOURCES,
@@ -552,5 +553,69 @@ pub fn backfill_seed_urls(conn: &Connection, now: &str) -> Result<(), CoreError>
          WHERE id = 'ard_0630' AND (url IS NULL OR TRIM(url) = '')",
         params![ARD_0630_URL, now],
     )?;
+    Ok(())
+}
+
+fn lookup_active_program_crossfade_ms(conn: &Connection) -> Result<Option<i32>, CoreError> {
+    let active_ms: Option<i32> = conn
+        .query_row(
+            "SELECT p.crossfade_ms \
+             FROM settings s \
+             JOIN programs p ON p.id = s.value \
+             WHERE s.key = 'active_program_id'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if active_ms.is_some() {
+        return Ok(active_ms);
+    }
+    let fallback_ms: Option<i32> = conn
+        .query_row(
+            "SELECT crossfade_ms FROM programs \
+             ORDER BY created_at ASC, name ASC, id ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(fallback_ms)
+}
+
+pub fn backfill_fade_settings(conn: &mut Connection) -> Result<(), CoreError> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE programs \
+         SET crossfade_ms = CASE \
+             WHEN crossfade_ms < 0 THEN 0 \
+             WHEN crossfade_ms > ?1 THEN ?1 \
+             ELSE crossfade_ms \
+         END \
+         WHERE crossfade_ms < 0 OR crossfade_ms > ?1",
+        params![MAX_CROSSFADE_MS],
+    )?;
+    let existing_keys: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM settings \
+         WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
+        [],
+        |r| r.get(0),
+    )?;
+    let seed_ms = if existing_keys < 2 {
+        lookup_active_program_crossfade_ms(&tx)?
+    } else {
+        None
+    };
+    if let Some(raw_ms) = seed_ms {
+        let clamped = raw_ms.clamp(0, MAX_CROSSFADE_MS).to_string();
+        tx.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES ('crossfade_ms', ?1)",
+            params![clamped],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO settings (key, value) \
+             VALUES ('same_source_crossfade_ms', ?1)",
+            params![clamped],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }

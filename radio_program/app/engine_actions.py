@@ -6,14 +6,12 @@ from datetime import datetime
 from app.db import Database
 from app.engine_history import HistoryRecorder
 from app.engine_mixer import PcmMixer
-from app.engine_proc import InputWorker, SubprocessFactory
+from app.engine_proc import SubprocessFactory
 from app.engine_resolve import PlanOutcome, PlaybackPlanner
-from app.engine_state import ActivePlayback, EngineConfig, TrackPlan
+from app.engine_state import ActivePlayback, EngineConfig
 from app.engine_transitions import EngineRuntime
 from app.errors import ApiError
 from app.models import ProgramDetail
-from app.pcm import CHUNK_BYTES, FRAME_BYTES, SAMPLE_RATE
-from app.proc_utils import build_file_input_cmd, build_http_input_cmd
 from app.scheduler import matching_slots
 
 LOGGER = logging.getLogger(__name__)
@@ -39,63 +37,6 @@ class ControllerDeps:
     subprocess_factory: SubprocessFactory
     cfg: EngineConfig
     clocks: ClockPair
-
-
-async def spawn_worker(
-    factory: SubprocessFactory,
-    plan: TrackPlan,
-    mono_fn: Callable[[], float],
-) -> InputWorker:
-    """Spawn an InputWorker subprocess for an HTTP or file TrackPlan."""
-    cmd = (
-        build_http_input_cmd(
-            plan.media_target,
-            seek_sec=plan.details.resume_position_sec,
-        )
-        if plan.is_http
-        else build_file_input_cmd(plan.media_target)
-    )
-    proc = await factory(cmd, False)
-    return InputWorker(proc, plan.source.type == "radio", mono_fn)
-
-
-def eof_ready_for_switch(worker: InputWorker, crossfade_ms: int) -> bool:
-    """Return True when EOF error occurs or buffered tail enters fade window."""
-    if not worker.eof:
-        return False
-    if not worker.clean_eof:
-        return True
-    lead_frames = int(SAMPLE_RATE * max(0, crossfade_ms) / 1000.0)
-    lead_bytes = lead_frames * FRAME_BYTES + CHUNK_BYTES
-    return worker.buffered_bytes <= lead_bytes
-
-
-def handoff_worker(
-    old: ActivePlayback | None,
-    mixer: PcmMixer,
-    crossfade_ms: int,
-    crossfade: bool,
-) -> None:
-    """Hand outgoing worker to PcmMixer synchronously before swapping active."""
-    if old is None:
-        return
-    if crossfade and not old.worker.is_drained:
-        mixer.begin_crossfade(old.worker, crossfade_ms)
-    else:
-        mixer.retire_worker(old.worker)
-
-
-async def is_eof_ready(deps: ControllerDeps, active: ActivePlayback) -> bool:
-    """Return True when active worker reached EOF or its fade window."""
-    if not active.worker.eof:
-        return False
-    fade = await deps.db.run(deps.db.fade_settings)
-    fade_ms = (
-        fade.same_source_crossfade_ms
-        if active.plan.source.type == "file"
-        else 0
-    )
-    return eof_ready_for_switch(active.worker, fade_ms)
 
 
 def should_retry_nas(

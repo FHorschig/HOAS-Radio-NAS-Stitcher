@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -80,6 +81,7 @@ fun SourcesScreen(
     onTestSource: suspend (Source) -> Pair<Boolean, String>,
     onRescanSource: suspend (Source) -> Pair<Boolean, Int>,
     onCreateContentForSource: (Source) -> Unit = {},
+    onExportSources: () -> Unit = {},
 ) {
     var search by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<SourceType?>(null) }
@@ -121,9 +123,17 @@ fun SourcesScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
-            FilledTonalButton(onClick = { addingSource = true }) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Text(" ${strings.addSource}")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onExportSources) {
+                    Icon(
+                        Icons.Default.FileUpload,
+                        contentDescription = strings.exportSources,
+                    )
+                }
+                FilledTonalButton(onClick = { addingSource = true }) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Text(" ${strings.addSource}")
+                }
             }
         }
 

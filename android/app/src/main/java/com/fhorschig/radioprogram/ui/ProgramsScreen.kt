@@ -64,7 +64,6 @@ fun ProgramsScreen(
     onEdit: (String) -> Unit,
     onCreate: (ProgramCreateInput) -> Unit,
     onDelete: (String) -> Unit,
-    onExportAll: () -> Unit,
     onExportProgram: (ProgramSummary) -> Unit,
     onImportJson: () -> Unit,
 ) {
@@ -83,7 +82,7 @@ fun ProgramsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 8.dp),
+                .padding(top = 12.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -92,34 +91,20 @@ fun ProgramsScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
-            FilledTonalButton(
-                onClick = { showCreate = true },
-                enabled = sources.isNotEmpty(),
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Text(" ${strings.newProgram}")
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(
-                onClick = onExportAll,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Default.FileUpload, contentDescription = null)
-                Text(" ${strings.exportJson}")
-            }
-            OutlinedButton(
-                onClick = onImportJson,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Default.FileDownload, contentDescription = null)
-                Text(" ${strings.importJson}")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onImportJson) {
+                    Icon(
+                        Icons.Default.FileDownload,
+                        contentDescription = strings.importJson,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { showCreate = true },
+                    enabled = sources.isNotEmpty(),
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Text(" ${strings.newProgram}")
+                }
             }
         }
 

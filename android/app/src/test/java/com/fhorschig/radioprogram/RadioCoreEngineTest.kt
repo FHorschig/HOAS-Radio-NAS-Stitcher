@@ -543,4 +543,75 @@ class RadioCoreEngineTest {
             dbFileB.delete()
         }
     }
+
+    @Test
+    fun scopedExportsV1FadeMigrationAndCrossfadeValidation() {
+        val dbFileA = File.createTempFile("radio-core-scope-a", ".db")
+        val dbFileB = File.createTempFile("radio-core-scope-b", ".db")
+        val dbFileC = File.createTempFile("radio-core-scope-c", ".db")
+        try {
+            val coreA = RadioCore.open(dbFileA.absolutePath, 1u)
+            val coreB = RadioCore.open(dbFileB.absolutePath, 2u)
+            val coreC = RadioCore.open(dbFileC.absolutePath, 3u)
+
+            // N5: per-program crossfadeMs rejects > 5000
+            val overMax = runCatching {
+                coreA.createProgram(ProgramCreateInput("InvalidFade", listOf("br3_live"), 5001))
+            }
+            assertTrue(overMax.isFailure)
+
+            // L9: per-program export excludes unrelated sources & settings
+            val extra = coreA.createSource(
+                SourceInput(
+                    name = "Unreferenced Extra Radio",
+                    sourceType = SourceType.RADIO,
+                    url = "https://extra.example/live.mp3",
+                    path = null,
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = null,
+                    contentConfig = null,
+                )
+            )
+            val scopedProg = coreA.createProgram(
+                ProgramCreateInput("Scoped Show", listOf("br3_live"), 1200)
+            )
+            val progJson = coreA.exportConfigJson(scopedProg.id)
+            assertTrue(progJson.contains("Scoped Show"))
+            assertFalse(progJson.contains(extra.name))
+            assertFalse(progJson.contains("\"settings\""))
+
+            // L9: sources-only export leaves recipient fade settings untouched
+            val customFades = uniffi.radio_core.FadeSettings(crossfadeMs = 1200, sameSourceCrossfadeMs = 300)
+            coreB.setFadeSettings(customFades)
+            val srcJson = coreA.exportSourcesJson()
+            assertTrue(srcJson.contains(extra.name))
+            assertTrue(srcJson.contains("\"contents\": []"))
+            assertTrue(srcJson.contains("\"programs\": []"))
+            assertFalse(srcJson.contains("\"settings\""))
+            val srcImp = coreB.importConfigJson(srcJson)
+            assertEquals(1u, srcImp.sourcesCreated)
+            assertEquals(0u, srcImp.programsCreated)
+            assertEquals(customFades, coreB.getFadeSettings())
+
+            // M4: v1 JSON import (without settings) seeds clamped <= 5000 fades; v2 keeps existing
+            val v1Json = """
+                {
+                  "schema_version": 1,
+                  "active_program_name": "Legacy V1",
+                  "sources": [{"name": "V1 Radio", "type": "radio", "url": "https://v1.example/stream"}],
+                  "programs": [{"name": "Legacy V1", "default_source_name": "V1 Radio", "crossfade_ms": 7000, "slots": []}]
+                }
+            """.trimIndent()
+            coreC.importConfigJson(v1Json)
+            assertEquals(
+                uniffi.radio_core.FadeSettings(crossfadeMs = 5000, sameSourceCrossfadeMs = 5000),
+                coreC.getFadeSettings(),
+            )
+        } finally {
+            dbFileA.delete()
+            dbFileB.delete()
+            dbFileC.delete()
+        }
+    }
 }

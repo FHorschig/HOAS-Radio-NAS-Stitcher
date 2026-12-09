@@ -66,6 +66,26 @@ class _Clock:
         return time.monotonic() + self.offset
 
 
+class FrozenClock:
+    """Deterministic manual wall and monotonic test clock."""
+
+    def __init__(self, now: datetime, mono: float = 100.0) -> None:
+        self.now = now
+        self.mono = mono
+
+    def get_now(self) -> datetime:
+        """Return current test wall-clock datetime."""
+        return self.now
+
+    def get_mono(self) -> float:
+        """Return current frozen monotonic timestamp."""
+        return self.mono
+
+    def advance(self, sec: float) -> None:
+        """Advance frozen monotonic timestamp by sec seconds."""
+        self.mono += sec
+
+
 async def _probe_60s(_t: str, _to: float, _h: bool) -> ProbeResult:
     """Fake ffprobe returning a 60-second duration."""
     return ProbeResult(ok=True, duration_sec=60.0)
@@ -298,6 +318,7 @@ async def _verify_overrun_then_eof(
     pod_id: str,
 ) -> None:
     """Assert podcast overruns end_minute and returns to NAS on clean EOF."""
+    await wait_playing(engine)
     assert (await engine.get_status()).current_title == "Ep One"
     clock.now = berlin_dt(2026, 3, 2, 8, 20)
     await asyncio.sleep(0.04)
@@ -440,13 +461,14 @@ def _assert_no_silent_ticks(proc: FakeProcess, offset: int) -> None:
     assert len(ticks) >= min_switch_ticks and all(t != silent for t in ticks)
 
 
-async def _wait_playing(engine: StreamEngine) -> None:
+async def wait_playing(engine: StreamEngine) -> None:
     """Wait until stream engine reaches playing state with active PCM."""
     max_steps = 30
     for _ in range(max_steps):
         if (await engine.get_status()).state == "playing":
             return
         await asyncio.sleep(0.01)
+    raise AssertionError("Engine did not reach playing state")
 
 
 async def test_source_switch_slow_incoming_has_no_silent_gap(
@@ -459,7 +481,7 @@ async def test_source_switch_slow_incoming_has_no_silent_gap(
             tmp_path, client
         )
         gen = await _start_stream(eng)
-        await _wait_playing(eng)
+        await wait_playing(eng)
         pre_len = len(spawned[0].stdin.written)  # type: ignore[union-attr]
         db.set_active_program_id(p2_id)
         await eng.on_program_changed()
@@ -480,7 +502,7 @@ async def _setup_fade_policy_engine(
 ) -> tuple[Database, StreamEngine, str, str]:
     """Build DB + StreamEngine seeded for global/same-source/podcast fades."""
     _seed_nas(tmp_path, ["a.mp3", "b.mp3"])
-    clock = _Clock(berlin_dt(2026, 3, 2, 10, 0))
+    clock = FrozenClock(berlin_dt(2026, 3, 2, 10, 0))
 
     async def factory(_cmd: list[str], need_stdin: bool) -> FakeProcess:
         proc = FakeProcess(stall=True, is_encoder=need_stdin)
@@ -492,17 +514,16 @@ async def _setup_fade_policy_engine(
     resolver = SourceResolver(
         tmp_path / "media", BERLIN_TZ, client, probe_fn=_probe_60s
     )
-    cfg = EngineConfig(tick_sec=0.25, watchdog_sec=2.0, idle_shutdown_sec=0.05)
     opts = EngineOptions(
-        cfg,
-        factory,  # type: ignore[arg-type]
-        clock.get_now,
-        clock.get_mono,
+        config=FAST_CFG,
+        subprocess_factory=factory,  # type: ignore[arg-type]
+        now_fn=clock.get_now,
+        mono_fn=clock.get_mono,
     )
     engine = StreamEngine(
         EngineDeps(db, resolver, BERLIN_TZ, "Europe/Berlin", "http://x/s", opts)
     )
-    db.fade_settings(
+    db.set_fade_settings(
         FadeSettingsPayload(
             crossfade_ms=TEST_GLOB_FADE_MS,
             same_source_crossfade_ms=TEST_SONG_FADE_MS,
@@ -525,31 +546,45 @@ async def _run_fade_transitions(
 ) -> None:
     """Trigger same-source song skip, cross-source switch, and podcast cut."""
     await eng.skip_song()
+    await asyncio.sleep(0)
     db.set_active_program_id(rad_id)
     await eng.on_program_changed()
+    await asyncio.sleep(0)
     db.set_active_program_id(pod_id)
     await eng.on_program_changed()
+
+
+def spy_crossfade_ms(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Monkeypatch PcmMixer.begin_crossfade to record crossfade_ms values."""
+    recorded: list[int] = []
+    orig_begin = PcmMixer.begin_crossfade
+
+    def spy_begin(
+        self: PcmMixer,
+        outgoing: InputWorker,
+        ms: int,
+        preserve_eof_tail: bool = False,
+    ) -> None:
+        recorded.append(ms)
+        orig_begin(self, outgoing, ms, preserve_eof_tail)
+
+    monkeypatch.setattr(PcmMixer, "begin_crossfade", spy_begin)
+    return recorded
 
 
 async def test_fade_settings_global_same_source_and_podcast_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Apply same-source/global fade durations and disable fade on podcasts."""
-    recorded: list[int] = []
-    orig_begin = PcmMixer.begin_crossfade
-
-    def spy_begin(self: PcmMixer, outgoing: InputWorker, ms: int) -> None:
-        recorded.append(ms)
-        orig_begin(self, outgoing, ms)
-
-    monkeypatch.setattr(PcmMixer, "begin_crossfade", spy_begin)
+    recorded = spy_crossfade_ms(monkeypatch)
     tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=RSS_TWO_EPS))
     async with httpx.AsyncClient(transport=tr) as client:
         db, eng, rad_id, pod_id = await _setup_fade_policy_engine(
             tmp_path, client
         )
-        gen = await _start_stream(eng)
-        await _wait_playing(eng)
+        gen = eng.subscribe()
+        assert await anext(gen) == b"ID3_FAKE_MP3"
+        await wait_playing(eng)
         await _run_fade_transitions(db, eng, rad_id, pod_id)
         assert recorded == [TEST_SONG_FADE_MS, TEST_GLOB_FADE_MS, 0]
         await _close_stream(eng, gen)

@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::RadioDb;
+use crate::db::{RadioDb, DEFAULT_CROSSFADE_MS, MAX_CROSSFADE_MS};
 use crate::db_queries::utc_now_iso;
 use crate::error::CoreError;
 use crate::models::{
-    ContentConfig, FadeSettings, ImportSummary, PodcastAgeFilter, PodcastOrder,
-    ProgramCreateInput, ProgramDetail, ProgramSlotInput, ProgramUpdateInput, SelectionMode,
-    Source, SourceInput, SourceType,
+    ContentConfig, FadeSettings, ImportSummary, PodcastAgeFilter, PodcastOrder, ProgramCreateInput,
+    ProgramDetail, ProgramSlotInput, ProgramUpdateInput, SelectionMode, Source, SourceInput,
+    SourceType,
 };
 
 const SCHEMA_VERSION: u32 = 2;
@@ -27,7 +27,7 @@ struct ExportBundle {
     schema_version: u32,
     #[serde(default)]
     exported_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     active_program_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<ExportSettings>,
@@ -90,7 +90,7 @@ struct ExportProgram {
 }
 
 fn default_crossfade() -> i32 {
-    500
+    DEFAULT_CROSSFADE_MS
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,38 +237,105 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
     }
 }
 
-pub fn export_config_json(db: &RadioDb, program_id: Option<String>) -> Result<String, CoreError> {
-    let all_sources = db.list_sources()?;
-    let portable_sources: Vec<&Source> = all_sources
+fn collect_portable_catalog(all_sources: &[Source]) -> (Vec<&Source>, Vec<&Source>) {
+    let portable_roots: Vec<&Source> = all_sources
         .iter()
         .filter(|s| s.parent_source_id.is_none() && !is_device_local_folder(&s.source_type))
         .collect();
-    let exported_root_ids: HashSet<String> =
-        portable_sources.iter().map(|s| s.id.clone()).collect();
+    let root_ids: HashSet<&str> = portable_roots.iter().map(|s| s.id.as_str()).collect();
     let portable_contents: Vec<&Source> = all_sources
         .iter()
         .filter(|s| {
             s.parent_source_id
                 .as_deref()
-                .map(|pid| exported_root_ids.contains(pid))
-                .unwrap_or(false)
+                .is_some_and(|pid| root_ids.contains(pid))
                 && !is_device_local_folder(&s.source_type)
         })
         .collect();
-    let mut exported_ids = exported_root_ids;
-    for c in &portable_contents {
-        exported_ids.insert(c.id.clone());
+    (portable_roots, portable_contents)
+}
+
+fn collect_program_referenced_ids(prog: &ProgramDetail) -> HashSet<String> {
+    let mut referenced = HashSet::new();
+    if !prog.default_source_id.is_empty() {
+        referenced.insert(prog.default_source_id.clone());
     }
+    if !prog.fallback_source_id.is_empty() {
+        referenced.insert(prog.fallback_source_id.clone());
+    }
+    for sid in &prog.source_ids {
+        if !sid.is_empty() {
+            referenced.insert(sid.clone());
+        }
+    }
+    for slot in &prog.slots {
+        for sid in &slot.source_ids {
+            if !sid.is_empty() {
+                referenced.insert(sid.clone());
+            }
+        }
+    }
+    referenced
+}
+
+fn serialize_export_bundle(bundle: &ExportBundle) -> Result<String, CoreError> {
+    serde_json::to_string_pretty(bundle).map_err(|e| {
+        CoreError::validation(
+            "serialize_error",
+            format!("Failed to serialize export JSON: {e}"),
+        )
+    })
+}
+
+fn export_single_program_bundle(
+    db: &RadioDb,
+    program_id: String,
+    portable_roots: Vec<&Source>,
+    portable_contents: Vec<&Source>,
+) -> Result<ExportBundle, CoreError> {
+    let detail = db.get_program(program_id)?;
+    let referenced = collect_program_referenced_ids(&detail);
+    let scoped_contents: Vec<&Source> = portable_contents
+        .into_iter()
+        .filter(|c| referenced.contains(&c.id))
+        .collect();
+    let mut required_roots: HashSet<&str> = referenced.iter().map(String::as_str).collect();
+    for content in &scoped_contents {
+        if let Some(pid) = content.parent_source_id.as_deref() {
+            required_roots.insert(pid);
+        }
+    }
+    let scoped_sources: Vec<&Source> = portable_roots
+        .into_iter()
+        .filter(|s| required_roots.contains(s.id.as_str()))
+        .collect();
+    let mut exported_ids: HashSet<String> = scoped_sources.iter().map(|s| s.id.clone()).collect();
+    exported_ids.extend(scoped_contents.iter().map(|c| c.id.clone()));
+
+    Ok(ExportBundle {
+        schema_version: SCHEMA_VERSION,
+        exported_at: Some(utc_now_iso()),
+        active_program_name: None,
+        settings: None,
+        sources: scoped_sources.into_iter().map(to_export_source).collect(),
+        contents: scoped_contents.into_iter().map(to_export_content).collect(),
+        programs: vec![to_export_program(&detail, &exported_ids)],
+    })
+}
+
+fn export_full_bundle(
+    db: &RadioDb,
+    portable_roots: Vec<&Source>,
+    portable_contents: Vec<&Source>,
+) -> Result<ExportBundle, CoreError> {
+    let mut exported_ids: HashSet<String> = portable_roots.iter().map(|s| s.id.clone()).collect();
+    exported_ids.extend(portable_contents.iter().map(|c| c.id.clone()));
 
     let list = db.list_programs()?;
-    let target_ids: Vec<String> = match program_id {
-        Some(pid) => vec![pid],
-        None => list.programs.into_iter().map(|p| p.id).collect(),
-    };
-    let mut programs = Vec::with_capacity(target_ids.len());
+    let mut programs = Vec::with_capacity(list.programs.len());
     let mut active_name = None;
-    for pid in target_ids {
-        let detail = db.get_program(pid)?;
+    for summary in list.programs {
+        let detail = db.get_program(summary.id)?;
         if detail.id == list.active_program_id {
             active_name = Some(detail.name.clone());
         }
@@ -276,7 +343,7 @@ pub fn export_config_json(db: &RadioDb, program_id: Option<String>) -> Result<St
     }
 
     let fade = db.get_fade_settings()?;
-    let bundle = ExportBundle {
+    Ok(ExportBundle {
         schema_version: SCHEMA_VERSION,
         exported_at: Some(utc_now_iso()),
         active_program_name: active_name,
@@ -284,19 +351,42 @@ pub fn export_config_json(db: &RadioDb, program_id: Option<String>) -> Result<St
             crossfade_ms: fade.crossfade_ms,
             same_source_crossfade_ms: fade.same_source_crossfade_ms,
         }),
-        sources: portable_sources.into_iter().map(to_export_source).collect(),
+        sources: portable_roots.into_iter().map(to_export_source).collect(),
         contents: portable_contents
             .into_iter()
             .map(to_export_content)
             .collect(),
         programs,
-    };
-    serde_json::to_string_pretty(&bundle).map_err(|e| {
-        CoreError::validation(
-            "serialize_error",
-            format!("Failed to serialize export JSON: {e}"),
-        )
     })
+}
+
+pub fn export_config_json(db: &RadioDb, program_id: Option<String>) -> Result<String, CoreError> {
+    let all_sources = db.list_sources()?;
+    let (portable_roots, portable_contents) = collect_portable_catalog(&all_sources);
+    let bundle = match program_id {
+        Some(pid) => export_single_program_bundle(db, pid, portable_roots, portable_contents)?,
+        None => export_full_bundle(db, portable_roots, portable_contents)?,
+    };
+    serialize_export_bundle(&bundle)
+}
+
+pub fn export_sources_json(db: &RadioDb) -> Result<String, CoreError> {
+    let roots = db.list_root_sources()?;
+    let sources = roots
+        .iter()
+        .filter(|s| !is_device_local_folder(&s.source_type))
+        .map(to_export_source)
+        .collect();
+    let bundle = ExportBundle {
+        schema_version: SCHEMA_VERSION,
+        exported_at: Some(utc_now_iso()),
+        active_program_name: None,
+        settings: None,
+        sources,
+        contents: Vec::new(),
+        programs: Vec::new(),
+    };
+    serialize_export_bundle(&bundle)
 }
 
 fn parse_export_source_type(raw: &str) -> Result<SourceType, CoreError> {
@@ -467,6 +557,73 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
         }
     }
 
+    import_programs(db, &bundle.programs, &id_map, &non_local_ids, &mut summary)?;
+    apply_imported_fade_settings(db, &bundle)?;
+
+    Ok(summary)
+}
+
+fn map_export_slots(
+    slots: &[ExportSlot],
+    id_map: &HashMap<String, String>,
+    non_local_ids: &HashSet<String>,
+    summary: &mut ImportSummary,
+) -> Vec<ProgramSlotInput> {
+    let mut out = Vec::new();
+    for (idx, slot) in slots.iter().enumerate() {
+        let mut mapped_sids = Vec::new();
+        let mut seen = HashSet::new();
+        for sid in &slot.source_ids {
+            let resolved = id_map
+                .get(sid)
+                .cloned()
+                .or_else(|| non_local_ids.contains(sid).then(|| sid.clone()));
+            if let Some(target_sid) = resolved {
+                if seen.insert(target_sid.clone()) {
+                    mapped_sids.push(target_sid);
+                }
+            }
+        }
+        if mapped_sids.is_empty() {
+            summary.slots_skipped += 1;
+            continue;
+        }
+        let weekdays = if slot.weekdays.is_empty() {
+            vec![0, 1, 2, 3, 4, 5, 6]
+        } else {
+            slot.weekdays.clone()
+        };
+        out.push(ProgramSlotInput {
+            id: None,
+            name: slot.name.clone(),
+            enabled: slot.enabled,
+            selection_mode: SelectionMode::parse(slot.selection_mode.as_deref().unwrap_or("queue")),
+            start_minute: slot.start_minute,
+            end_minute: slot.end_minute,
+            repeat_hourly: slot.repeat_hourly,
+            weekdays,
+            end_on_episode_conclude: slot.end_on_episode_conclude,
+            sort_order: if slot.sort_order >= 0 {
+                slot.sort_order
+            } else {
+                idx as i32
+            },
+            source_ids: mapped_sids,
+        });
+    }
+    out
+}
+
+fn import_programs(
+    db: &RadioDb,
+    programs: &[ExportProgram],
+    id_map: &HashMap<String, String>,
+    non_local_ids: &HashSet<String>,
+    summary: &mut ImportSummary,
+) -> Result<(), CoreError> {
+    if !programs.iter().any(|p| !p.name.trim().is_empty()) {
+        return Ok(());
+    }
     let all_sources_after = db.list_sources()?;
     let fallback_local = default_local_source_id(&all_sources_after).ok_or_else(|| {
         CoreError::validation("no_sources_available", "No sources available for import")
@@ -480,63 +637,20 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
         .map(|p| (p.name.trim().to_lowercase(), p.id))
         .collect();
 
-    for prog in &bundle.programs {
+    for prog in programs {
         let name = prog.name.trim();
         if name.is_empty() {
             continue;
         }
         let source_ids = resolve_program_sources(
             prog,
-            &id_map,
-            &non_local_ids,
+            id_map,
+            non_local_ids,
             &fallback_local,
             &fallback_radio,
         );
-        let mut slots = Vec::new();
-        for (idx, slot) in prog.slots.iter().enumerate() {
-            let mut mapped_sids = Vec::new();
-            let mut seen = HashSet::new();
-            for sid in &slot.source_ids {
-                let resolved = id_map
-                    .get(sid)
-                    .cloned()
-                    .or_else(|| non_local_ids.contains(sid).then(|| sid.clone()));
-                if let Some(target_sid) = resolved {
-                    if seen.insert(target_sid.clone()) {
-                        mapped_sids.push(target_sid);
-                    }
-                }
-            }
-            if mapped_sids.is_empty() {
-                summary.slots_skipped += 1;
-                continue;
-            }
-            let weekdays = if slot.weekdays.is_empty() {
-                vec![0, 1, 2, 3, 4, 5, 6]
-            } else {
-                slot.weekdays.clone()
-            };
-            slots.push(ProgramSlotInput {
-                id: None,
-                name: slot.name.clone(),
-                enabled: slot.enabled,
-                selection_mode: SelectionMode::parse(
-                    slot.selection_mode.as_deref().unwrap_or("queue"),
-                ),
-                start_minute: slot.start_minute,
-                end_minute: slot.end_minute,
-                repeat_hourly: slot.repeat_hourly,
-                weekdays,
-                end_on_episode_conclude: slot.end_on_episode_conclude,
-                sort_order: if slot.sort_order >= 0 {
-                    slot.sort_order
-                } else {
-                    idx as i32
-                },
-                source_ids: mapped_sids,
-            });
-        }
-        let crossfade = prog.crossfade_ms.clamp(0, 10_000);
+        let slots = map_export_slots(&prog.slots, id_map, non_local_ids, summary);
+        let crossfade = prog.crossfade_ms.clamp(0, MAX_CROSSFADE_MS);
         let name_key = name.to_lowercase();
         if let Some(existing_id) = existing_by_name.get(&name_key).cloned() {
             db.update_program(
@@ -570,15 +684,51 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
             summary.programs_created += 1;
         }
     }
+    Ok(())
+}
 
+fn select_v1_fade_crossfade_ms(bundle: &ExportBundle) -> Option<i32> {
+    if bundle.schema_version != 1 {
+        return None;
+    }
+    let valid: Vec<&ExportProgram> = bundle
+        .programs
+        .iter()
+        .filter(|p| !p.name.trim().is_empty())
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    let active_key = bundle
+        .active_program_name
+        .as_deref()
+        .map(|n| n.trim().to_lowercase())
+        .filter(|n| !n.is_empty());
+    let chosen = active_key
+        .as_deref()
+        .and_then(|key| {
+            valid
+                .iter()
+                .copied()
+                .find(|p| p.name.trim().to_lowercase() == key)
+        })
+        .unwrap_or(valid[0]);
+    Some(chosen.crossfade_ms.clamp(0, MAX_CROSSFADE_MS))
+}
+
+fn apply_imported_fade_settings(db: &RadioDb, bundle: &ExportBundle) -> Result<(), CoreError> {
     if let Some(ext) = &bundle.settings {
         db.set_fade_settings(FadeSettings {
-            crossfade_ms: ext.crossfade_ms.clamp(0, 5000),
-            same_source_crossfade_ms: ext.same_source_crossfade_ms.clamp(0, 5000),
+            crossfade_ms: ext.crossfade_ms.clamp(0, MAX_CROSSFADE_MS),
+            same_source_crossfade_ms: ext.same_source_crossfade_ms.clamp(0, MAX_CROSSFADE_MS),
+        })?;
+    } else if let Some(ms) = select_v1_fade_crossfade_ms(bundle) {
+        db.set_fade_settings(FadeSettings {
+            crossfade_ms: ms,
+            same_source_crossfade_ms: ms,
         })?;
     }
-
-    Ok(summary)
+    Ok(())
 }
 
 fn resolve_mapped_source(
@@ -665,6 +815,12 @@ pub fn export_config_json_from_db(
 ) -> Result<String, CoreError> {
     let db = RadioDb::open_internal(&db_path)?;
     export_config_json(&db, program_id)
+}
+
+#[uniffi::export]
+pub fn export_sources_json_from_db(db_path: String) -> Result<String, CoreError> {
+    let db = RadioDb::open_internal(&db_path)?;
+    export_sources_json(&db)
 }
 
 #[uniffi::export]
@@ -819,7 +975,7 @@ mod tests {
         )
         .unwrap();
 
-        // Export only Workday + all portable sources & contents
+        // Export only Workday + its referenced portable sources & contents
         let exported = export_config_json(&db_a, Some(prog.id)).unwrap();
         assert!(!exported.contains("content://com.android.externalstorage"));
         assert!(!exported.contains("Phone Jazz"));
@@ -934,5 +1090,634 @@ mod tests {
 
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);
+    }
+
+    #[test]
+    fn v1_import_seeds_fade_settings_from_active_or_first_program_and_clamps() {
+        let (path, db) = temp_db("v1_fade_fallback");
+        db.set_fade_settings(FadeSettings {
+            crossfade_ms: 900,
+            same_source_crossfade_ms: 300,
+        })
+        .unwrap();
+
+        // Case-insensitive Unicode match on active_program_name
+        let v1_active_match = r#"{
+            "schema_version": 1,
+            "active_program_name": "  frühstück  ",
+            "sources": [],
+            "programs": [
+                {"name": "First", "default_source_id": "br3_live", "crossfade_ms": 1200},
+                {"name": "Frühstück", "default_source_id": "br3_live", "crossfade_ms": 2750}
+            ]
+        }"#;
+        import_config_json(&db, v1_active_match).unwrap();
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 2750,
+                same_source_crossfade_ms: 2750,
+            }
+        );
+
+        // Unmatched or whitespace-only active_program_name falls back to first valid program
+        let v1_fallback_first = r#"{
+            "schema_version": 1,
+            "active_program_name": "   ",
+            "sources": [],
+            "programs": [
+                {"name": "   ", "default_source_id": "br3_live", "crossfade_ms": 4000},
+                {"name": "FallbackFirst", "default_source_id": "br3_live", "crossfade_ms": 1400},
+                {"name": "Second", "default_source_id": "br3_live", "crossfade_ms": 2200}
+            ]
+        }"#;
+        import_config_json(&db, v1_fallback_first).unwrap();
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1400,
+                same_source_crossfade_ms: 1400,
+            }
+        );
+
+        // Legacy v1 crossfade_ms > 5000 is clamped to 5000 (never rejected)
+        let v1_over_max = r#"{
+            "schema_version": 1,
+            "sources": [],
+            "programs": [
+                {"name": "LegacyHigh", "default_source_id": "br3_live", "crossfade_ms": 8000}
+            ]
+        }"#;
+        import_config_json(&db, v1_over_max).unwrap();
+        let legacy_high = db
+            .list_programs()
+            .unwrap()
+            .programs
+            .into_iter()
+            .find(|p| p.name == "LegacyHigh")
+            .unwrap();
+        assert_eq!(legacy_high.crossfade_ms, 5000);
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 5000,
+                same_source_crossfade_ms: 5000,
+            }
+        );
+
+        // Explicit 0 preserved (not replaced with 500); negative clamped to 0
+        let v1_zero = r#"{
+            "schema_version": 1,
+            "sources": [],
+            "programs": [
+                {"name": "ZeroV1", "default_source_id": "br3_live", "crossfade_ms": 0}
+            ]
+        }"#;
+        import_config_json(&db, v1_zero).unwrap();
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 0,
+                same_source_crossfade_ms: 0,
+            }
+        );
+
+        let v1_neg = r#"{
+            "schema_version": 1,
+            "sources": [],
+            "programs": [
+                {"name": "NegV1", "default_source_id": "br3_live", "crossfade_ms": -200}
+            ]
+        }"#;
+        import_config_json(&db, v1_neg).unwrap();
+        let neg_prog = db
+            .list_programs()
+            .unwrap()
+            .programs
+            .into_iter()
+            .find(|p| p.name == "NegV1")
+            .unwrap();
+        assert_eq!(neg_prog.crossfade_ms, 0);
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 0,
+                same_source_crossfade_ms: 0,
+            }
+        );
+
+        // Explicit settings in v1 take precedence over program crossfade and are clamped
+        let v1_with_settings = r#"{
+            "schema_version": 1,
+            "settings": {"crossfade_ms": 6000, "same_source_crossfade_ms": -5},
+            "sources": [],
+            "programs": [
+                {"name": "WithSettings", "default_source_id": "br3_live", "crossfade_ms": 1000}
+            ]
+        }"#;
+        import_config_json(&db, v1_with_settings).unwrap();
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 5000,
+                same_source_crossfade_ms: 0,
+            }
+        );
+
+        // v1 without settings and no valid programs leaves existing fade settings untouched
+        let v1_empty = r#"{"schema_version": 1, "sources": [], "programs": []}"#;
+        import_config_json(&db, v1_empty).unwrap();
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 5000,
+                same_source_crossfade_ms: 0,
+            }
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn v2_import_without_settings_leaves_fade_settings_untouched() {
+        let (path, db) = temp_db("v2_no_settings");
+        db.set_fade_settings(FadeSettings {
+            crossfade_ms: 1600,
+            same_source_crossfade_ms: 400,
+        })
+        .unwrap();
+
+        let v2_prog_only = r#"{
+            "schema_version": 2,
+            "sources": [],
+            "programs": [
+                {
+                    "name": "ScopedImport",
+                    "default_source_id": "br3_live",
+                    "source_ids": ["br3_live"],
+                    "crossfade_ms": 3000,
+                    "slots": []
+                }
+            ]
+        }"#;
+        let summary = import_config_json(&db, v2_prog_only).unwrap();
+        assert_eq!(summary.programs_created, 1);
+        let imported_prog = db
+            .list_programs()
+            .unwrap()
+            .programs
+            .into_iter()
+            .find(|p| p.name == "ScopedImport")
+            .unwrap();
+        assert_eq!(imported_prog.crossfade_ms, 3000);
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1600,
+                same_source_crossfade_ms: 400,
+            }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scoped_program_export_includes_only_referenced_portable_items_and_parent_roots() {
+        let (path_a, db_a) = temp_db("scoped_a");
+        let (path_b, db_b) = temp_db("scoped_b");
+
+        db_a.set_fade_settings(FadeSettings {
+            crossfade_ms: 2100,
+            same_source_crossfade_ms: 350,
+        })
+        .unwrap();
+
+        let radio_used = db_a
+            .create_source(SourceInput {
+                name: "Radio Used".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://used.example.com/live.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let _radio_unused = db_a
+            .create_source(SourceInput {
+                name: "Radio Unused".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://unused.example.com/live.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let radio_parent_only = db_a
+            .create_source(SourceInput {
+                name: "Parent Only Radio".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://parent-only.example.com/live.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let content_used = db_a
+            .create_source(SourceInput {
+                name: "Used Window".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(radio_parent_only.id.clone()),
+                content_config: Some(ContentConfig {
+                    radio_window: Some(crate::models::RadioTimeWindow {
+                        start_minute: 480,
+                        end_minute: 495,
+                        repeat_hourly: false,
+                        repeat_until_minute: None,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                    }),
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        let _content_unused = db_a
+            .create_source(SourceInput {
+                name: "Unused Sibling Window".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(radio_parent_only.id.clone()),
+                content_config: Some(ContentConfig {
+                    radio_window: Some(crate::models::RadioTimeWindow {
+                        start_minute: 600,
+                        end_minute: 615,
+                        repeat_hourly: false,
+                        repeat_until_minute: None,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                    }),
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        let pod_disabled_slot = db_a
+            .create_source(SourceInput {
+                name: "Disabled Slot Pod".into(),
+                source_type: SourceType::Podcast,
+                url: Some("https://feeds.example.com/disabled.xml".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let file_root = db_a
+            .create_source(SourceInput {
+                name: "Local Folder".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("/music/local".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let file_content = db_a
+            .create_source(SourceInput {
+                name: "Local Playlist".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(file_root.id.clone()),
+                content_config: Some(ContentConfig {
+                    selected_dirs: vec!["Ambient".into()],
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+
+        let prog_a = db_a
+            .create_program(ProgramCreateInput {
+                name: "ProgA".into(),
+                source_ids: vec![file_root.id.clone(), radio_used.id.clone()],
+                crossfade_ms: 900,
+            })
+            .unwrap();
+        db_a.update_program(
+            prog_a.id.clone(),
+            ProgramUpdateInput {
+                name: "ProgA".into(),
+                source_ids: vec![file_root.id.clone(), radio_used.id.clone()],
+                crossfade_ms: 900,
+                slots: vec![
+                    ProgramSlotInput {
+                        id: None,
+                        name: "Enabled Content Slot".into(),
+                        enabled: true,
+                        selection_mode: SelectionMode::Queue,
+                        start_minute: 480,
+                        end_minute: 495,
+                        repeat_hourly: false,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                        end_on_episode_conclude: true,
+                        sort_order: 0,
+                        source_ids: vec![content_used.id.clone(), file_content.id],
+                    },
+                    ProgramSlotInput {
+                        id: None,
+                        name: "Disabled Pod Slot".into(),
+                        enabled: false,
+                        selection_mode: SelectionMode::Queue,
+                        start_minute: 540,
+                        end_minute: 570,
+                        repeat_hourly: false,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                        end_on_episode_conclude: true,
+                        sort_order: 1,
+                        source_ids: vec![pod_disabled_slot.id.clone()],
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let _prog_b = db_a
+            .create_program(ProgramCreateInput {
+                name: "ProgB".into(),
+                source_ids: vec!["br3_live".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        db_a.set_active_program_id(prog_a.id.clone()).unwrap();
+
+        // Missing program ID returns NotFound
+        let missing_err = export_config_json(&db_a, Some("nonexistent".into())).unwrap_err();
+        assert!(matches!(
+            missing_err,
+            CoreError::NotFound { ref code, .. } if code == "program_not_found"
+        ));
+
+        // Scoped export of ProgA (even while active) omits settings, active_program_name, unreferenced catalog items
+        let exported = export_config_json(&db_a, Some(prog_a.id)).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(val["schema_version"], 2);
+        assert!(val["exported_at"].is_string());
+        assert!(val.get("settings").is_none());
+        assert!(val.get("active_program_name").is_none());
+
+        let prog_names: Vec<&str> = val["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(prog_names, vec!["ProgA"]);
+
+        let source_ids: Vec<&str> = val["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            source_ids,
+            vec![
+                radio_used.id.as_str(),
+                radio_parent_only.id.as_str(),
+                pod_disabled_slot.id.as_str(),
+            ]
+        );
+
+        let content_ids: Vec<&str> = val["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(content_ids, vec![content_used.id.as_str()]);
+
+        // Importing scoped export into db_b preserves db_b fade settings, active program, and existing programs
+        db_b.set_fade_settings(FadeSettings {
+            crossfade_ms: 1300,
+            same_source_crossfade_ms: 200,
+        })
+        .unwrap();
+        let _keep = db_b
+            .create_program(ProgramCreateInput {
+                name: "KeepMe".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: 600,
+            })
+            .unwrap();
+
+        let summary = import_config_json(&db_b, &exported).unwrap();
+        assert_eq!(summary.sources_created, 3);
+        assert_eq!(summary.contents_created, 1);
+        assert_eq!(summary.programs_created, 1);
+        assert_eq!(
+            db_b.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1300,
+                same_source_crossfade_ms: 200,
+            }
+        );
+        assert_eq!(db_b.get_active_program_id().unwrap(), "standardprogramm");
+
+        let progs_b = db_b.list_programs().unwrap().programs;
+        assert!(progs_b.iter().any(|p| p.name == "KeepMe"));
+        assert!(progs_b.iter().any(|p| p.name == "Standardprogramm"));
+        let imported_a = progs_b.iter().find(|p| p.name == "ProgA").unwrap();
+        let detail_a = db_b.get_program(imported_a.id.clone()).unwrap();
+        assert_eq!(detail_a.slots.len(), 2);
+        assert!(detail_a.slots[0].enabled);
+        assert!(!detail_a.slots[1].enabled);
+        let imported_content = db_b.list_contents(None).unwrap();
+        assert_eq!(imported_content.len(), 1);
+        assert_eq!(imported_content[0].name, "Used Window");
+        assert!(detail_a.slots[0]
+            .source_ids
+            .contains(&imported_content[0].id));
+        let parent_b = db_b
+            .get_source(imported_content[0].parent_source_id.clone().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parent_b.name, "Parent Only Radio");
+
+        // Program referencing only File sources exports empty sources/contents and imports cleanly
+        let local_only = db_a
+            .create_program(ProgramCreateInput {
+                name: "LocalOnly".into(),
+                source_ids: vec![file_root.id],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        let local_json = export_config_json(&db_a, Some(local_only.id)).unwrap();
+        let local_val: serde_json::Value = serde_json::from_str(&local_json).unwrap();
+        assert!(local_val["sources"].as_array().unwrap().is_empty());
+        assert!(local_val["contents"].as_array().unwrap().is_empty());
+        let local_sum = import_config_json(&db_b, &local_json).unwrap();
+        assert_eq!(local_sum.programs_created, 1);
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
+    }
+
+    #[test]
+    fn export_sources_json_exports_only_portable_roots_and_imports_cleanly() {
+        let (path_a, db_a) = temp_db("sources_only_a");
+        let (path_b, db_b) = temp_db("sources_only_b");
+
+        db_a.set_fade_settings(FadeSettings {
+            crossfade_ms: 2200,
+            same_source_crossfade_ms: 450,
+        })
+        .unwrap();
+        let custom_radio = db_a
+            .create_source(SourceInput {
+                name: "Smooth Radio".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://smooth.example.com/stream.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let _custom_pod = db_a
+            .create_source(SourceInput {
+                name: "Science Weekly".into(),
+                source_type: SourceType::Podcast,
+                url: Some("https://feeds.example.com/science.xml".into()),
+                path: None,
+                podcast_order: PodcastOrder::OldestFirst,
+                podcast_age_filter: PodcastAgeFilter::ThisMonth,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let _portable_content = db_a
+            .create_source(SourceInput {
+                name: "Smooth News".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(custom_radio.id),
+                content_config: Some(ContentConfig {
+                    radio_window: Some(crate::models::RadioTimeWindow {
+                        start_minute: 420,
+                        end_minute: 430,
+                        repeat_hourly: false,
+                        repeat_until_minute: None,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                    }),
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        let _local_file = db_a
+            .create_source(SourceInput {
+                name: "USB Drive".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("/mnt/usb".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let _custom_prog = db_a
+            .create_program(ProgramCreateInput {
+                name: "UnexportedProg".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: 800,
+            })
+            .unwrap();
+
+        let json_direct = export_sources_json(&db_a).unwrap();
+        let json_from_db =
+            export_sources_json_from_db(path_a.to_string_lossy().to_string()).unwrap();
+
+        for raw in [&json_direct, &json_from_db] {
+            let val: serde_json::Value = serde_json::from_str(raw).unwrap();
+            assert_eq!(val["schema_version"], 2);
+            assert!(val["exported_at"].is_string());
+            assert!(val.get("settings").is_none());
+            assert!(val.get("active_program_name").is_none());
+            assert!(val["contents"].as_array().unwrap().is_empty());
+            assert!(val["programs"].as_array().unwrap().is_empty());
+
+            let sources = val["sources"].as_array().unwrap();
+            // 5 seeded portable roots + Smooth Radio + Science Weekly
+            assert_eq!(sources.len(), 7);
+            assert!(sources.iter().all(|s| s["type"] != "file"));
+            assert!(sources.iter().any(|s| s["name"] == "Smooth Radio"));
+            assert!(sources.iter().any(|s| s["name"] == "Science Weekly"));
+            assert!(!sources.iter().any(|s| s["name"] == "Smooth News"));
+            assert!(!sources.iter().any(|s| s["name"] == "USB Drive"));
+        }
+
+        // Import into db_b leaves existing fade settings, active program, and programs untouched
+        db_b.set_fade_settings(FadeSettings {
+            crossfade_ms: 1100,
+            same_source_crossfade_ms: 250,
+        })
+        .unwrap();
+        let first = import_config_json(&db_b, &json_direct).unwrap();
+        assert_eq!(first.sources_created, 2);
+        assert_eq!(first.sources_deduplicated, 5);
+        assert_eq!(first.contents_created, 0);
+        assert_eq!(first.programs_created, 0);
+        assert_eq!(first.programs_updated, 0);
+        assert_eq!(
+            db_b.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1100,
+                same_source_crossfade_ms: 250,
+            }
+        );
+        assert_eq!(db_b.get_active_program_id().unwrap(), "standardprogramm");
+        assert_eq!(db_b.list_programs().unwrap().programs.len(), 1);
+
+        // Re-importing deduplicates all 7 portable roots
+        let second = import_config_json(&db_b, &json_direct).unwrap();
+        assert_eq!(second.sources_created, 0);
+        assert_eq!(second.sources_deduplicated, 7);
+
+        // Sources-only / empty-programs bundle imports cleanly even when DB has 0 sources & 0 programs
+        let (path_empty, db_empty) = temp_db("sources_only_empty");
+        let conn = crate::db_queries::open_connection(&path_empty).unwrap();
+        conn.execute("DELETE FROM programs", []).unwrap();
+        conn.execute("DELETE FROM sources", []).unwrap();
+        drop(conn);
+        let empty_sum = import_config_json(
+            &db_empty,
+            r#"{"schema_version":2,"sources":[],"programs":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(empty_sum.sources_created, 0);
+        assert_eq!(empty_sum.programs_created, 0);
+        let seeded_from_sources = import_config_json(&db_empty, &json_direct).unwrap();
+        assert_eq!(seeded_from_sources.sources_created, 7);
+        assert_eq!(seeded_from_sources.programs_created, 0);
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
+        let _ = std::fs::remove_file(path_empty);
     }
 }

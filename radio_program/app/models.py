@@ -175,7 +175,7 @@ class ProgramCreate(BaseModel):
     default_source_id: str = ""
     fallback_source_id: str = ""
     source_ids: list[str] = Field(default_factory=list)
-    crossfade_ms: int = Field(default=500, ge=0, le=5000)
+    crossfade_ms: int = Field(default=500, ge=0, le=5000, deprecated=True)
 
     @model_validator(mode="after")
     def check_sources(self) -> "ProgramCreate":

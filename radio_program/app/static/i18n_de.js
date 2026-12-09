@@ -220,4 +220,7 @@ export const DE = {
   fade_podcast_notice:
     "Keine Überblendung bei Podcasts: Übergänge zu, von oder zwischen " +
     "Podcast-Folgen erfolgen immer ohne Überlappung.",
+  export_sources: "Quellen exportieren",
+  settings_load_error: "Einstellungen konnten nicht geladen werden.",
+  retry: "Erneut versuchen",
 };

@@ -7,11 +7,11 @@ use uuid::Uuid;
 
 use crate::db_history;
 use crate::db_queries::{
-    backfill_program_sources, backfill_seed_urls, ensure_sources_exist, fetch_program_detail_conn,
-    fetch_program_sources, fetch_source_conn, is_constraint_err, migrate_source_content_columns,
-    normalize_program_sources, open_connection, replace_program_sources,
-    resolve_and_validate_source_input, row_to_source, seed_if_empty, utc_now_iso,
-    validate_slot_input, SOURCE_SELECT_SQL,
+    backfill_fade_settings, backfill_program_sources, backfill_seed_urls, ensure_sources_exist,
+    fetch_program_detail_conn, fetch_program_sources, fetch_source_conn, is_constraint_err,
+    migrate_source_content_columns, normalize_program_sources, open_connection,
+    replace_program_sources, resolve_and_validate_source_input, row_to_source, seed_if_empty,
+    utc_now_iso, validate_slot_input, SOURCE_SELECT_SQL,
 };
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
@@ -49,7 +49,7 @@ impl RadioDb {
 
     fn init_schema(&self) -> Result<(), CoreError> {
         let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let mut conn = open_connection(&self.path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         migrate_source_content_columns(&conn)?;
@@ -57,6 +57,7 @@ impl RadioDb {
         seed_if_empty(&conn, &now)?;
         backfill_seed_urls(&conn, &now)?;
         backfill_program_sources(&conn)?;
+        backfill_fade_settings(&mut conn)?;
         Ok(())
     }
 
@@ -68,6 +69,16 @@ impl RadioDb {
             .unwrap_or(DEFAULT_CROSSFADE_MS)
             .clamp(0, MAX_CROSSFADE_MS))
     }
+}
+
+fn validate_program_crossfade(crossfade_ms: i32) -> Result<(), CoreError> {
+    if !(0..=MAX_CROSSFADE_MS).contains(&crossfade_ms) {
+        return Err(CoreError::validation(
+            "invalid_crossfade",
+            "crossfade_ms must be in 0..=5000",
+        ));
+    }
+    Ok(())
 }
 
 #[uniffi::export]
@@ -108,15 +119,17 @@ impl RadioDb {
             ));
         }
         let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
-        conn.execute(
+        let mut conn = open_connection(&self.path)?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('crossfade_ms', ?1)",
             params![settings.crossfade_ms.to_string()],
         )?;
-        conn.execute(
+        tx.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('same_source_crossfade_ms', ?1)",
             params![settings.same_source_crossfade_ms.to_string()],
         )?;
+        tx.commit()?;
         Ok(settings)
     }
 
@@ -374,12 +387,7 @@ impl RadioDb {
                 "Program name required",
             ));
         }
-        if !(0..=10000).contains(&input.crossfade_ms) {
-            return Err(CoreError::validation(
-                "invalid_crossfade",
-                "crossfade_ms must be in 0..=10000",
-            ));
-        }
+        validate_program_crossfade(input.crossfade_ms)?;
         let normalized = normalize_program_sources(&input.source_ids)?;
         let default_source_id = normalized[0].clone();
         let fallback_source_id = normalized
@@ -425,12 +433,7 @@ impl RadioDb {
                 "Program name required",
             ));
         }
-        if !(0..=10000).contains(&input.crossfade_ms) {
-            return Err(CoreError::validation(
-                "invalid_crossfade",
-                "crossfade_ms must be in 0..=10000",
-            ));
-        }
+        validate_program_crossfade(input.crossfade_ms)?;
         let normalized = normalize_program_sources(&input.source_ids)?;
         let default_source_id = normalized[0].clone();
         let fallback_source_id = normalized
@@ -1086,6 +1089,505 @@ mod tests {
             .unwrap_err(),
             CoreError::Validation { .. }
         ));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn set_fade_settings_rolls_back_atomically_on_second_write_failure() {
+        let (path, db) = temp_db("fade_tx_rollback");
+        db.set_fade_settings(FadeSettings {
+            crossfade_ms: 1000,
+            same_source_crossfade_ms: 400,
+        })
+        .unwrap();
+
+        let conn = open_connection(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_same_source_fade \
+             BEFORE INSERT ON settings \
+             WHEN NEW.key = 'same_source_crossfade_ms' \
+             BEGIN \
+                 SELECT RAISE(ABORT, 'simulated second write failure'); \
+             END;",
+        )
+        .unwrap();
+        drop(conn);
+
+        let err = db
+            .set_fade_settings(FadeSettings {
+                crossfade_ms: 2500,
+                same_source_crossfade_ms: 700,
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Db { .. }));
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1000,
+                same_source_crossfade_ms: 400,
+            }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn program_crossfade_validation_enforces_0_to_5000_bounds() {
+        let (path, db) = temp_db("prog_crossfade_bounds");
+        let zero = db
+            .create_program(ProgramCreateInput {
+                name: "Zero Fade".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: 0,
+            })
+            .unwrap();
+        assert_eq!(zero.crossfade_ms, 0);
+
+        let max = db
+            .create_program(ProgramCreateInput {
+                name: "Max Fade".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: MAX_CROSSFADE_MS,
+            })
+            .unwrap();
+        assert_eq!(max.crossfade_ms, 5000);
+
+        for invalid in [-1, MAX_CROSSFADE_MS + 1] {
+            let err = db
+                .create_program(ProgramCreateInput {
+                    name: format!("Bad {invalid}"),
+                    source_ids: vec!["nas_default".into()],
+                    crossfade_ms: invalid,
+                })
+                .unwrap_err();
+            match err {
+                CoreError::Validation { code, detail } => {
+                    assert_eq!(code, "invalid_crossfade");
+                    assert!(detail.contains("0..=5000"), "unexpected detail: {detail}");
+                }
+                other => panic!("expected validation error, got {other:?}"),
+            }
+
+            let upd_err = db
+                .update_program(
+                    zero.id.clone(),
+                    ProgramUpdateInput {
+                        name: "Zero Fade".into(),
+                        source_ids: vec!["nas_default".into()],
+                        crossfade_ms: invalid,
+                        slots: vec![],
+                    },
+                )
+                .unwrap_err();
+            match upd_err {
+                CoreError::Validation { code, detail } => {
+                    assert_eq!(code, "invalid_crossfade");
+                    assert!(detail.contains("0..=5000"), "unexpected detail: {detail}");
+                }
+                other => panic!("expected validation error, got {other:?}"),
+            }
+        }
+
+        let updated_zero = db
+            .update_program(
+                zero.id.clone(),
+                ProgramUpdateInput {
+                    name: "Zero Fade".into(),
+                    source_ids: vec!["nas_default".into()],
+                    crossfade_ms: 0,
+                    slots: vec![],
+                },
+            )
+            .unwrap();
+        assert_eq!(updated_zero.crossfade_ms, 0);
+
+        let updated_max = db
+            .update_program(
+                max.id,
+                ProgramUpdateInput {
+                    name: "Max Fade".into(),
+                    source_ids: vec!["nas_default".into()],
+                    crossfade_ms: 5000,
+                    slots: vec![],
+                },
+            )
+            .unwrap();
+        assert_eq!(updated_max.crossfade_ms, 5000);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bootstrap_seeds_fade_settings_from_active_program_and_is_idempotent() {
+        let (path, db) = temp_db("bootstrap_seed");
+        // Fresh DB persists both default fade keys on first open
+        assert_eq!(
+            db.get_setting("crossfade_ms".into(), "missing".into())
+                .unwrap(),
+            "500"
+        );
+        assert_eq!(
+            db.get_setting("same_source_crossfade_ms".into(), "missing".into())
+                .unwrap(),
+            "500"
+        );
+
+        // Legacy upgrade: active program has crossfade_ms = 2000, fade keys absent
+        let active_prog = db
+            .create_program(ProgramCreateInput {
+                name: "Evening".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: 2000,
+            })
+            .unwrap();
+        db.set_active_program_id(active_prog.id.clone()).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 2000,
+                same_source_crossfade_ms: 2000,
+            }
+        );
+
+        // Legacy active program with explicit crossfade_ms = 0 preserves 0 (not 500)
+        let zero_prog = reopened
+            .create_program(ProgramCreateInput {
+                name: "Hard Cut".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 0,
+            })
+            .unwrap();
+        reopened.set_active_program_id(zero_prog.id).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened_zero = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_zero.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 0,
+                same_source_crossfade_ms: 0,
+            }
+        );
+
+        // Already-migrated DB is never overwritten on subsequent opens
+        let custom_prog = reopened_zero
+            .create_program(ProgramCreateInput {
+                name: "ThreeSec".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 3000,
+            })
+            .unwrap();
+        reopened_zero.set_active_program_id(custom_prog.id).unwrap();
+        reopened_zero
+            .set_fade_settings(FadeSettings {
+                crossfade_ms: 1500,
+                same_source_crossfade_ms: 250,
+            })
+            .unwrap();
+        let reopened_again = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_again.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1500,
+                same_source_crossfade_ms: 250,
+            }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bootstrap_clamps_legacy_out_of_range_program_crossfade() {
+        let (path, db) = temp_db("bootstrap_clamp");
+        let neg_prog = db
+            .create_program(ProgramCreateInput {
+                name: "Negative".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "UPDATE programs SET crossfade_ms = 8000 WHERE id = 'standardprogramm'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE programs SET crossfade_ms = -100 WHERE id = ?1",
+            params![neg_prog.id],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 5000,
+                same_source_crossfade_ms: 5000,
+            }
+        );
+        let std_prog = reopened.get_program("standardprogramm".into()).unwrap();
+        let neg_after = reopened.get_program(neg_prog.id.clone()).unwrap();
+        assert_eq!(std_prog.crossfade_ms, 5000);
+        assert_eq!(neg_after.crossfade_ms, 0);
+
+        // Both clamped programs now pass N5 update_program validation cleanly
+        reopened
+            .update_program(
+                std_prog.id,
+                ProgramUpdateInput {
+                    name: std_prog.name,
+                    source_ids: std_prog.source_ids,
+                    crossfade_ms: std_prog.crossfade_ms,
+                    slots: vec![],
+                },
+            )
+            .unwrap();
+        reopened
+            .update_program(
+                neg_after.id.clone(),
+                ProgramUpdateInput {
+                    name: neg_after.name,
+                    source_ids: neg_after.source_ids,
+                    crossfade_ms: neg_after.crossfade_ms,
+                    slots: vec![],
+                },
+            )
+            .unwrap();
+
+        // Active program with negative crossfade_ms clamps to 0 and seeds (0, 0)
+        reopened.set_active_program_id(neg_prog.id.clone()).unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "UPDATE programs SET crossfade_ms = -250 WHERE id = ?1",
+            params![neg_prog.id],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened_neg = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_neg.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 0,
+                same_source_crossfade_ms: 0,
+            }
+        );
+        assert_eq!(
+            reopened_neg
+                .get_program(neg_prog.id.clone())
+                .unwrap()
+                .crossfade_ms,
+            0
+        );
+
+        // Even when both fade settings keys already exist, out-of-range program rows are still clamped
+        reopened_neg
+            .set_fade_settings(FadeSettings {
+                crossfade_ms: 1100,
+                same_source_crossfade_ms: 300,
+            })
+            .unwrap();
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "UPDATE programs SET crossfade_ms = 7500 WHERE id = ?1",
+            params![neg_prog.id],
+        )
+        .unwrap();
+        drop(conn);
+        let reopened_existing = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_existing
+                .get_program(neg_prog.id)
+                .unwrap()
+                .crossfade_ms,
+            5000
+        );
+        assert_eq!(
+            reopened_existing.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1100,
+                same_source_crossfade_ms: 300,
+            }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bootstrap_preserves_existing_single_fade_key_and_seeds_missing_only() {
+        let (path, db) = temp_db("bootstrap_partial");
+        db.update_program(
+            "standardprogramm".into(),
+            ProgramUpdateInput {
+                name: "Standardprogramm".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: 2400,
+                slots: vec![],
+            },
+        )
+        .unwrap();
+
+        // Only crossfade_ms exists (including 0 edge case checked below)
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('crossfade_ms', '1200')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key = 'same_source_crossfade_ms'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened_a = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_a.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1200,
+                same_source_crossfade_ms: 2400,
+            }
+        );
+
+        // Only same_source_crossfade_ms exists (and holds 0)
+        let conn = open_connection(&path).unwrap();
+        conn.execute("DELETE FROM settings WHERE key = 'crossfade_ms'", [])
+            .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) \
+             VALUES ('same_source_crossfade_ms', '0')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened_b = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_b.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 2400,
+                same_source_crossfade_ms: 0,
+            }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bootstrap_falls_back_deterministically_when_active_program_missing_or_dangling() {
+        let (path, db) = temp_db("bootstrap_fallback");
+        let zeta = db
+            .create_program(ProgramCreateInput {
+                name: "Zeta".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 2200,
+            })
+            .unwrap();
+        let alpha = db
+            .create_program(ProgramCreateInput {
+                name: "Alpha".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 1400,
+            })
+            .unwrap();
+
+        // Give Alpha and Zeta identical earliest created_at so name tie-breaker picks Alpha
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "UPDATE programs SET created_at = '2020-01-01T00:00:00Z' WHERE id IN (?1, ?2)",
+            params![alpha.id, zeta.id],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM settings \
+             WHERE key IN ('active_program_id', 'crossfade_ms', 'same_source_crossfade_ms')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened_missing = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_missing.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1400,
+                same_source_crossfade_ms: 1400,
+            }
+        );
+
+        // Dangling active_program_id pointing to nonexistent row also falls back to Alpha
+        let conn = open_connection(&path).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) \
+             VALUES ('active_program_id', 'nonexistent-program-id')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM settings WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let reopened_dangling = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            reopened_dangling.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 1400,
+                same_source_crossfade_ms: 1400,
+            }
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bootstrap_handles_zero_programs_gracefully() {
+        let path =
+            std::env::temp_dir().join(format!("radio_core_test_zero_progs_{}.db", Uuid::new_v4()));
+        let conn = open_connection(&path).unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn.execute(
+            "INSERT INTO sources (id, name, type, url, path, podcast_order, \
+             podcast_age_filter, created_at, updated_at) \
+             VALUES ('s1', 'Only Source', 'radio', 'https://example.com/s1.mp3', NULL, \
+             'newest_first', 'all', '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(
+            db.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: DEFAULT_CROSSFADE_MS,
+                same_source_crossfade_ms: DEFAULT_CROSSFADE_MS,
+            }
+        );
         let _ = std::fs::remove_file(path);
     }
 }

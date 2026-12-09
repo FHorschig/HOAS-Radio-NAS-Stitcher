@@ -23,6 +23,7 @@ def test_icons_module_exports() -> None:
         "flagIcon",
         "queueIcon",
         "settingsIcon",
+        "importIcon",
     ):
         assert f"export function {fn_name}" in icons_js
     assert "createElementNS" in icons_js
@@ -58,6 +59,8 @@ def test_settings_screen_wiring_and_translations() -> None:
         "fade_global_label",
         "fade_same_source_label",
         "fade_podcast_notice",
+        "export_sources",
+        "settings_load_error",
     ):
         assert f"{key}:" in (STATIC / "i18n_de.js").read_text(encoding="utf-8")
         assert f"{key}:" in (STATIC / "i18n_en.js").read_text(encoding="utf-8")
@@ -68,6 +71,8 @@ def test_settings_screen_wiring_and_translations() -> None:
         "fadeGlobalLabel",
         "fadeSameSourceLabel",
         "fadePodcastNotice",
+        "exportSources",
+        "backLabel",
     ):
         assert strings_kt.count(f"{field} =") == EXPECTED_LANG_COUNT
 
@@ -86,3 +91,37 @@ def test_android_flag_toggle_assets_and_strings() -> None:
     assert "onOpenUpcoming = openUpcoming" in radio_app
     assert 'Text(" ${strings.upcomingBtn}")' not in radio_app
     assert "NowPlayingIconButton(" in radio_app
+
+
+def test_web_scoped_exports_and_settings_feedback() -> None:
+    """Assert L9 scoped export UI and N4 blur/error handling on Web."""
+    prog_js = (STATIC / "programs_view.js").read_text(encoding="utf-8")
+    src_list = (STATIC / "sources_list_modal.js").read_text(encoding="utf-8")
+    cfg_js = (STATIC / "settings_view.js").read_text(encoding="utf-8")
+
+    assert "importIcon()" in prog_js
+    assert "api.exportConfigUrl()" not in prog_js
+    assert "api.exportConfigUrl(prog.id)" in prog_js
+    assert "api.exportSourcesUrl()" in src_list
+    assert 't("export_sources")' in src_list
+    assert '"blur"' in cfg_js
+    assert "settingsError" in cfg_js and "settings_load_error" in cfg_js
+
+
+def test_android_nav_tabs_and_scoped_exports() -> None:
+    """Assert L7/L8/L9 Android navigation tabs and scoped export controls."""
+    ui_dir = STRINGS_KT.parent.parent / "ui"
+    radio_app = (ui_dir / "RadioApp.kt").read_text(encoding="utf-8")
+    prog_kt = (ui_dir / "ProgramsScreen.kt").read_text(encoding="utf-8")
+    src_kt = (ui_dir / "SourcesScreen.kt").read_text(encoding="utf-8")
+
+    nav_section = radio_app.split("NavigationBar(", 1)[1].split(
+        ") { padding ->", 1
+    )[0]
+    assert "EditNote" not in radio_app
+    assert "tabEditor" not in radio_app
+    assert "strings.settingsHeading" in nav_section
+    assert "Icons.Default.Settings" not in radio_app.split("bottomBar =", 1)[0]
+    assert "onExportAll" not in prog_kt
+    assert "strings.exportJson" not in prog_kt
+    assert "onExportSources" in src_kt and "strings.exportSources" in src_kt

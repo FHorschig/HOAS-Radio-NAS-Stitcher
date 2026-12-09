@@ -163,6 +163,10 @@ impl RadioCore {
         crate::config_io::export_config_json(&self.db, program_id)
     }
 
+    pub fn export_sources_json(&self) -> Result<String, CoreError> {
+        crate::config_io::export_sources_json(&self.db)
+    }
+
     pub fn import_config_json(
         &self,
         json_text: String,
@@ -1455,5 +1459,146 @@ mod tests {
             .unwrap());
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn export_sources_json_and_scoped_program_export_round_trip() {
+        use crate::models::{ContentConfig, PodcastAgeFilter, PodcastOrder, RadioTimeWindow};
+        let (path_a, core_a) = temp_core("export_a");
+        let (path_b, core_b) = temp_core("export_b");
+
+        core_a
+            .set_fade_settings(FadeSettings {
+                crossfade_ms: 1400,
+                same_source_crossfade_ms: 350,
+            })
+            .unwrap();
+        let _local_folder = core_a
+            .create_source(SourceInput {
+                name: "Phone Folder".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("content://com.android.externalstorage/tree/primary%3AMusic".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let jazz_fm = core_a
+            .create_source(SourceInput {
+                name: "Jazz FM".into(),
+                source_type: SourceType::Radio,
+                url: Some("https://jazz.example.com/live.mp3".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let _daily_pod = core_a
+            .create_source(SourceInput {
+                name: "Daily Pod".into(),
+                source_type: SourceType::Podcast,
+                url: Some("https://feeds.example.com/daily.xml".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let jazz_news = core_a
+            .create_source(SourceInput {
+                name: "Jazz News".into(),
+                source_type: SourceType::Radio,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(jazz_fm.id),
+                content_config: Some(ContentConfig {
+                    radio_window: Some(RadioTimeWindow {
+                        start_minute: 420,
+                        end_minute: 430,
+                        repeat_hourly: true,
+                        repeat_until_minute: Some(1140),
+                        weekdays: vec![0, 1, 2, 3, 4],
+                    }),
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        let focus = core_a
+            .create_program(ProgramCreateInput {
+                name: "Focus".into(),
+                source_ids: vec![jazz_news.id],
+                crossfade_ms: 800,
+            })
+            .unwrap();
+
+        // Sources-only export via RadioCore facade
+        let sources_json = core_a.export_sources_json().unwrap();
+        let src_val: serde_json::Value = serde_json::from_str(&sources_json).unwrap();
+        assert_eq!(src_val["schema_version"], 2);
+        assert!(src_val.get("active_program_name").is_none());
+        assert!(src_val.get("settings").is_none());
+        assert!(src_val["contents"].as_array().unwrap().is_empty());
+        assert!(src_val["programs"].as_array().unwrap().is_empty());
+        let exported_sources = src_val["sources"].as_array().unwrap();
+        assert!(exported_sources.iter().any(|s| s["name"] == "Jazz FM"));
+        assert!(exported_sources.iter().any(|s| s["name"] == "Daily Pod"));
+        assert!(exported_sources.iter().any(|s| s["id"] == "br3_live"));
+        assert!(exported_sources.iter().all(|s| s["type"] != "file"));
+        assert!(!exported_sources.iter().any(|s| s["name"] == "Jazz News"));
+
+        core_b
+            .set_fade_settings(FadeSettings {
+                crossfade_ms: 900,
+                same_source_crossfade_ms: 150,
+            })
+            .unwrap();
+        let src_summary = core_b.import_config_json(sources_json).unwrap();
+        assert_eq!(src_summary.sources_created, 2);
+        assert_eq!(src_summary.contents_created, 0);
+        assert_eq!(src_summary.programs_created, 0);
+        assert_eq!(src_summary.programs_updated, 0);
+        assert_eq!(
+            core_b.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 900,
+                same_source_crossfade_ms: 150,
+            }
+        );
+        assert_eq!(core_b.list_programs().unwrap().programs.len(), 1);
+
+        // Scoped per-program export via RadioCore facade
+        let scoped_json = core_a.export_config_json(Some(focus.id)).unwrap();
+        let scoped_val: serde_json::Value = serde_json::from_str(&scoped_json).unwrap();
+        assert!(scoped_val.get("active_program_name").is_none());
+        assert!(scoped_val.get("settings").is_none());
+        assert_eq!(scoped_val["programs"].as_array().unwrap().len(), 1);
+        let scoped_sources = scoped_val["sources"].as_array().unwrap();
+        assert_eq!(scoped_sources.len(), 1);
+        assert_eq!(scoped_sources[0]["name"], "Jazz FM");
+        let scoped_contents = scoped_val["contents"].as_array().unwrap();
+        assert_eq!(scoped_contents.len(), 1);
+        assert_eq!(scoped_contents[0]["name"], "Jazz News");
+
+        let scoped_summary = core_b.import_config_json(scoped_json).unwrap();
+        assert_eq!(scoped_summary.programs_created, 1);
+        assert_eq!(scoped_summary.contents_created, 1);
+        assert_eq!(scoped_summary.sources_created, 0);
+        assert_eq!(
+            core_b.get_fade_settings().unwrap(),
+            FadeSettings {
+                crossfade_ms: 900,
+                same_source_crossfade_ms: 150,
+            }
+        );
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
     }
 }

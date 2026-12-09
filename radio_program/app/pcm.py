@@ -10,6 +10,8 @@ TICK_FRAMES = int(SAMPLE_RATE * TICK_SECONDS)
 CHUNK_BYTES = TICK_FRAMES * FRAME_BYTES
 MIN_S16 = -32768
 MAX_S16 = 32767
+RAMP_DOWN_MS = 50
+RAMP_DOWN_FRAMES = SAMPLE_RATE * RAMP_DOWN_MS // 1000
 
 
 @dataclass(frozen=True)
@@ -79,4 +81,33 @@ def crossfade_chunks(
         ratio = _fade_ratio(i // CHANNELS, fade)
         out[i] = _mix_frame(old_arr[i], new_arr[i], ratio)
         out[i + 1] = _mix_frame(old_arr[i + 1], new_arr[i + 1], ratio)
+    return out.tobytes()
+
+
+def _apply_ramp_sample(
+    out: array[int],
+    tail: array[int],
+    idx: int,
+    gain: float,
+) -> None:
+    """Add ramped tail sample pair for one stereo frame into out."""
+    pos = idx * CHANNELS
+    out[pos] = clamp_s16(out[pos] + int(round(tail[pos] * gain)))
+    out[pos + 1] = clamp_s16(out[pos + 1] + int(round(tail[pos + 1] * gain)))
+
+
+def mix_ramp_down(
+    base_pcm: bytes,
+    tail_pcm: bytes,
+    start_gain: float,
+    ramp_frames: int = RAMP_DOWN_FRAMES,
+) -> bytes:
+    """Overlay tail_pcm linearly ramped from start_gain to 0 onto base_pcm."""
+    out = array("h", align_frame(base_pcm))
+    tail = array("h", align_frame(tail_pcm))
+    limit = min(ramp_frames, len(out) // CHANNELS, len(tail) // CHANNELS)
+    if limit <= 0 or start_gain <= 0.0:
+        return base_pcm
+    for idx in range(limit):
+        _apply_ramp_sample(out, tail, idx, start_gain * (1.0 - idx / limit))
     return out.tobytes()

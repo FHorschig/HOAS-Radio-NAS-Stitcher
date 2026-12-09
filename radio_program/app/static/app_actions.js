@@ -1,5 +1,6 @@
 import { api } from "./api.js";
-import { setLang, t } from "./i18n.js";
+import { buildPlaybackActions } from "./app_playback_actions.js";
+import { t } from "./i18n.js";
 import {
   programSnapshot,
   setModalGuarded,
@@ -167,84 +168,5 @@ function buildSourceActions(state, runAction, refreshCatalog, render) {
       });
     },
     closeModal: () => setModalGuarded(state, render, null),
-  };
-}
-
-function buildPlaybackActions(ctx) {
-  const { state, previewAudio: audio, runAction, refreshStatus, render } = ctx;
-  return {
-    vote: (val) =>
-      runAction(async () => {
-        const st = state.status;
-        await api.vote({
-          program_id: st.active_program_id,
-          file_path: st.current_file_path,
-          source_id: st.active_source_id,
-          vote: val,
-        });
-        await refreshStatus();
-      }),
-    skipSlot: () => runAction(() => api.skipSlot().then(refreshStatus)),
-    skipSong: () => runAction(() => api.skipSong().then(refreshStatus)),
-    toggleListen: () => {
-      if (state.listening) {
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
-        state.listening = false;
-      } else {
-        audio.src = `./stream.mp3?t=${Date.now()}`;
-        audio.play().catch(() => {});
-        state.listening = true;
-      }
-      render.header();
-    },
-    toggleCast: async () => {
-      state.castOpen = !state.castOpen;
-      if (state.castOpen) {
-        await runAction(async () => {
-          state.castData = await api.listCastDevices();
-        });
-      }
-      render.header();
-      render.cast();
-    },
-    refreshCast: () =>
-      runAction(async () => {
-        state.castData = await api.discoverCast();
-        render.header();
-        render.cast();
-      }),
-    refreshCastQuiet: async () => {
-      try {
-        state.castData = await api.listCastDevices();
-        render.header();
-        if (state.castOpen) {
-          render.cast();
-        }
-      } catch {
-        // Ignore quiet cast polling errors when offline.
-      }
-    },
-    castPlay: (id) =>
-      runAction(async () => {
-        await api.castPlay(id);
-        state.castData = await api.listCastDevices();
-        render.header();
-        render.cast();
-      }),
-    castStop: (id) =>
-      runAction(async () => {
-        await api.castStop(id);
-        state.castData = await api.listCastDevices();
-        render.header();
-        render.cast();
-      }),
-    setLanguage: (lang) =>
-      runAction(async () => {
-        setLang(lang);
-        await api.setLanguage(lang);
-        render.all();
-      }),
   };
 }

@@ -29,15 +29,24 @@ export function isSettingsDirty(state) {
 }
 
 export async function loadSettingsView(state) {
-  const cfg = await api.getSettings();
-  state.settings = { ...cfg };
-  state.settingsDraft = { ...cfg };
-  state.settingsBaseline = settingsSnapshot(cfg);
+  state.settingsError = "";
+  try {
+    const cfg = await api.getSettings();
+    state.settings = { ...cfg };
+    state.settingsDraft = { ...cfg };
+    state.settingsBaseline = settingsSnapshot(cfg);
+  } catch (err) {
+    state.settingsDraft = null;
+    state.settingsBaseline = "";
+    state.settingsError = err.message || t("settings_load_error");
+    throw err;
+  }
 }
 
 export function clearSettingsDraft(state) {
   state.settingsDraft = null;
   state.settingsBaseline = "";
+  state.settingsError = "";
 }
 
 export async function guardSettingsLeave(state, saveFn) {
@@ -106,6 +115,12 @@ function buildFadeControl(labelKey, hintKey, val, onChange) {
     range.value = String(next);
     onChange(next);
   });
+  num.addEventListener("blur", () => {
+    const next = clampFade(num.value);
+    num.value = String(next);
+    range.value = String(next);
+    onChange(next);
+  });
   return el("div", { className: "field" }, [
     el("label", { text: t(labelKey) }),
     el("div", { className: "muted", text: t(hintKey) }),
@@ -117,10 +132,34 @@ function buildFadeControl(labelKey, hintKey, val, onChange) {
   ]);
 }
 
+function renderSettingsError(state, actions) {
+  return el("div", {}, [
+    el("div", { className: "toolbar" }, [
+      el("div", { className: "row" }, [
+        el("button", { text: t("back"), onClick: actions.goPrograms }),
+        el("h2", { text: t("settings_heading") }),
+      ]),
+    ]),
+    el("section", { className: "card" }, [
+      el("div", {
+        className: "badge badge-err",
+        text: state.settingsError || t("settings_load_error"),
+      }),
+      el("div", { className: "card-actions" }, [
+        el("button", { text: t("retry"), onClick: actions.goSettings }),
+      ]),
+    ]),
+  ]);
+}
+
 export function renderSettingsView(root, state, actions) {
   clearEl(root);
   const draft = state.settingsDraft;
   if (!draft) {
+    if (state.settingsError) {
+      root.appendChild(renderSettingsError(state, actions));
+      return;
+    }
     root.appendChild(el("div", { className: "muted", text: t("starting") }));
     return;
   }

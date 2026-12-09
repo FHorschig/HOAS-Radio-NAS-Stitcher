@@ -1,21 +1,20 @@
 import asyncio
+import logging
+import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
 
-from app import engine_mixer
-from app.engine_controller import ClockPair, ControllerDeps, PlaybackController
 from app.engine_encoder import OutputEncoder
-from app.engine_history import HistoryRecorder
-from app.engine_mixer import PcmMixer, build_status_response, ensure_bg_task
-from app.engine_resolve import PlaybackPlanner
+from app.engine_mixer import PcmMixer
 from app.engine_state import EngineDeps, EngineOptions
+from app.engine_status import LiveStatusInput, fetch_live_status
+from app.engine_wiring import build_controller, build_upcoming, ensure_bg_task
 from app.models_api import StatusResponse
 from app.proc_utils import cancel_task
-from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
 
 __all__ = ["EngineDeps", "EngineOptions", "StreamEngine"]
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -37,49 +36,11 @@ class StreamEngine:
         deps.resolver.metadata.attach_store(deps.db.metadata)
         self._encoder = OutputEncoder(deps.options.subprocess_factory)
         self._mixer = PcmMixer()
-        self._ctrl = self._build_controller(deps)
+        self._ctrl = build_controller(deps, self._mixer, self._now)
         self._tasks = _EngineTasks()
-        self.upcoming = self._build_upcoming(deps)
-
-    def _build_controller(self, deps: EngineDeps) -> PlaybackController:
-        """Assemble PlaybackController and its collaborators."""
-        opts = deps.options
-        planner = PlaybackPlanner(deps.db, deps.resolver, opts.rng)
-        history = HistoryRecorder(
-            deps.db,
-            deps.resolver,
-            opts.mono_fn,
-            opts.config.retries.radio_flush_sec,
+        self.upcoming = build_upcoming(
+            deps, self._ctrl, self._tasks.lock, self.skip_slot
         )
-        ctrl_deps = ControllerDeps(
-            deps.db,
-            planner,
-            history,
-            self._mixer,
-            opts.subprocess_factory,
-            opts.config,
-            ClockPair(self._now, opts.mono_fn),
-        )
-        return PlaybackController(ctrl_deps)
-
-    def _build_upcoming(self, deps: EngineDeps) -> UpcomingService:
-        """Assemble UpcomingService bound to engine runtime, lock, and hooks."""
-        hooks = EngineHooks(
-            active_fn=lambda: self._ctrl.active,
-            state_fn=lambda: self._ctrl.state,
-            skip_active_slot_fn=self.skip_slot,
-            overrun_cap_sec=deps.options.config.retries.overrun_cap_sec,
-        )
-        ctx = UpcomingContext(
-            db=deps.db,
-            resolver=deps.resolver,
-            planner=self._ctrl.planner,
-            runtime=self._ctrl.runtime,
-            lock=self._tasks.lock,
-            clocks=self._ctrl.clocks,
-            hooks=hooks,
-        )
-        return UpcomingService(ctx)
 
     def _now(self) -> datetime:
         """Return current timezone-aware local datetime."""
@@ -166,9 +127,16 @@ class StreamEngine:
         """Periodically evaluate playback health, history, and schedule."""
         next_tick = self._deps.options.mono_fn()
         while True:
+            await self._run_ctrl_step()
+            next_tick = await self._sleep_next_tick(next_tick)
+
+    async def _run_ctrl_step(self) -> None:
+        """Execute one controller step, logging transient SQLite errors."""
+        try:
             async with self._tasks.lock:
                 await self._ctrl.step()
-            next_tick = await self._sleep_next_tick(next_tick)
+        except sqlite3.Error as exc:
+            LOGGER.warning("Controller step SQLite error: %s", exc)
 
     async def _pump_loop(self) -> None:
         """Master lock-free 100 ms PCM clock with >0.5 s drift clamp."""
@@ -215,33 +183,11 @@ class StreamEngine:
 
     async def get_status(self) -> StatusResponse:
         """Return complete live StatusResponse for GET /api/status."""
-        program = await self._deps.db.run(self._deps.db.get_active_program)
-        language = await self._deps.db.run(self._deps.db.get_language)
-        vote = await self._current_vote(program.id)
-        meta = engine_mixer.ServerMeta(
-            self._now(),
-            self._deps.timezone_name,
-            self._deps.stream_url,
-            language,
-        )
-        ctx = engine_mixer.StatusContext(
+        snap = LiveStatusInput(
             self._ctrl.state,
             self._encoder.listener_count,
-            program,
-            meta,
             self._ctrl.active,
-            vote,
             self._ctrl.runtime.feedback,
+            self._now(),
         )
-        return build_status_response(ctx)
-
-    async def _current_vote(self, program_id: str) -> Literal[-1, 0, 1]:
-        """Fetch persisted song vote for currently playing NAS file."""
-        active = self._ctrl.active
-        if active is None or active.plan.details.file_path is None:
-            return 0
-        return await self._deps.db.run(
-            self._deps.db.history.get_vote,
-            program_id,
-            active.plan.details.file_path,
-        )
+        return await fetch_live_status(self._deps, snap)

@@ -151,6 +151,7 @@ export const api = {
     programId
       ? `./api/config/export?program_id=${encodeURIComponent(programId)}`
       : "./api/config/export",
+  exportSourcesUrl: () => "./api/config/export?scope=sources",
   importConfig: (jsonText) =>
     request("./api/config/import", {
       method: "POST",

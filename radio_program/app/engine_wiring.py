@@ -1,0 +1,71 @@
+import asyncio
+from collections.abc import Awaitable, Callable, Coroutine
+from datetime import datetime
+
+from app.engine_controller import ClockPair, ControllerDeps, PlaybackController
+from app.engine_history import HistoryRecorder
+from app.engine_mixer import PcmMixer
+from app.engine_resolve import PlaybackPlanner
+from app.engine_state import EngineDeps
+from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
+
+
+def ensure_bg_task(
+    task: asyncio.Task[None] | None,
+    coro_fn: Callable[[], Coroutine[object, object, None]],
+) -> tuple[asyncio.Task[None], bool]:
+    """Spawn a background asyncio task if None or already completed."""
+    if task is None or task.done():
+        return asyncio.create_task(coro_fn()), True
+    return task, False
+
+
+def build_controller(
+    deps: EngineDeps,
+    mixer: PcmMixer,
+    now_fn: Callable[[], datetime],
+) -> PlaybackController:
+    """Assemble PlaybackController and its collaborators."""
+    opts = deps.options
+    planner = PlaybackPlanner(deps.db, deps.resolver, opts.rng)
+    history = HistoryRecorder(
+        deps.db,
+        deps.resolver,
+        opts.mono_fn,
+        opts.config.retries.radio_flush_sec,
+    )
+    ctrl_deps = ControllerDeps(
+        deps.db,
+        planner,
+        history,
+        mixer,
+        opts.subprocess_factory,
+        opts.config,
+        ClockPair(now_fn, opts.mono_fn),
+    )
+    return PlaybackController(ctrl_deps)
+
+
+def build_upcoming(
+    deps: EngineDeps,
+    ctrl: PlaybackController,
+    lock: asyncio.Lock,
+    skip_slot_fn: Callable[[], Awaitable[None]],
+) -> UpcomingService:
+    """Assemble UpcomingService bound to engine runtime, lock, and hooks."""
+    hooks = EngineHooks(
+        active_fn=lambda: ctrl.active,
+        state_fn=lambda: ctrl.state,
+        skip_active_slot_fn=skip_slot_fn,
+        overrun_cap_sec=deps.options.config.retries.overrun_cap_sec,
+    )
+    ctx = UpcomingContext(
+        db=deps.db,
+        resolver=deps.resolver,
+        planner=ctrl.planner,
+        runtime=ctrl.runtime,
+        lock=lock,
+        clocks=ctrl.clocks,
+        hooks=hooks,
+    )
+    return UpcomingService(ctx)

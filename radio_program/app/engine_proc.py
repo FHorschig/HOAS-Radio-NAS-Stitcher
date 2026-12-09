@@ -10,7 +10,7 @@ from app.proc_utils import AsyncProcess, cancel_task, drain_stderr, kill_proc
 
 LOGGER = logging.getLogger(__name__)
 LIVE_MAX_BUFFER_BYTES = CHUNK_BYTES * 20
-FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 30
+FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 70
 READ_SIZE = CHUNK_BYTES
 
 SubprocessFactory = Callable[[list[str], bool], Awaitable[AsyncProcess]]
@@ -41,6 +41,7 @@ class WorkerStatus:
     eof: bool = False
     clean_eof: bool = False
     stderr_lines: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+    min_ready_bytes: int = CHUNK_BYTES
 
 
 def _ready_event() -> asyncio.Event:
@@ -58,12 +59,15 @@ class InputWorker:
         proc: AsyncProcess,
         is_live: bool,
         mono_fn: Callable[[], float] = time.monotonic,
+        min_ready_bytes: int = CHUNK_BYTES,
     ) -> None:
         """Start background stdout reader and stderr drain tasks."""
         self.proc = proc
         self.is_live = is_live
         self._mono = mono_fn
-        self.status = WorkerStatus(last_pcm_at=mono_fn())
+        self.status = WorkerStatus(
+            last_pcm_at=mono_fn(), min_ready_bytes=min_ready_bytes
+        )
         self._buf = bytearray()
         self._space_event = _ready_event()
         self._tasks = (
@@ -96,10 +100,13 @@ class InputWorker:
         """Return True if decoder exited cleanly after producing PCM."""
         return self.status.clean_eof
 
-    def ready_for_tick(self, min_bytes: int = CHUNK_BYTES) -> bool:
+    def ready_for_tick(self, min_bytes: int | None = None) -> bool:
         """Return True when buffered PCM or EOF tail audio is ready."""
+        threshold = (
+            self.status.min_ready_bytes if min_bytes is None else min_bytes
+        )
         avail = self.buffered_bytes
-        return avail >= min_bytes or (self.status.eof and avail > 0)
+        return avail >= threshold or (self.status.eof and avail > 0)
 
     def pop_pcm(self, num_bytes: int = CHUNK_BYTES) -> bytes:
         """Pop up to num_bytes of frame-aligned PCM from the worker buffer."""

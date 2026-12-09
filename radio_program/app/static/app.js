@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { createActions } from "./app_actions.js";
+import { createInitialState, statusChanged } from "./app_state.js";
 import { renderCastPopover } from "./cast_popover.js";
 import { buildContentActions } from "./content_actions.js";
 import { renderContentFormModal } from "./content_modal.js";
@@ -14,9 +15,8 @@ import {
   isSettingsDirty, loadSettingsView, renderSettingsView,
 } from "./settings_view.js";
 import { renderSlotModal } from "./slot_modal.js";
-import {
-  renderSourceFormModal, renderSourcesListModal,
-} from "./source_modal.js";
+import { renderSourceFormModal } from "./source_modal.js";
+import { renderSourcesListModal } from "./sources_list_modal.js";
 import { createUpcomingActions } from "./upcoming_actions.js";
 import { renderUpcomingModal } from "./upcoming_modal.js";
 import {
@@ -31,27 +31,7 @@ const popoverRoot = document.getElementById("popover-root");
 const toastRoot = document.getElementById("toast-root");
 const previewAudio = document.getElementById("preview-audio");
 
-const state = {
-  view: "programs",
-  activeProgramId: "",
-  programs: [],
-  sources: [],
-  mediaFolders: [""],
-  editorProgram: null,
-  editorBaseline: "",
-  settings: null,
-  settingsDraft: null,
-  settingsBaseline: "",
-  currentHash: "",
-  timelineDetailed: false,
-  status: null,
-  listening: false,
-  castOpen: false,
-  castData: null,
-  upcomingData: null,
-  upcomingBusy: false,
-  modal: null,
-};
+const state = createInitialState();
 
 function notify(msg, isErr = false) {
   const node = el("div", {
@@ -71,16 +51,6 @@ async function runAction(fn, okMsg = "") {
     notify(err.message || t("err_internal_error"), true);
     return false;
   }
-}
-
-function statusChanged(prev, next) {
-  return (
-    !prev ||
-    prev.current_title !== next.current_title ||
-    prev.state !== next.state ||
-    prev.active_program_id !== next.active_program_id ||
-    prev.active_slot_id !== next.active_slot_id
-  );
 }
 
 async function refreshStatus() {

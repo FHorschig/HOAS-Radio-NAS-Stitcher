@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from app.engine import EngineDeps, EngineOptions, StreamEngine
 from app.engine_plan_builder import TrackPlanBuilder
 from app.engine_state import EngineConfig, RetryConfig
 from app.models import ProgramUpdate, SourcePayload
+from app.models_api import StatusResponse
 from app.pcm import CHUNK_BYTES
 from app.scheduler import SlotCandidate
 from app.selector import TrackQueueManager
@@ -147,6 +149,20 @@ def _build_engine(
     return StreamEngine(deps)
 
 
+async def _wait_status(
+    eng: StreamEngine,
+    pred: Callable[[StatusResponse], bool],
+    desc: str,
+) -> StatusResponse:
+    """Poll engine status until predicate holds or raise AssertionError."""
+    for _ in range(100):
+        st = await eng.get_status()
+        if pred(st):
+            return st
+        await asyncio.sleep(0.005)
+    raise AssertionError(f"Timed out waiting for status: {desc}")
+
+
 async def test_default_podcast_resolves_enclosure_and_advances_to_fallback(
     tmp_path: Path,
 ) -> None:
@@ -157,10 +173,12 @@ async def test_default_podcast_resolves_enclosure_and_advances_to_fallback(
     async with httpx.AsyncClient(transport=tr) as client:
         eng = _setup_podcast_engine(tmp_path, client, cmds, procs)
         gen = eng.subscribe()
-        assert await anext(gen) == b"ID3_FAKE_MP3"
-        await _verify_episode_progression(eng, cmds, procs)
-        await gen.aclose()  # type: ignore[attr-defined]
-        await eng.shutdown()
+        try:
+            assert await anext(gen) == b"ID3_FAKE_MP3"
+            await _verify_episode_progression(eng, cmds, procs)
+        finally:
+            await gen.aclose()  # type: ignore[attr-defined]
+            await eng.shutdown()
 
 
 async def _verify_episode_progression(
@@ -169,18 +187,22 @@ async def _verify_episode_progression(
     procs: list[FakeProcess],
 ) -> None:
     """Assert Ep One -> Ep Two -> clean br3_live fallback without errors."""
-    await asyncio.sleep(0.03)
-    st1 = await eng.get_status()
-    assert st1.current_title == "Ep One" and st1.last_error_code is None
+    st1 = await _wait_status(
+        eng, lambda s: s.current_title == "Ep One", "Ep One playing"
+    )
+    assert st1.last_error_code is None
     assert EP1_URL in cmds[-1] and ARD_0630_URL not in cmds[-1]
     procs[-1].finish(0)
-    await asyncio.sleep(0.04)
-    st2 = await eng.get_status()
-    assert st2.current_title == "Ep Two" and EP2_URL in cmds[-1]
+    await _wait_status(
+        eng, lambda s: s.current_title == "Ep Two", "Ep Two playing"
+    )
+    assert EP2_URL in cmds[-1]
     procs[-1].finish(0)
-    await asyncio.sleep(0.04)
-    st3 = await eng.get_status()
-    assert st3.on_fallback is True and st3.active_source_id == "br3_live"
+    st3 = await _wait_status(
+        eng,
+        lambda s: s.on_fallback and s.active_source_id == "br3_live",
+        "br3_live fallback active",
+    )
     assert st3.status_note_code == "no_eligible_episodes"
     assert st3.last_error_code is None
 
@@ -212,13 +234,17 @@ async def test_decode_failure_includes_ffmpeg_stderr_detail(
     _set_program_defaults(db, "br3_live", "antenne_bayern")
     eng = await _spawn_failing_then_ok_engine(db, media)
     gen = eng.subscribe()
-    assert await anext(gen) == b"ID3_FAKE_MP3"
-    await asyncio.sleep(0.05)
-    st = await eng.get_status()
-    assert st.last_error_code == "decode_failed"
-    assert STDERR_MSG in (st.last_error_detail or "")
-    await gen.aclose()  # type: ignore[attr-defined]
-    await eng.shutdown()
+    try:
+        assert await anext(gen) == b"ID3_FAKE_MP3"
+        st = await _wait_status(
+            eng,
+            lambda s: s.last_error_code == "decode_failed",
+            "decode_failed error reported",
+        )
+        assert STDERR_MSG in (st.last_error_detail or "")
+    finally:
+        await gen.aclose()  # type: ignore[attr-defined]
+        await eng.shutdown()
 
 
 async def _spawn_failing_then_ok_engine(

@@ -2,8 +2,10 @@ import sqlite3
 import uuid
 
 from app import db_queries, db_schema
+from app.db_settings import backfill_fade_settings, read_setting
 from app.errors import ApiError
 from app.models import ProgramCreate, ProgramDetail, ProgramUpdate
+from app.models_api import ProgramsListResponse
 
 
 def seed_if_empty(conn: sqlite3.Connection, now: str) -> None:
@@ -35,6 +37,7 @@ def bootstrap_schema(conn: sqlite3.Connection, now: str) -> None:
     seed_if_empty(conn, now)
     backfill_seed_urls(conn, now)
     backfill_program_sources(conn)
+    backfill_fade_settings(conn)
 
 
 def _seed_program_and_settings(conn: sqlite3.Connection, now: str) -> None:
@@ -98,6 +101,51 @@ def backfill_program_sources(conn: sqlite3.Connection) -> None:
         replace_program_sources(conn, str(row["id"]), ids)
 
 
+def _payload_crossfade_ms(payload: ProgramCreate) -> int:
+    """Read deprecated crossfade_ms without internal warning noise."""
+    return int(payload.model_dump(include={"crossfade_ms"})["crossfade_ms"])
+
+
+def _fetch_first_program(conn: sqlite3.Connection) -> ProgramDetail:
+    """Fetch the first program deterministically or raise 500."""
+    row = conn.execute(
+        "SELECT id FROM programs "
+        "ORDER BY created_at ASC, name ASC, id ASC LIMIT 1"
+    ).fetchone()
+    detail = (
+        db_queries.fetch_program_detail(conn, str(row["id"]))
+        if row is not None
+        else None
+    )
+    if detail is None:
+        raise ApiError(500, "no_programs_available")
+    return detail
+
+
+def fetch_active_program(conn: sqlite3.Connection) -> ProgramDetail:
+    """Fetch the active ProgramDetail in one connection with fallback."""
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = 'active_program_id'"
+    ).fetchone()
+    active_id = (
+        str(row["value"]) if row is not None else db_schema.DEFAULT_PROGRAM_ID
+    )
+    detail = db_queries.fetch_program_detail(conn, active_id)
+    return detail if detail is not None else _fetch_first_program(conn)
+
+
+def fetch_programs_list(conn: sqlite3.Connection) -> ProgramsListResponse:
+    """Fetch active program ID and all program summaries in one connection."""
+    summaries = db_queries.fetch_program_summaries(conn)
+    active_id = read_setting(
+        conn, "active_program_id", db_schema.DEFAULT_PROGRAM_ID
+    )
+    return ProgramsListResponse(
+        active_program_id=active_id,
+        programs=summaries,
+    )
+
+
 def insert_program(
     conn: sqlite3.Connection,
     payload: ProgramCreate,
@@ -115,7 +163,7 @@ def insert_program(
             payload.name,
             payload.default_source_id,
             payload.fallback_source_id,
-            payload.crossfade_ms,
+            _payload_crossfade_ms(payload),
             now_iso,
             now_iso,
         ),
@@ -140,7 +188,7 @@ def update_program_txn(
             payload.name,
             payload.default_source_id,
             payload.fallback_source_id,
-            payload.crossfade_ms,
+            _payload_crossfade_ms(payload),
             now_iso,
             program_id,
         ),

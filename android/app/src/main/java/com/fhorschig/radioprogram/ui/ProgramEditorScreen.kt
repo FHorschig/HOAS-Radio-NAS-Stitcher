@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
+import com.fhorschig.radioprogram.playback.CrossfadeMath
 import com.fhorschig.radioprogram.ui.theme.AmberWarn
 import com.fhorschig.radioprogram.ui.theme.RoseErr
 import com.fhorschig.radioprogram.ui.theme.SkyAccent
@@ -75,6 +77,7 @@ fun ProgramEditorScreen(
     program: ProgramDetail?,
     sources: List<Source>,
     onSave: (String, ProgramUpdateInput) -> Unit,
+    onBack: () -> Unit = {},
     onDirtyStateChanged: (Boolean, (() -> ProgramUpdateInput?)?) -> Unit = { _, _ -> },
     pendingQuickSlot: ProgramSlotInput? = null,
     onConsumeQuickSlot: () -> Unit = {},
@@ -105,7 +108,7 @@ fun ProgramEditorScreen(
         ProgramUpdateInput(
             name = name.trim(),
             sourceIds = programSources.toList(),
-            crossfadeMs = program.crossfadeMs,
+            crossfadeMs = program.crossfadeMs.coerceIn(0, CrossfadeMath.MAX_CROSSFADE_MS),
             slots = slots.mapIndexed { idx, s ->
                 s.copy(sortOrder = idx, weekdays = s.weekdays.sorted())
             },
@@ -158,25 +161,36 @@ fun ProgramEditorScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = strings.editorHeading,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (isDirty) {
-                        Spacer(Modifier.height(4.dp))
-                        Surface(
-                            color = AmberWarn.copy(alpha = 0.2f),
-                            shape = MaterialTheme.shapes.small,
-                        ) {
-                            Text(
-                                text = strings.unsavedBadge,
-                                color = AmberWarn,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
+                Row(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = strings.backLabel,
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = strings.editorHeading,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (isDirty) {
+                            Spacer(Modifier.height(4.dp))
+                            Surface(
+                                color = AmberWarn.copy(alpha = 0.2f),
+                                shape = MaterialTheme.shapes.small,
+                            ) {
+                                Text(
+                                    text = strings.unsavedBadge,
+                                    color = AmberWarn,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                 }

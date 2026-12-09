@@ -144,3 +144,10 @@ export function settingsIcon() {
     "15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z";
   return makeIconSvg([svgNode("path", { d })]);
 }
+
+export function importIcon() {
+  const d =
+    "M5 20h14v-2H5v2zm7-14v8.17l-2.59-2.58L8 13l4 4 4-4-1.41-1.41" +
+    "L13 14.17V6h-2z";
+  return makeIconSvg([svgNode("path", { d })]);
+}

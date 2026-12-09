@@ -33,7 +33,7 @@ async def get_status(svc: ServicesDep) -> StatusResponse:
 @api_router.get("/api/settings", response_model=FadeSettingsPayload)
 async def get_settings(svc: ServicesDep) -> FadeSettingsPayload:
     """Return global and same-source crossfade settings."""
-    return await svc.db.run(svc.db.fade_settings)
+    return await svc.db.run(svc.db.get_fade_settings)
 
 
 @api_router.put("/api/settings", response_model=FadeSettingsPayload)
@@ -42,7 +42,7 @@ async def update_settings(
     svc: ServicesDep,
 ) -> FadeSettingsPayload:
     """Persist global and same-source crossfade settings in SQLite."""
-    return await svc.db.run(svc.db.fade_settings, payload)
+    return await svc.db.run(svc.db.set_fade_settings, payload)
 
 
 @api_router.post("/api/stream/skip-slot", response_model=ActionOkResponse)

@@ -217,4 +217,7 @@ export const EN = {
   fade_podcast_notice:
     "No fading on podcasts: transitions to, from, or between podcast " +
     "episodes always cut cleanly without overlap.",
+  export_sources: "Export sources",
+  settings_load_error: "Failed to load settings.",
+  retry: "Retry",
 };

@@ -2,12 +2,13 @@ import asyncio
 import sqlite3
 import threading
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, TypeVar
 
-from app import db_programs, db_queries, db_schema, db_sources
+from app import db_programs, db_queries, db_schema, db_settings, db_sources
+from app.db_cache import DbCache, DbIoGate
 from app.db_history import HistoryStore
 from app.db_metadata import FileMetadataStore
 from app.errors import ApiError
@@ -38,6 +39,14 @@ def _open_connection(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _apply_schema(conn: sqlite3.Connection, now: str) -> None:
+    """Apply WAL pragma, schema DDL, migrations, and bootstrap seeds."""
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.executescript(db_schema.SCHEMA_SQL)
+    db_sources.migrate_source_content_columns(conn)
+    db_programs.bootstrap_schema(conn, now)
+
+
 class Database:
     """Thread-safe SQLite persistence layer with WAL and FK enforcement."""
 
@@ -45,177 +54,173 @@ class Database:
         """Initialize SQLite schema and seed presets when empty."""
         self.db_path = db_path
         self._lock = threading.Lock()
+        self.io_gate = DbIoGate()
+        self.cache = DbCache()
         self.history = HistoryStore(self._connect, self._lock)
         self.metadata = FileMetadataStore(self._connect, self._lock)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         """Yield a configured SQLite connection, committing on normal exit."""
-        conn = _open_connection(self.db_path)
-        try:
-            yield conn
-            conn.commit()
-        finally:
-            conn.close()
+        with (
+            self.io_gate.shared(),
+            closing(_open_connection(self.db_path)) as conn,
+        ):
+            with conn:
+                yield conn
+
+    def _read(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        """Execute a SQLite read helper inside an atomic WAL snapshot."""
+        with self._connect() as conn:
+            conn.execute("BEGIN DEFERRED")
+            return fn(conn)
+
+    def _write(
+        self,
+        fn: Callable[[sqlite3.Connection], T],
+        invalidate: Callable[[], None],
+    ) -> T:
+        """Run a locked SQLite write transaction and invalidate cache."""
+        with self._lock:
+            with self._connect() as conn:
+                result = fn(conn)
+            invalidate()
+            return result
 
     def _init_schema(self) -> None:
         """Create tables in WAL mode and seed initial presets if empty."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         now = _utc_now_iso()
-        with self._lock, self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.executescript(db_schema.SCHEMA_SQL)
-            db_sources.migrate_source_content_columns(conn)
-            db_programs.bootstrap_schema(conn, now)
+        self._write(lambda c: _apply_schema(c, now), self.cache.invalidate)
+
+    def _get_setting(self, key: str, default: str) -> str:
+        """Read a single string value from the settings table."""
+        return self._read(lambda c: db_settings.read_setting(c, key, default))
 
     async def run(self, fn: Callable[..., T], *args: object) -> T:
         """Execute a synchronous DB method off the asyncio event loop."""
         return await asyncio.to_thread(fn, *args)
 
-    def get_setting(self, key: str, default: str) -> str:
-        """Read a single string value from the settings table."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT value FROM settings WHERE key = ?",
-                (key,),
-            ).fetchone()
-        return str(row["value"]) if row is not None else default
-
     def get_language(self) -> Language:
         """Return persisted UI language ('de' or 'en')."""
-        val = self.get_setting("language", "de")
-        return "en" if val == "en" else "de"
+        return self.cache.get_language(
+            lambda: self._read(db_settings.read_language)
+        )
 
     def set_language(self, language: Language) -> Language:
         """Persist UI language setting."""
-        with self._lock, self._connect() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                ("language", language),
-            )
-        return language
+        return self._write(
+            lambda c: db_settings.save_language(c, language),
+            self.cache.invalidate_language,
+        )
 
-    def fade_settings(
-        self, payload: FadeSettingsPayload | None = None
+    def get_fade_settings(self) -> FadeSettingsPayload:
+        """Return global and same-source crossfade durations."""
+        return self.cache.get_fade_settings(
+            lambda: self._read(db_settings.fetch_fade_settings)
+        )
+
+    def set_fade_settings(
+        self, payload: FadeSettingsPayload
     ) -> FadeSettingsPayload:
-        """Read or update global and same-source crossfade durations."""
-        if payload is None:
-            with self._connect() as conn:
-                return db_queries.fetch_fade_settings(conn)
-        with self._lock, self._connect() as conn:
-            return db_queries.save_fade_settings(
-                conn,
+        """Persist global and same-source crossfade durations."""
+        return self._write(
+            lambda c: db_settings.save_fade_settings(
+                c,
                 payload.crossfade_ms,
                 payload.same_source_crossfade_ms,
-            )
+            ),
+            self.cache.invalidate_fade_settings,
+        )
 
     def get_active_program_id(self) -> str:
         """Return the currently active program ID."""
-        return self.get_setting(
+        return self._get_setting(
             "active_program_id",
             db_schema.DEFAULT_PROGRAM_ID,
         )
 
     def set_active_program_id(self, program_id: str) -> ProgramDetail:
         """Activate an existing program or raise 404."""
-        with self._lock, self._connect() as conn:
-            program = db_queries.fetch_program_detail(conn, program_id)
-            if program is None:
-                raise ApiError(404, "program_not_found")
-            conn.execute(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-                ("active_program_id", program_id),
-            )
-        return program
+        return self._write(
+            lambda c: db_queries.set_active_program_row(c, program_id),
+            self.cache.invalidate_active_program,
+        )
 
     def list_sources(self) -> list[Source]:
         """Return all saved audio sources and content items."""
-        with self._connect() as conn:
-            return db_sources.list_all_sources(conn)
+        return self.cache.get_sources(
+            lambda: self._read(db_sources.list_all_sources)
+        )
 
     def list_root_sources(self) -> list[Source]:
         """Return only root audio sources."""
-        with self._connect() as conn:
-            return db_sources.list_root_sources(conn)
+        return [s for s in self.list_sources() if s.parent_source_id is None]
 
     def list_contents(
         self, parent_source_id: str | None = None
     ) -> list[Source]:
         """Return content subsets, optionally filtered by parent source."""
-        with self._connect() as conn:
-            return db_sources.list_contents(conn, parent_source_id)
+        items = self.list_sources()
+        if parent_source_id:
+            return [s for s in items if s.parent_source_id == parent_source_id]
+        return [s for s in items if s.parent_source_id is not None]
 
     def get_source(self, source_id: str) -> Source | None:
         """Return a source or content item by ID or None."""
-        with self._connect() as conn:
-            return db_queries.fetch_source(conn, source_id)
+        return self.cache.get_source(
+            source_id, lambda: self._read(db_sources.list_all_sources)
+        )
 
     def create_source(self, payload: SourcePayload) -> Source:
         """Persist a new audio source."""
-        with self._lock, self._connect() as conn:
-            return db_queries.insert_source(conn, payload, _utc_now_iso())
+        return self._write(
+            lambda c: db_queries.insert_source(c, payload, _utc_now_iso()),
+            self.cache.invalidate_sources,
+        )
 
     def update_source(self, source_id: str, payload: SourcePayload) -> Source:
         """Update an existing audio source."""
-        with self._lock, self._connect() as conn:
-            return db_queries.update_source_row(
-                conn,
-                source_id,
-                payload,
-                _utc_now_iso(),
-            )
+        return self._write(
+            lambda c: db_queries.update_source_row(
+                c, source_id, payload, _utc_now_iso()
+            ),
+            self.cache.invalidate_sources,
+        )
 
     def delete_source(self, source_id: str) -> None:
         """Delete an unused source or raise 400 source_in_use / 404."""
-        with self._lock, self._connect() as conn:
-            try:
-                cur = conn.execute(
-                    "DELETE FROM sources WHERE id = ?",
-                    (source_id,),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise ApiError(400, "source_in_use") from exc
-            if cur.rowcount == 0:
-                raise ApiError(404, "source_not_found")
+        self._write(
+            lambda c: db_queries.delete_source_row(c, source_id),
+            self.cache.invalidate_sources,
+        )
 
     def list_programs(self) -> ProgramsListResponse:
         """Return active program ID and all program summaries."""
-        with self._connect() as conn:
-            summaries = db_queries.fetch_program_summaries(conn)
-            row = conn.execute(
-                "SELECT value FROM settings WHERE key = 'active_program_id'"
-            ).fetchone()
-        active_id = str(row["value"]) if row else db_schema.DEFAULT_PROGRAM_ID
-        return ProgramsListResponse(
-            active_program_id=active_id,
-            programs=summaries,
-        )
+        return self._read(db_programs.fetch_programs_list)
 
     def get_program(self, program_id: str) -> ProgramDetail:
         """Return a ProgramDetail by ID or raise 404."""
-        with self._connect() as conn:
-            detail = db_queries.fetch_program_detail(conn, program_id)
+        detail = self._read(
+            lambda c: db_queries.fetch_program_detail(c, program_id)
+        )
         if detail is None:
             raise ApiError(404, "program_not_found")
         return detail
 
     def get_active_program(self) -> ProgramDetail:
         """Return the active ProgramDetail, falling back to first program."""
-        active_id = self.get_active_program_id()
-        with self._connect() as conn:
-            detail = db_queries.fetch_program_detail(conn, active_id)
-            if detail is not None:
-                return detail
-            row = conn.execute("SELECT id FROM programs LIMIT 1").fetchone()
-            if row is None:
-                raise ApiError(500, "no_programs_available")
-            return db_queries.fetch_program_detail(conn, str(row["id"]))  # type: ignore[return-value]
+        return self.cache.get_active_program(
+            lambda: self._read(db_programs.fetch_active_program)
+        )
 
     def create_program(self, payload: ProgramCreate) -> ProgramDetail:
         """Create a new program with empty slots."""
-        with self._lock, self._connect() as conn:
-            return db_programs.insert_program(conn, payload, _utc_now_iso())
+        return self._write(
+            lambda c: db_programs.insert_program(c, payload, _utc_now_iso()),
+            self.cache.invalidate_active_program,
+        )
 
     def update_program(
         self,
@@ -223,15 +228,16 @@ class Database:
         payload: ProgramUpdate,
     ) -> ProgramDetail:
         """Atomically update a program and all its slots."""
-        with self._lock, self._connect() as conn:
-            return db_programs.update_program_txn(
-                conn,
-                program_id,
-                payload,
-                _utc_now_iso(),
-            )
+        return self._write(
+            lambda c: db_programs.update_program_txn(
+                c, program_id, payload, _utc_now_iso()
+            ),
+            self.cache.invalidate_active_program,
+        )
 
     def delete_program(self, program_id: str) -> bool:
         """Delete a program; return True if active program switched."""
-        with self._lock, self._connect() as conn:
-            return db_programs.delete_program_txn(conn, program_id)
+        return self._write(
+            lambda c: db_programs.delete_program_txn(c, program_id),
+            self.cache.invalidate_active_program,
+        )

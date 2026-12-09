@@ -283,9 +283,8 @@ class PlaybackEngine(
     private var tickJob: Job? = null
     private var fadeJob: Job? = null
     private var switchLock: Boolean = false
-    private var transitionToken: Long = 0L
+    private val transitions = TransitionCoordinator()
     private var lastScheduleCheckMs: Long = 0L
-    private var preTriggeredItem: PlaybackItem? = null
 
     init {
         attachDeckListener(deckA)
@@ -315,7 +314,7 @@ class PlaybackEngine(
 
                     Player.STATE_ENDED -> {
                         val cur = activeItem ?: return
-                        if (preTriggeredItem === cur) return
+                        if (transitions.shouldIgnoreStateEnded(cur)) return
                         Log.i(TAG, "Player reached STATE_ENDED for ${cur.title}")
                         scope.launch { handleCleanEof(preTriggered = false) }
                     }
@@ -465,6 +464,10 @@ class PlaybackEngine(
 
     private fun resumePlaybackInternal() {
         ensureAudioFocusAndNoisyReceiver()
+        if (activeItem != null && activeDeck.playbackState == Player.STATE_ENDED) {
+            scope.launch { handleCleanEof(preTriggered = false) }
+            return
+        }
         activeDeck.playWhenReady = true
         _uiState.value = _uiState.value.copy(
             state = if (activeDeck.playbackState == Player.STATE_READY) {
@@ -476,7 +479,7 @@ class PlaybackEngine(
     }
 
     private fun pausePlaybackInternal() {
-        transitionToken += 1
+        transitions.onPaused()
         cancelActiveFadeAndStandby()
         activeDeck.playWhenReady = false
         _uiState.value = _uiState.value.copy(state = UiStreamState.PAUSED)
@@ -484,7 +487,7 @@ class PlaybackEngine(
     }
 
     fun stopPlayback(notifyService: Boolean = true) {
-        transitionToken += 1
+        transitions.onStopped()
         tickJob?.cancel()
         tickJob = null
         cancelActiveFadeAndStandby()
@@ -502,7 +505,7 @@ class PlaybackEngine(
             deckB.stop()
             deckB.clearMediaItems()
             activeItem = null
-            preTriggeredItem = null
+            transitions.onStopped()
             overrunStartMs = null
             val prog = activeProgram
             _uiState.value = PlaybackUiState(
@@ -675,7 +678,7 @@ class PlaybackEngine(
 
         val deckDurMs = activeDeck.duration
         val deckPosMs = activeDeck.currentPosition
-        if (preTriggeredItem !== cur &&
+        if (transitions.canPreTrigger(cur) &&
             activeDeck.playbackState == Player.STATE_READY &&
             deckDurMs != C.TIME_UNSET &&
             CrossfadeMath.shouldPreTriggerEof(
@@ -685,7 +688,7 @@ class PlaybackEngine(
                 fadeSettings.sameSourceCrossfadeMs,
             )
         ) {
-            preTriggeredItem = cur
+            transitions.beginPreTrigger(cur)
             handleCleanEof(preTriggered = true)
             return
         }
@@ -695,11 +698,9 @@ class PlaybackEngine(
         }
         lastScheduleCheckMs = nowMs
 
-        val (loadedProg, fades) = withContext(Dispatchers.IO) {
-            runCatching { core.getActiveProgram() }.getOrNull() to
-                runCatching { core.getFadeSettings() }.getOrNull()
+        val loadedProg = withContext(Dispatchers.IO) {
+            runCatching { core.getActiveProgram() }.getOrNull()
         }
-        if (fades != null) fadeSettings = fades
         val prog = loadedProg ?: return
         activeProgram = prog
 
@@ -874,43 +875,50 @@ class PlaybackEngine(
     private suspend fun handleCleanEof(preTriggered: Boolean = false) {
         val cur = activeItem ?: return
         val prog = activeProgram ?: return
-        if (preTriggered && cur.source.sourceType == SourceType.PODCAST) {
-            historyRecorded = true
-            persistPlayedItem(prog.id, cur)
-        } else if (!preTriggered) {
-            finalizeHistory(cleanEof = true)
-        }
-        if (cur.source.sourceType == SourceType.FILE) {
-            if (switchLock) return
-            switchLock = true
-            try {
-                val env = gatherEnv(includeAllSources = false)
-                val dec = withContext(Dispatchers.IO) {
-                    core.resolveSourceItem(
-                        sourceId = cur.source.id,
-                        onFallback = cur.onFallback,
-                        slotMatch = cur.slotMatch,
-                        nowIso = nowIso(),
-                        filesBySource = env.filesBySource,
-                        episodesBySource = env.episodesBySource,
-                        durations = env.durations,
-                        sourceErrors = env.sourceErrors,
-                    )
-                }
-                applyDecision(dec, crossfade = true, oldCleanEof = true)
-            } finally {
-                switchLock = false
+        val startToken = transitions.transitionToken
+        try {
+            if (preTriggered && cur.source.sourceType == SourceType.PODCAST) {
+                historyRecorded = true
+                persistPlayedItem(prog.id, cur)
+            } else if (!preTriggered) {
+                finalizeHistory(cleanEof = true)
             }
-            return
-        }
-        cur.slotMatch?.let { sm ->
-            if (!cur.onFallback && cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
-                withContext(Dispatchers.IO) {
-                    core.markSlotCompleted(prog.id, sm.slot.id, sm.windowStart)
+            if (cur.source.sourceType == SourceType.FILE) {
+                if (switchLock) return
+                switchLock = true
+                try {
+                    val env = gatherEnv(includeAllSources = false)
+                    val dec = withContext(Dispatchers.IO) {
+                        core.resolveSourceItem(
+                            sourceId = cur.source.id,
+                            onFallback = cur.onFallback,
+                            slotMatch = cur.slotMatch,
+                            nowIso = nowIso(),
+                            filesBySource = env.filesBySource,
+                            episodesBySource = env.episodesBySource,
+                            durations = env.durations,
+                            sourceErrors = env.sourceErrors,
+                        )
+                    }
+                    if (!transitions.isTokenCurrent(startToken)) return
+                    applyDecision(dec, crossfade = true, oldCleanEof = true)
+                } finally {
+                    switchLock = false
+                }
+                return
+            }
+            cur.slotMatch?.let { sm ->
+                if (!cur.onFallback && cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
+                    withContext(Dispatchers.IO) {
+                        core.markSlotCompleted(prog.id, sm.slot.id, sm.windowStart)
+                    }
                 }
             }
+            if (!transitions.isTokenCurrent(startToken)) return
+            switchToPlanned(crossfade = true, oldCleanEof = true)
+        } finally {
+            if (preTriggered) transitions.finishPreTriggerAttempt(cur)
         }
-        switchToPlanned(crossfade = true, oldCleanEof = true)
     }
 
     private suspend fun handlePlaybackFailure(code: String, detail: String) {
@@ -1040,12 +1048,12 @@ class PlaybackEngine(
         timeoutMs: Long,
         token: Long,
     ): Boolean {
-        if (transitionToken != token) return false
+        if (!transitions.isTokenCurrent(token)) return false
         if (deck.playbackState == Player.STATE_READY) return true
         val deferred = CompletableDeferred<Boolean>()
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (transitionToken != token) {
+                if (!transitions.isTokenCurrent(token)) {
                     deferred.complete(false)
                     return
                 }
@@ -1063,7 +1071,7 @@ class PlaybackEngine(
         }
         deck.addListener(listener)
         return try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() } == true && transitionToken == token
+            withTimeoutOrNull(timeoutMs) { deferred.await() } == true && transitions.isTokenCurrent(token)
         } finally {
             deck.removeListener(listener)
         }
@@ -1077,7 +1085,7 @@ class PlaybackEngine(
         oldCleanEof: Boolean,
         fallbackDepth: Int,
     ) {
-        val myToken = ++transitionToken
+        val myToken = transitions.nextToken()
         cancelActiveFadeAndStandby()
         ensureAudioFocusAndNoisyReceiver()
 
@@ -1093,7 +1101,8 @@ class PlaybackEngine(
         incoming.prepare()
 
         val ready = awaitDeckReady(incoming, PREPARE_TIMEOUT_MS, myToken)
-        if (transitionToken != myToken) {
+        if (!transitions.isTokenCurrent(myToken)) {
+            transitions.onPreTriggerFailed()
             incoming.stop()
             incoming.clearMediaItems()
             return
@@ -1106,7 +1115,8 @@ class PlaybackEngine(
         }
 
         finalizeHistory(cleanEof = oldCleanEof)
-        if (transitionToken != myToken) {
+        if (!transitions.isTokenCurrent(myToken)) {
+            transitions.onPreTriggerFailed()
             incoming.stop()
             incoming.clearMediaItems()
             return
@@ -1126,7 +1136,7 @@ class PlaybackEngine(
                 try {
                     val steps = (fadeMs / FADE_STEP_MS.toInt()).coerceAtLeast(1)
                     for (step in 1..steps) {
-                        if (transitionToken != myToken) break
+                        if (!transitions.isTokenCurrent(myToken)) break
                         val (outGain, inGain) = CrossfadeMath.equalPowerGains(step.toFloat() / steps.toFloat())
                         outgoingBaseVolume = outGain
                         activeBaseVolume = inGain
@@ -1134,7 +1144,7 @@ class PlaybackEngine(
                         delay(FADE_STEP_MS)
                     }
                 } finally {
-                    if (transitionToken == myToken) {
+                    if (transitions.isTokenCurrent(myToken)) {
                         activeBaseVolume = 1f
                         outgoingBaseVolume = 0f
                         applyDeckVolumes()
@@ -1181,10 +1191,11 @@ class PlaybackEngine(
             )
             return
         }
+        transitions.onPreTriggerFailed()
         val staleEnded = !activeDeck.isPlaying && activeDeck.playbackState == Player.STATE_ENDED
         if (staleEnded) {
             activeItem = null
-            preTriggeredItem = null
+            transitions.onItemActivated()
         }
         nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
         _uiState.value = _uiState.value.copy(
@@ -1202,13 +1213,12 @@ class PlaybackEngine(
     ) {
         val item = dec.item
         if (item == null) {
-            transitionToken += 1
+            transitions.onStopped()
             cancelActiveFadeAndStandby()
             finalizeHistory(cleanEof = oldCleanEof)
             activeDeck.stop()
             activeDeck.clearMediaItems()
             activeItem = null
-            preTriggeredItem = null
             nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
             _uiState.value = _uiState.value.copy(
                 state = UiStreamState.ERROR,
@@ -1241,7 +1251,7 @@ class PlaybackEngine(
             return
         }
 
-        transitionToken += 1
+        transitions.nextToken()
         cancelActiveFadeAndStandby()
         ensureAudioFocusAndNoisyReceiver()
         finalizeHistory(cleanEof = oldCleanEof)
@@ -1287,7 +1297,7 @@ class PlaybackEngine(
     ) {
         val prog = activeProgram
         activeItem = item
-        preTriggeredItem = null
+        transitions.onItemActivated()
         startedAtMs = System.currentTimeMillis()
         overrunStartMs = null
         historyRecorded = false

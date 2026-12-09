@@ -2,6 +2,12 @@ import json
 import sqlite3
 import uuid
 
+from app.db_settings import (
+    DEFAULT_CROSSFADE_MS,
+    MAX_CROSSFADE_MS,
+    fetch_fade_settings,
+    save_fade_settings,
+)
 from app.db_sources import (
     fetch_source,
     insert_source,
@@ -15,12 +21,11 @@ from app.models import (
     ProgramSlotInput,
     ProgramSummary,
 )
-from app.models_api import FadeSettingsPayload
-
-DEFAULT_CROSSFADE_MS = 500
-MAX_CROSSFADE_MS = 5000
 
 __all__ = [
+    "DEFAULT_CROSSFADE_MS",
+    "MAX_CROSSFADE_MS",
+    "delete_source_row",
     "ensure_sources_exist",
     "fetch_fade_settings",
     "fetch_program_detail",
@@ -30,6 +35,7 @@ __all__ = [
     "replace_program_slots",
     "row_to_source",
     "save_fade_settings",
+    "set_active_program_row",
     "update_source_row",
 ]
 
@@ -191,47 +197,26 @@ def replace_program_slots(
         _insert_slot(conn, program_id, slot, idx)
 
 
-def _read_fade_ms(conn: sqlite3.Connection, key: str) -> int:
-    """Read and clamp an integer fade setting from SQLite."""
-    row = conn.execute(
-        "SELECT value FROM settings WHERE key = ?",
-        (key,),
-    ).fetchone()
-    raw = str(row["value"]) if row is not None else str(DEFAULT_CROSSFADE_MS)
+def delete_source_row(conn: sqlite3.Connection, source_id: str) -> None:
+    """Delete an unused source row or raise 400 source_in_use / 404."""
     try:
-        val = int(raw)
-    except ValueError:
-        val = DEFAULT_CROSSFADE_MS
-    return max(0, min(MAX_CROSSFADE_MS, val))
+        cur = conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
+    except sqlite3.IntegrityError as exc:
+        raise ApiError(400, "source_in_use") from exc
+    if cur.rowcount == 0:
+        raise ApiError(404, "source_not_found")
 
 
-def fetch_fade_settings(conn: sqlite3.Connection) -> FadeSettingsPayload:
-    """Return global and same-source crossfade durations from SQLite."""
-    return FadeSettingsPayload(
-        crossfade_ms=_read_fade_ms(conn, "crossfade_ms"),
-        same_source_crossfade_ms=_read_fade_ms(
-            conn, "same_source_crossfade_ms"
-        ),
-    )
-
-
-def save_fade_settings(
+def set_active_program_row(
     conn: sqlite3.Connection,
-    crossfade_ms: int,
-    same_source_crossfade_ms: int,
-) -> FadeSettingsPayload:
-    """Clamp and persist global and same-source crossfade durations."""
-    glob_ms = max(0, min(MAX_CROSSFADE_MS, crossfade_ms))
-    song_ms = max(0, min(MAX_CROSSFADE_MS, same_source_crossfade_ms))
-    pairs = (
-        ("crossfade_ms", str(glob_ms)),
-        ("same_source_crossfade_ms", str(song_ms)),
-    )
-    conn.executemany(
+    program_id: str,
+) -> ProgramDetail:
+    """Verify program exists and persist it as active_program_id."""
+    program = fetch_program_detail(conn, program_id)
+    if program is None:
+        raise ApiError(404, "program_not_found")
+    conn.execute(
         "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-        pairs,
+        ("active_program_id", program_id),
     )
-    return FadeSettingsPayload(
-        crossfade_ms=glob_ms,
-        same_source_crossfade_ms=song_ms,
-    )
+    return program

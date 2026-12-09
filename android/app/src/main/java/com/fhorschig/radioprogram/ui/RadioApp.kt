@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
@@ -125,6 +124,7 @@ fun RadioApp(container: AppContainer) {
     var showUpcoming by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var pendingExportProgramId by remember { mutableStateOf<String?>(null) }
+    var pendingExportSources by remember { mutableStateOf(false) }
     var editorDirty by remember { mutableStateOf(false) }
     var editorBuildSaveInput by remember { mutableStateOf<(() -> ProgramUpdateInput?)?>(null) }
     var settingsDirty by remember { mutableStateOf(false) }
@@ -147,7 +147,7 @@ fun RadioApp(container: AppContainer) {
     }
 
     BackHandler(
-        enabled = ((selectedTab == 1 && editorDirty) || selectedTab == 4) &&
+        enabled = (selectedTab == 1 || selectedTab == 4) &&
             !showUpcoming &&
             !showUpdateDialog
     ) {
@@ -206,11 +206,15 @@ fun RadioApp(container: AppContainer) {
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         val progId = pendingExportProgramId
+        val exportSources = pendingExportSources
         pendingExportProgramId = null
+        pendingExportSources = false
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             runCatching {
-                val json = withContext(Dispatchers.IO) { core.exportConfigJson(progId) }
+                val json = withContext(Dispatchers.IO) {
+                    if (exportSources) core.exportSourcesJson() else core.exportConfigJson(progId)
+                }
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(json.toByteArray(Charsets.UTF_8))
@@ -301,16 +305,6 @@ fun RadioApp(container: AppContainer) {
                         )
                     }
                     IconButton(onClick = {
-                        val nextTab = if (selectedTab == 4) 0 else 4
-                        requestTabChange(nextTab)
-                    }) {
-                        Icon(
-                            Icons.Default.Settings,
-                            contentDescription = strings.settingsHeading,
-                            tint = if (selectedTab == 4) SkyAccent else Color.Unspecified,
-                        )
-                    }
-                    IconButton(onClick = {
                         val nextLang = if (lang == "de") "en" else "de"
                         scope.launch {
                             withContext(Dispatchers.IO) { core.setLanguage(nextLang) }
@@ -352,19 +346,6 @@ fun RadioApp(container: AppContainer) {
                         label = { Text(strings.tabPrograms) },
                     )
                     NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = {
-                            requestTabChange(1) {
-                                if (editingProgram == null) {
-                                    reloadAll(programsList?.activeProgramId)
-                                }
-                                selectedTab = 1
-                            }
-                        },
-                        icon = { Icon(Icons.Default.EditNote, contentDescription = null) },
-                        label = { Text(strings.tabEditor) },
-                    )
-                    NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { requestTabChange(2) },
                         icon = { Icon(Icons.Default.Tune, contentDescription = null) },
@@ -375,6 +356,12 @@ fun RadioApp(container: AppContainer) {
                         onClick = { requestTabChange(3) },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
                         label = { Text(strings.tabSources) },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 4,
+                        onClick = { requestTabChange(4) },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text(strings.settingsHeading) },
                     )
                 }
             }
@@ -424,12 +411,9 @@ fun RadioApp(container: AppContainer) {
                             }.onFailure(::showError)
                         }
                     },
-                    onExportAll = {
-                        pendingExportProgramId = null
-                        exportLauncher.launch("radio-program-config.json")
-                    },
                     onExportProgram = { prog ->
                         pendingExportProgramId = prog.id
+                        pendingExportSources = false
                         val safe = prog.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
                         exportLauncher.launch("radio-${safe.ifBlank { "program" }}.json")
                     },
@@ -444,6 +428,7 @@ fun RadioApp(container: AppContainer) {
                     sources = sources,
                     pendingQuickSlot = pendingQuickSlot,
                     onConsumeQuickSlot = { pendingQuickSlot = null },
+                    onBack = { requestTabChange(0) },
                     onDirtyStateChanged = { dirty, buildInput ->
                         editorDirty = dirty
                         editorBuildSaveInput = buildInput
@@ -586,6 +571,11 @@ fun RadioApp(container: AppContainer) {
                     onCreateContentForSource = { src ->
                         preselectedContentParentId = src.id
                         selectedTab = 2
+                    },
+                    onExportSources = {
+                        pendingExportProgramId = null
+                        pendingExportSources = true
+                        exportLauncher.launch("radio-sources.json")
                     },
                 )
             }
