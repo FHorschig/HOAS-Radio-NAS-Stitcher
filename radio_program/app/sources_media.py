@@ -4,9 +4,16 @@ import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from app.core_bridge import rc
+from app.models_api import (
+    NextEpisodePreview,
+    SourceTestPreview,
+    SourceTestResponse,
+)
 from app.proc_utils import USER_AGENT, AsyncProcess, kill_proc
+from app.scheduler import EpisodeInfo
 
 AUDIO_EXTENSIONS = frozenset(
     {
@@ -35,6 +42,40 @@ class ProbeResult:
 
 
 ProbeFn = Callable[[str, float, bool], Awaitable[ProbeResult]]
+
+
+class PodcastCachePort(Protocol):
+    """Typed port connecting SourceResolver/engine to PodcastCacheManager."""
+
+    async def resolve_cached_path(
+        self, source_id: str, guid: str
+    ) -> Path | None:
+        """Return existing local audio Path for (source_id, guid) or None."""
+
+    async def auto_delete_if_enabled(
+        self, source_id: str, episode_guid: str
+    ) -> bool:
+        """Delete cached episode when auto-delete setting is active."""
+
+    async def shutdown(self) -> None:
+        """Cancel any pending background downloads."""
+
+
+def podcast_test_response(matched: list[EpisodeInfo]) -> SourceTestResponse:
+    """Build SourceTestResponse preview for matched podcast episodes."""
+    if not matched:
+        return SourceTestResponse(
+            ok=True,
+            code="test_ok_podcast_empty",
+            preview=SourceTestPreview(matched_episodes=0),
+        )
+    nxt = matched[0]
+    pub_iso = nxt.published_at.isoformat() if nxt.published_at else None
+    preview = SourceTestPreview(
+        matched_episodes=len(matched),
+        next_episode=NextEpisodePreview(title=nxt.title, published_at=pub_iso),
+    )
+    return SourceTestResponse(ok=True, code="test_ok_podcast", preview=preview)
 
 
 class SourceResolveError(Exception):

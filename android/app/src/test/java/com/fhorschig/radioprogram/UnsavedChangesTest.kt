@@ -185,6 +185,7 @@ class UnsavedChangesTest {
             selectedDirs = listOf("rock", "jazz"),
             selectedFiles = emptyList(),
             excludedFiles = emptyList(),
+            precacheEpisodes = false,
         )
         val reorderedCfg = baseCfg.copy(
             radioWindow = RadioTimeWindow(420, 430, true, 1140, listOf(2, 0, 1)),
@@ -202,6 +203,20 @@ class UnsavedChangesTest {
                 order = PodcastOrder.NEWEST_FIRST,
                 age = PodcastAgeFilter.ALL,
                 config = reorderedCfg,
+            )
+        )
+        assertTrue(
+            isContentDraftDirty(
+                initialName = "Nachrichten",
+                initialParentId = "br3_live",
+                initialOrder = PodcastOrder.NEWEST_FIRST,
+                initialAge = PodcastAgeFilter.ALL,
+                initialConfig = baseCfg,
+                name = "Nachrichten",
+                parentId = "br3_live",
+                order = PodcastOrder.NEWEST_FIRST,
+                age = PodcastAgeFilter.ALL,
+                config = baseCfg.copy(precacheEpisodes = true),
             )
         )
         assertTrue(

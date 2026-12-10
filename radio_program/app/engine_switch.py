@@ -40,7 +40,10 @@ async def spawn_worker(
             seek_sec=plan.details.resume_position_sec,
         )
         if plan.is_http
-        else build_file_input_cmd(plan.media_target)
+        else build_file_input_cmd(
+            plan.media_target,
+            seek_sec=plan.details.resume_position_sec,
+        )
     )
     proc = await factory(cmd, False)
     min_ready = HTTP_MIN_READY_BYTES if plan.is_http else CHUNK_BYTES

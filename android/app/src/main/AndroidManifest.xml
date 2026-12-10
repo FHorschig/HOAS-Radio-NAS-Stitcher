@@ -28,6 +28,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.ClearPodcastCacheActivity"
+            android:exported="false"
+            android:theme="@style/Theme.RadioProgram" />
+
         <service
             android:name=".playback.RadioPlaybackService"
             android:exported="false"

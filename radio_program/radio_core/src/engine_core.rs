@@ -13,10 +13,10 @@ use crate::engine_resolve::{
 };
 use crate::error::CoreError;
 use crate::models::{
-    ActiveSnapshot, EpisodeInfo, FadeSettings, FileMetadataRow, NextPlayDecision,
-    ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList,
-    ProjectionData, ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch,
-    Source, SourceInput, SourceType, TrackVoteState,
+    ActiveSnapshot, CachedPodcastEpisode, EpisodeInfo, FadeSettings, FileMetadataRow,
+    NextPlayDecision, PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory,
+    ProgramUpdateInput, ProgramsList, ProjectionData, ProjectionResult, SelectionMode,
+    SlotCandidate, SlotInstanceKey, SlotMatch, Source, SourceInput, SourceType, TrackVoteState,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
@@ -82,6 +82,14 @@ impl RadioCore {
 
     pub fn set_fade_settings(&self, settings: FadeSettings) -> Result<FadeSettings, CoreError> {
         self.db.set_fade_settings(settings)
+    }
+
+    pub fn get_auto_delete_played_episodes(&self) -> Result<bool, CoreError> {
+        self.db.get_auto_delete_played_episodes()
+    }
+
+    pub fn set_auto_delete_played_episodes(&self, enabled: bool) -> Result<bool, CoreError> {
+        self.db.set_auto_delete_played_episodes(enabled)
     }
 
     pub fn list_sources(&self) -> Result<Vec<Source>, CoreError> {
@@ -323,6 +331,49 @@ impl RadioCore {
 
     pub fn upsert_file_metadata_many(&self, rows: Vec<FileMetadataRow>) -> Result<(), CoreError> {
         self.db.upsert_file_metadata_many(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_cached_podcast_episode(
+        &self,
+        source_id: String,
+        episode_guid: String,
+        file_name: String,
+        episode_title: String,
+        episode_url: String,
+        published_at: Option<String>,
+        duration_sec: Option<f64>,
+        file_size_bytes: i64,
+    ) -> Result<CachedPodcastEpisode, CoreError> {
+        self.db.upsert_cached_podcast_episode(
+            source_id,
+            episode_guid,
+            file_name,
+            episode_title,
+            episode_url,
+            published_at,
+            duration_sec,
+            file_size_bytes,
+        )
+    }
+
+    pub fn get_cached_podcast_episode(
+        &self,
+        source_id: String,
+        episode_guid: String,
+    ) -> Result<Option<CachedPodcastEpisode>, CoreError> {
+        self.db.get_cached_podcast_episode(source_id, episode_guid)
+    }
+
+    pub fn list_cached_podcast_episodes(&self) -> Result<Vec<CachedPodcastEpisode>, CoreError> {
+        self.db.list_cached_podcast_episodes()
+    }
+
+    pub fn delete_cached_podcast_episodes(
+        &self,
+        keys: Vec<PodcastCacheKey>,
+    ) -> Result<Vec<String>, CoreError> {
+        self.db.delete_cached_podcast_episodes(keys)
     }
 
     pub fn on_program_changed(&self) {

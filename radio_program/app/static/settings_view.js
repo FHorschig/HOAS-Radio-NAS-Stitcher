@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { renderPodcastCacheCard } from "./podcast_cache_card.js";
 import { promptUnsavedChanges } from "./unsaved.js";
 
 function clampFade(raw) {
@@ -31,10 +32,14 @@ export function isSettingsDirty(state) {
 export async function loadSettingsView(state) {
   state.settingsError = "";
   try {
-    const cfg = await api.getSettings();
+    const [cfg, cache] = await Promise.all([
+      api.getSettings(),
+      api.getPodcastCache().catch(() => null),
+    ]);
     state.settings = { ...cfg };
     state.settingsDraft = { ...cfg };
     state.settingsBaseline = settingsSnapshot(cfg);
+    if (cache) state.podcastCache = cache;
   } catch (err) {
     state.settingsDraft = null;
     state.settingsBaseline = "";
@@ -79,6 +84,33 @@ export function buildSettingsActions(ctx) {
         state.settingsBaseline = settingsSnapshot(saved);
         render.all();
       }, t("saved_ok")),
+    toggleAutoDeletePlayed: (enabled) =>
+      runAction(async () => {
+        const res = await api.updatePodcastCacheSettings(enabled);
+        const cur = state.podcastCache || { episodes: [], total_bytes: 0 };
+        state.podcastCache = { ...cur, ...res };
+        render.main();
+      }, t("saved_ok")),
+    openClearCacheModal: () =>
+      runAction(async () => {
+        const cache = await api.getPodcastCache();
+        state.podcastCache = cache;
+        state.modal = { kind: "clear_cache", episodes: cache.episodes || [] };
+        render.modal();
+      }),
+    confirmClearCache: (episodes) =>
+      runAction(async () => {
+        const res = await api.clearPodcastCache(episodes);
+        state.podcastCache = await api.getPodcastCache();
+        state.modal = null;
+        render.all();
+        ctx.notify?.(
+          t("clear_cache_done", {
+            count: res.deleted_count,
+            mb: formatMb(res.freed_bytes),
+          })
+        );
+      }),
   };
 }
 
@@ -198,4 +230,5 @@ export function renderSettingsView(root, state, actions) {
       el("div", { className: "info-callout", text: t("fade_podcast_notice") }),
     ])
   );
+  root.appendChild(renderPodcastCacheCard(state, actions));
 }

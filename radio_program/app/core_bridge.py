@@ -107,6 +107,7 @@ def to_rc_content_config(cfg: ContentConfig | None) -> Any:
         selected_dirs=list(cfg.selected_dirs),
         selected_files=list(cfg.selected_files),
         excluded_files=list(cfg.excluded_files),
+        precache_episodes=bool(cfg.precache_episodes),
     )
 
 

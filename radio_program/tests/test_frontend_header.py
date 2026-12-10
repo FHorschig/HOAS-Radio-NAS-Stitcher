@@ -179,3 +179,43 @@ def test_android_vote_visuals_and_strings() -> None:
     assert "val voteUp: String," in strings_kt
     assert strings_kt.count("voteUp =") == EXPECTED_LANG_COUNT
     assert strings_kt.count("voteDown =") == EXPECTED_LANG_COUNT
+
+
+def test_web_podcast_cache_modal_and_i18n_parity() -> None:
+    """Assert Web UI precache, clear-cache modal preselect, and i18n keys."""
+    de_cache = (STATIC / "i18n_de_cache.js").read_text(encoding="utf-8")
+    en_cache = (STATIC / "i18n_en_cache.js").read_text(encoding="utf-8")
+    modal_js = (STATIC / "clear_cache_modal.js").read_text(encoding="utf-8")
+    card_js = (STATIC / "podcast_cache_card.js").read_text(encoding="utf-8")
+    pod_js = (STATIC / "podcast_content_editor.js").read_text(encoding="utf-8")
+
+    assert "precache_episodes_label:" in de_cache
+    assert "precache_episodes_label:" in en_cache
+    assert "auto_delete_label:" in de_cache and "auto_delete_label:" in en_cache
+    assert "new Set(episodes.map(episodeKey))" in modal_js
+    assert "toggleAutoDeletePlayed" in card_js
+    assert "openClearCacheModal" in card_js
+    assert "draft.precache_episodes" in pod_js
+
+
+def test_android_podcast_cache_and_activity_parity() -> None:
+    """Assert Android ClearPodcastCacheActivity, settings toggle, and DE/EN."""
+    root = STRINGS_KT.parent.parent
+    manifest = (
+        root.parent.parent.parent.parent / "AndroidManifest.xml"
+    ).read_text(encoding="utf-8")
+    act_kt = (root / "ui" / "ClearPodcastCacheActivity.kt").read_text(
+        encoding="utf-8"
+    )
+    settings_kt = (root / "ui" / "SettingsScreen.kt").read_text(
+        encoding="utf-8"
+    )
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+
+    assert "ui.ClearPodcastCacheActivity" in manifest
+    assert "loaded.map { it.sourceId to it.episodeGuid }.toSet()" in act_kt
+    assert "onToggleAutoDelete" in settings_kt
+    assert "onOpenClearCache" in settings_kt
+    assert strings_kt.count("precacheEpisodesLabel =") == EXPECTED_LANG_COUNT
+    assert strings_kt.count("autoDeletePlayedLabel =") == EXPECTED_LANG_COUNT
+    assert strings_kt.count("clearCacheBtn =") == EXPECTED_LANG_COUNT

@@ -1,4 +1,7 @@
+import { DE_CACHE } from "./i18n_de_cache.js";
+
 export const DE = {
+  ...DE_CACHE,
   app_title: "Radioprogramm",
   active_badge: "Aktiv",
   dormant: "Ruhezustand",

@@ -1,0 +1,153 @@
+package com.fhorschig.radioprogram.media
+
+import android.util.Log
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import uniffi.radio_core.CachedPodcastEpisode
+import uniffi.radio_core.EpisodeInfo
+import uniffi.radio_core.PodcastCacheKey
+import uniffi.radio_core.RadioCore
+import uniffi.radio_core.Source
+import uniffi.radio_core.SourceType
+import uniffi.radio_core.filterContentEpisodes
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+data class PodcastPrecacheResult(
+    val downloadedCount: Int,
+    val cachedCount: Int,
+    val failedCount: Int,
+)
+
+fun interface EpisodeAudioDownloader {
+    suspend fun downloadToFile(url: String, destFile: File): Long
+}
+
+class PodcastEpisodeCache(
+    private val cacheDir: File,
+    private val core: RadioCore,
+    private val downloader: EpisodeAudioDownloader,
+) {
+    companion object {
+        private const val TAG = "PodcastEpisodeCache"
+    }
+
+    private val syncMutex = Mutex()
+
+    fun resolveLocalFile(sourceId: String, episodeGuid: String): File? {
+        val row = core.getCachedPodcastEpisode(sourceId, episodeGuid) ?: return null
+        val candidate = File(cacheDir, row.fileName)
+        return if (candidate.isFile && candidate.length() > 0L) candidate else null
+    }
+
+    suspend fun syncContent(
+        content: Source,
+        parent: Source,
+        episodes: List<EpisodeInfo>,
+    ): PodcastPrecacheResult {
+        if (content.sourceType != SourceType.PODCAST) {
+            return PodcastPrecacheResult(0, 0, 0)
+        }
+        val cfg = content.contentConfig ?: return PodcastPrecacheResult(0, 0, 0)
+        if (!cfg.precacheEpisodes) {
+            return PodcastPrecacheResult(0, 0, 0)
+        }
+        val historyId = content.parentSourceId?.takeIf { it.isNotBlank() } ?: parent.id
+        val activeProgramId = runCatching { core.getActiveProgram().id }.getOrDefault("")
+        val playedGuids = if (activeProgramId.isNotBlank()) {
+            runCatching { core.getPlayedGuids(activeProgramId, historyId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val nowIso = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val matching = filterContentEpisodes(episodes, content, playedGuids, nowIso)
+        if (matching.isEmpty()) {
+            return PodcastPrecacheResult(0, 0, 0)
+        }
+        return syncMutex.withLock {
+            cacheDir.mkdirs()
+            var downloaded = 0
+            var alreadyCached = 0
+            var failed = 0
+            for (ep in matching) {
+                if (resolveLocalFile(historyId, ep.guid) != null) {
+                    alreadyCached += 1
+                    continue
+                }
+                val fileName = buildCacheFileName(historyId, ep)
+                val dest = File(cacheDir, fileName)
+                val bytes = runCatching { downloader.downloadToFile(ep.url, dest) }.getOrNull()
+                if (bytes != null && bytes > 0L) {
+                    core.upsertCachedPodcastEpisode(
+                        sourceId = historyId,
+                        episodeGuid = ep.guid,
+                        fileName = fileName,
+                        episodeTitle = ep.title,
+                        episodeUrl = ep.url,
+                        publishedAt = ep.publishedAt,
+                        durationSec = ep.durationSec,
+                        fileSizeBytes = bytes,
+                    )
+                    downloaded += 1
+                } else {
+                    dest.delete()
+                    failed += 1
+                    Log.w(TAG, "Failed to pre-cache episode ${ep.guid} from ${ep.url}")
+                }
+            }
+            PodcastPrecacheResult(downloaded, alreadyCached, failed)
+        }
+    }
+
+    fun deleteSelected(keys: List<PodcastCacheKey>): Pair<Int, Long> {
+        if (keys.isEmpty()) return 0 to 0L
+        val byKey = core.listCachedPodcastEpisodes()
+            .associateBy { it.sourceId to it.episodeGuid }
+        var freedBytes = 0L
+        for (key in keys) {
+            val row: CachedPodcastEpisode? = byKey[key.sourceId to key.episodeGuid]
+            if (row != null) {
+                val file = File(cacheDir, row.fileName)
+                if (file.exists()) {
+                    freedBytes += file.length()
+                    file.delete()
+                } else {
+                    freedBytes += row.fileSizeBytes
+                }
+            }
+        }
+        val deletedNames = core.deleteCachedPodcastEpisodes(keys)
+        return deletedNames.size to freedBytes
+    }
+
+    fun deleteIfAutoEnabled(sourceId: String, episodeGuid: String): Boolean {
+        if (!core.getAutoDeletePlayedEpisodes()) return false
+        val (deletedCount, _) = deleteSelected(
+            listOf(PodcastCacheKey(sourceId = sourceId, episodeGuid = episodeGuid))
+        )
+        return deletedCount > 0
+    }
+
+    private fun buildCacheFileName(sourceId: String, ep: EpisodeInfo): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$sourceId\u0000${ep.guid}".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(32)
+        val ext = guessExtension(ep.url)
+        return "$hex$ext"
+    }
+
+    private fun guessExtension(url: String): String {
+        val path = runCatching { URI(url).path ?: "" }.getOrDefault("").lowercase()
+        return when {
+            path.endsWith(".m4a") -> ".m4a"
+            path.endsWith(".aac") -> ".aac"
+            path.endsWith(".ogg") -> ".ogg"
+            path.endsWith(".opus") -> ".opus"
+            path.endsWith(".wav") -> ".wav"
+            else -> ".mp3"
+        }
+    }
+}

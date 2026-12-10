@@ -170,4 +170,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ device_id }),
     }),
+  getPodcastCache: () => request("./api/podcast-cache/episodes"),
+  updatePodcastCacheSettings: (autoDelete) =>
+    request("./api/podcast-cache/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        auto_delete_played_episodes: Boolean(autoDelete),
+      }),
+    }),
+  clearPodcastCache: (episodes) =>
+    request("./api/podcast-cache/clear", {
+      method: "POST",
+      body: JSON.stringify({ episodes }),
+    }),
+  precacheContent: (id) =>
+    request(`./api/contents/${encodeURIComponent(id)}/precache`, {
+      method: "POST",
+    }),
 };

@@ -15,9 +15,11 @@ from app.config import AppConfig, get_zoneinfo, load_config
 from app.db import Database
 from app.engine import EngineDeps, StreamEngine
 from app.errors import register_error_handlers
+from app.podcast_cache import PodcastCacheManager
 from app.routes import cast as cast_routes
 from app.routes import config_io as config_io_routes
 from app.routes import contents as content_routes
+from app.routes import podcast_cache as podcast_cache_routes
 from app.routes import programs as program_routes
 from app.routes import sources as source_routes
 from app.routes import stream as stream_routes
@@ -39,6 +41,20 @@ class NoCacheStaticFiles(StaticFiles):
         return resp
 
 
+def _attach_podcast_cache(
+    config: AppConfig,
+    db: Database,
+    resolver: SourceResolver,
+    http_client: httpx.AsyncClient,
+) -> PodcastCacheManager:
+    """Create PodcastCacheManager and attach it onto SourceResolver."""
+    pc = PodcastCacheManager(
+        config.data_dir / "podcast_cache", db, resolver, http_client
+    )
+    resolver.podcast_cache = pc
+    return pc
+
+
 def build_services(
     config: AppConfig,
     http_client: httpx.AsyncClient,
@@ -47,12 +63,22 @@ def build_services(
     local_tz = get_zoneinfo(config.timezone)
     db = Database(config.db_path)
     resolver = SourceResolver(config.media_roots, local_tz, http_client)
+    _attach_podcast_cache(config, db, resolver, http_client)
     engine = StreamEngine(
         EngineDeps(db, resolver, local_tz, config.timezone, config.stream_url)
     )
-    backend = create_cast_backend(config.supervisor_token, http_client)
-    cast_manager = CastManager(config.stream_url, backend)
-    return AppServices(config, local_tz, db, resolver, engine, cast_manager)
+    cast_manager = CastManager(
+        config.stream_url,
+        create_cast_backend(config.supervisor_token, http_client),
+    )
+    return AppServices(
+        config,
+        local_tz,
+        db,
+        resolver,
+        engine,
+        cast_manager,
+    )
 
 
 def _mount_ingress_routes(app: FastAPI) -> None:
@@ -61,6 +87,7 @@ def _mount_ingress_routes(app: FastAPI) -> None:
         program_routes.router,
         source_routes.router,
         content_routes.router,
+        podcast_cache_routes.router,
         config_io_routes.router,
         stream_routes.api_router,
         upcoming_routes.router,
@@ -142,11 +169,23 @@ def _build_servers(services: AppServices) -> list[uvicorn.Server]:
 
 
 def _warm_file_sources(services: AppServices) -> None:
-    """Start non-blocking background NAS scans for configured file sources."""
+    """Start non-blocking background NAS scans and podcast pre-caching."""
     paths = sorted(
         {s.path or "" for s in services.db.list_sources() if s.type == "file"}
     )
     services.resolver.warm_nas_cache(paths)
+    _warm_podcast_caches(services)
+
+
+def _warm_podcast_caches(services: AppServices) -> None:
+    """Schedule background downloads for podcast Contents with precache on."""
+    pc = services.podcast_cache
+    if pc is None:
+        return
+    for item in services.db.list_contents():
+        cfg = item.content_config
+        if item.type == "podcast" and cfg is not None and cfg.precache_episodes:
+            pc.schedule_content_sync(item)
 
 
 async def _shutdown_services(services: AppServices) -> None:

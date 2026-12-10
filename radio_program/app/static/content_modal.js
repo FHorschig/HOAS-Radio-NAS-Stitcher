@@ -187,6 +187,7 @@ function buildConfigPayload(type, draft, errEl) {
       podcast_mode: draft.podcast_mode,
       episode_guids:
         draft.podcast_mode === "episodes" ? [...draft.episode_guids] : [],
+      precache_episodes: Boolean(draft.precache_episodes),
     };
   }
   return {

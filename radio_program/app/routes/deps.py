@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, Request
@@ -11,6 +11,9 @@ from app.config import AppConfig
 from app.db import Database
 from app.engine import StreamEngine
 from app.sources import SourceResolver
+
+if TYPE_CHECKING:
+    from app.podcast_cache import PodcastCacheManager
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,11 @@ class AppServices:
     engine: StreamEngine
     cast_manager: CastManager
     now_fn: Callable[[], datetime] | None = None
+
+    @property
+    def podcast_cache(self) -> "PodcastCacheManager | None":
+        """Return attached PodcastCacheManager from resolver, if any."""
+        return self.resolver.podcast_cache  # type: ignore[return-value]
 
     def current_time(self) -> datetime:
         """Return timezone-aware current local datetime."""

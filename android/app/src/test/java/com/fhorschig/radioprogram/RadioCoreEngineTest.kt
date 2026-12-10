@@ -405,6 +405,7 @@ class RadioCoreEngineTest {
                         selectedDirs = emptyList(),
                         selectedFiles = emptyList(),
                         excludedFiles = emptyList(),
+                        precacheEpisodes = false,
                     ),
                 )
             )
@@ -427,6 +428,7 @@ class RadioCoreEngineTest {
                         selectedDirs = emptyList(),
                         selectedFiles = emptyList(),
                         excludedFiles = emptyList(),
+                        precacheEpisodes = false,
                     ),
                 )
             )
@@ -438,6 +440,7 @@ class RadioCoreEngineTest {
                 selectedDirs = listOf("rock"),
                 selectedFiles = listOf("jazz/solo.opus"),
                 excludedFiles = listOf("rock/skip.mp3"),
+                precacheEpisodes = false,
             )
             assertEquals(
                 listOf("rock/keep.mp3", "jazz/solo.opus"),

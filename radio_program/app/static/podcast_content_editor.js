@@ -37,6 +37,13 @@ export function buildPodcastContentEditor(draft, modal, loadEps, rerender) {
             draft.podcast_age_filter = v;
           }),
         ]);
+  const precacheCb = el("input", {
+    type: "checkbox",
+    checked: Boolean(draft.precache_episodes),
+    onChange: () => {
+      draft.precache_episodes = precacheCb.checked;
+    },
+  });
   return el("div", { className: "field content-sub-box" }, [
     el("div", { className: "form-grid" }, [
       el("div", { className: "field" }, [
@@ -51,6 +58,11 @@ export function buildPodcastContentEditor(draft, modal, loadEps, rerender) {
       ]),
     ]),
     body,
+    el("label", { className: "check-row" }, [
+      precacheCb,
+      el("span", { text: t("precache_episodes_label") }),
+    ]),
+    el("div", { className: "muted", text: t("precache_episodes_hint") }),
   ]);
 }
 

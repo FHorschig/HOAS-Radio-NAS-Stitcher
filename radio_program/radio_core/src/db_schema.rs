@@ -110,6 +110,19 @@ CREATE TABLE IF NOT EXISTS podcast_episode_progress (
     PRIMARY KEY (program_id, source_id, episode_guid)
 );
 
+CREATE TABLE IF NOT EXISTS podcast_episode_cache (
+    source_id       TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    episode_guid    TEXT NOT NULL,
+    file_name       TEXT NOT NULL,
+    episode_title   TEXT NOT NULL,
+    episode_url     TEXT NOT NULL,
+    published_at    TEXT,
+    duration_sec    REAL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    downloaded_at   TEXT NOT NULL,
+    PRIMARY KEY (source_id, episode_guid)
+);
+
 CREATE TABLE IF NOT EXISTS song_votes (
     file_path          TEXT PRIMARY KEY,
     source_id          TEXT REFERENCES sources(id) ON DELETE SET NULL,

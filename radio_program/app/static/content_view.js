@@ -65,6 +65,14 @@ function renderContentCard(item, srcMap, actions) {
       })
     );
   }
+  if (item.type === "podcast" && item.content_config?.precache_episodes) {
+    btns.push(
+      el("button", {
+        text: t("precache_now"),
+        onClick: () => actions.precacheContent(item),
+      })
+    );
+  }
   btns.push(
     el("button", {
       text: t("edit"),

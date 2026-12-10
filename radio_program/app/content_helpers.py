@@ -68,6 +68,7 @@ class ContentConfig(BaseModel):
     selected_dirs: list[str] = Field(default_factory=list)
     selected_files: list[str] = Field(default_factory=list)
     excluded_files: list[str] = Field(default_factory=list)
+    precache_episodes: bool = False
 
 
 def normalize_rel_path(raw: str) -> str:
@@ -106,7 +107,11 @@ def normalize_content_config(
     if source_type == "podcast":
         mode: PodcastContentMode = raw.podcast_mode or "filter"
         guids = dedup_guids(raw.episode_guids) if mode == "episodes" else []
-        return ContentConfig(podcast_mode=mode, episode_guids=guids)
+        return ContentConfig(
+            podcast_mode=mode,
+            episode_guids=guids,
+            precache_episodes=bool(raw.precache_episodes),
+        )
     return ContentConfig(
         selected_dirs=dedup_paths(raw.selected_dirs, allow_empty=True),
         selected_files=dedup_paths(raw.selected_files, allow_empty=False),

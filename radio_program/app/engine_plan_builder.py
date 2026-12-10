@@ -78,21 +78,13 @@ class TrackPlanBuilder:
         slot_match: SlotMatch | None,
         on_fallback: bool,
     ) -> PlanResult:
-        """Build a direct enclosure TrackPlan with optional saved resume pos."""
+        """Build cached local or direct enclosure TrackPlan with resume pos."""
         ep = cand.episode
         if ep is None:
             return None, ("no_eligible_episodes", cand.source.name)
         hist_sid = history_source_id(cand.source)
-        resume_sec = (
-            await self._db.run(
-                self._db.history.get_podcast_progress,
-                program_id,
-                hist_sid,
-                ep.guid,
-            )
-            if self._db is not None
-            else 0.0
-        )
+        resume_sec = await self._podcast_resume(program_id, hist_sid, ep.guid)
+        target, is_http = await self._podcast_target(hist_sid, ep.guid, ep.url)
         details = TrackDetails(
             episode=ep,
             slot_match=slot_match,
@@ -100,10 +92,31 @@ class TrackPlanBuilder:
             duration_sec=ep.duration_sec,
             resume_position_sec=resume_sec,
         )
-        return (
-            TrackPlan(cand.source, ep.url, True, ep.title, details),
-            (None, None),
+        return TrackPlan(cand.source, target, is_http, ep.title, details), (
+            None,
+            None,
         )
+
+    async def _podcast_resume(
+        self, program_id: str, hist_sid: str, guid: str
+    ) -> float:
+        """Read saved podcast resume position or return 0.0."""
+        if self._db is None:
+            return 0.0
+        return await self._db.run(
+            self._db.history.get_podcast_progress, program_id, hist_sid, guid
+        )
+
+    async def _podcast_target(
+        self, hist_sid: str, guid: str, url: str
+    ) -> tuple[str, bool]:
+        """Return (local_path, False) if cached locally else (url, True)."""
+        pc = self._resolver.podcast_cache
+        if pc is not None:
+            local = await pc.resolve_cached_path(hist_sid, guid)
+            if local is not None:
+                return str(local), False
+        return url, True
 
     async def _build_file(
         self,

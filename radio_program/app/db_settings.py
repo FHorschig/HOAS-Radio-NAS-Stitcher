@@ -32,6 +32,21 @@ def save_language(conn: sqlite3.Connection, language: Language) -> Language:
     return language
 
 
+def read_auto_delete_played(conn: sqlite3.Connection) -> bool:
+    """Read auto_delete_played_episodes boolean setting from SQLite."""
+    val = read_setting(conn, "auto_delete_played_episodes", "0")
+    return val in ("1", "true", "True")
+
+
+def save_auto_delete_played(conn: sqlite3.Connection, enabled: bool) -> bool:
+    """Persist auto_delete_played_episodes boolean setting in SQLite."""
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("auto_delete_played_episodes", "1" if enabled else "0"),
+    )
+    return enabled
+
+
 def _clamp_fade_ms(value: int) -> int:
     """Clamp a crossfade duration in milliseconds to 0..MAX_CROSSFADE_MS."""
     return max(0, min(MAX_CROSSFADE_MS, value))

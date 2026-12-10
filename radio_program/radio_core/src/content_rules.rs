@@ -416,6 +416,7 @@ pub fn validate_and_normalize_content_config(
             Ok(ContentConfig {
                 podcast_mode: Some(mode),
                 episode_guids,
+                precache_episodes: raw.precache_episodes,
                 ..ContentConfig::default()
             })
         }

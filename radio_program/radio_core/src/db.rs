@@ -6,6 +6,7 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 use crate::db_history;
+use crate::db_podcast_cache;
 use crate::db_queries::{
     backfill_fade_settings, backfill_program_sources, backfill_seed_urls, ensure_sources_exist,
     fetch_program_detail_conn, fetch_program_sources, fetch_source_conn, is_constraint_err,
@@ -16,8 +17,9 @@ use crate::db_queries::{
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
 use crate::models::{
-    FadeSettings, FileMetadataRow, ProgramCreateInput, ProgramDetail, ProgramHistory,
-    ProgramSummary, ProgramUpdateInput, ProgramsList, Source, SourceInput, TrackVoteState,
+    CachedPodcastEpisode, FadeSettings, FileMetadataRow, PodcastCacheKey, ProgramCreateInput,
+    ProgramDetail, ProgramHistory, ProgramSummary, ProgramUpdateInput, ProgramsList, Source,
+    SourceInput, TrackVoteState,
 };
 
 pub const DEFAULT_CROSSFADE_MS: i32 = 500;
@@ -132,6 +134,22 @@ impl RadioDb {
         )?;
         tx.commit()?;
         Ok(settings)
+    }
+
+    pub fn get_auto_delete_played_episodes(&self) -> Result<bool, CoreError> {
+        let val = self.get_setting("auto_delete_played_episodes".into(), "0".into())?;
+        Ok(val == "1" || val.eq_ignore_ascii_case("true"))
+    }
+
+    pub fn set_auto_delete_played_episodes(&self, enabled: bool) -> Result<bool, CoreError> {
+        let _guard = self.lock.lock().unwrap();
+        let conn = open_connection(&self.path)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) \
+             VALUES ('auto_delete_played_episodes', ?1)",
+            params![if enabled { "1" } else { "0" }],
+        )?;
+        Ok(enabled)
     }
 
     pub fn get_language(&self) -> Result<String, CoreError> {
@@ -744,6 +762,56 @@ impl RadioDb {
         let _guard = self.lock.lock().unwrap();
         let mut conn = open_connection(&self.path)?;
         db_history::upsert_file_metadata_many(&mut conn, &rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_cached_podcast_episode(
+        &self,
+        source_id: String,
+        episode_guid: String,
+        file_name: String,
+        episode_title: String,
+        episode_url: String,
+        published_at: Option<String>,
+        duration_sec: Option<f64>,
+        file_size_bytes: i64,
+    ) -> Result<CachedPodcastEpisode, CoreError> {
+        let _guard = self.lock.lock().unwrap();
+        let conn = open_connection(&self.path)?;
+        db_podcast_cache::upsert_cached_podcast_episode(
+            &conn,
+            &source_id,
+            &episode_guid,
+            &file_name,
+            &episode_title,
+            &episode_url,
+            published_at.as_deref(),
+            duration_sec,
+            file_size_bytes,
+        )
+    }
+
+    pub fn get_cached_podcast_episode(
+        &self,
+        source_id: String,
+        episode_guid: String,
+    ) -> Result<Option<CachedPodcastEpisode>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_podcast_cache::get_cached_podcast_episode(&conn, &source_id, &episode_guid)
+    }
+
+    pub fn list_cached_podcast_episodes(&self) -> Result<Vec<CachedPodcastEpisode>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_podcast_cache::list_cached_podcast_episodes(&conn)
+    }
+
+    pub fn delete_cached_podcast_episodes(
+        &self,
+        keys: Vec<PodcastCacheKey>,
+    ) -> Result<Vec<String>, CoreError> {
+        let _guard = self.lock.lock().unwrap();
+        let mut conn = open_connection(&self.path)?;
+        db_podcast_cache::delete_cached_podcast_episodes(&mut conn, &keys)
     }
 }
 
@@ -1712,6 +1780,85 @@ mod tests {
         assert!((liked2.effective_hotness - 1.0).abs() < 1e-9);
         assert!((liked2.effective_weight - 2.0).abs() < 1e-9);
         assert_eq!(reopened.list_votes(None).unwrap().len(), 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn podcast_episode_cache_and_auto_delete_round_trip() {
+        let (path, db) = temp_db("podcast_cache");
+        assert!(!db.get_auto_delete_played_episodes().unwrap());
+        assert!(db.set_auto_delete_played_episodes(true).unwrap());
+        assert!(db.get_auto_delete_played_episodes().unwrap());
+
+        let c1 = db
+            .upsert_cached_podcast_episode(
+                "ard_0630".into(),
+                "ep-1".into(),
+                "ep1.mp3".into(),
+                "Morning News 1".into(),
+                "https://cdn.example/ep1.mp3".into(),
+                Some("2026-12-01T06:30:00+01:00".into()),
+                Some(360.0),
+                123_456,
+            )
+            .unwrap();
+        assert!(!c1.is_played);
+        assert_eq!(c1.source_name, "0630 (ARD Audiothek)");
+
+        db.upsert_cached_podcast_episode(
+            "ard_0630".into(),
+            "ep-2".into(),
+            "ep2.mp3".into(),
+            "Morning News 2".into(),
+            "https://cdn.example/ep2.mp3".into(),
+            None,
+            None,
+            654_321,
+        )
+        .unwrap();
+        db.record_podcast_played(
+            "standardprogramm".into(),
+            "ard_0630".into(),
+            "ep-1".into(),
+            Some("Morning News 1".into()),
+            Some("https://cdn.example/ep1.mp3".into()),
+            None,
+        )
+        .unwrap();
+
+        let listed = db.list_cached_podcast_episodes().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(
+            listed
+                .iter()
+                .find(|e| e.episode_guid == "ep-1")
+                .unwrap()
+                .is_played
+        );
+        assert!(
+            !listed
+                .iter()
+                .find(|e| e.episode_guid == "ep-2")
+                .unwrap()
+                .is_played
+        );
+
+        let deleted = db
+            .delete_cached_podcast_episodes(vec![PodcastCacheKey {
+                source_id: "ard_0630".into(),
+                episode_guid: "ep-1".into(),
+            }])
+            .unwrap();
+        assert_eq!(deleted, vec!["ep1.mp3".to_string()]);
+        assert!(db
+            .get_cached_podcast_episode("ard_0630".into(), "ep-1".into())
+            .unwrap()
+            .is_none());
+        assert!(db
+            .get_cached_podcast_episode("ard_0630".into(), "ep-2".into())
+            .unwrap()
+            .is_some());
+
         let _ = std::fs::remove_file(path);
     }
 }

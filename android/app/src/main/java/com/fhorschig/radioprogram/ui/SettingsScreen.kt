@@ -14,17 +14,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,10 +45,12 @@ import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.playback.CrossfadeMath
 import com.fhorschig.radioprogram.ui.theme.AmberWarn
+import com.fhorschig.radioprogram.ui.theme.RoseErr
 import com.fhorschig.radioprogram.ui.theme.SkyAccent
 import com.fhorschig.radioprogram.ui.theme.SlateBorder
 import com.fhorschig.radioprogram.ui.theme.SlateSurface
 import uniffi.radio_core.FadeSettings
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -53,6 +59,11 @@ fun SettingsScreen(
     fadeSettings: FadeSettings,
     onDirtyStateChanged: (Boolean, (() -> FadeSettings)?) -> Unit,
     onSave: (FadeSettings) -> Unit,
+    autoDeletePlayed: Boolean = false,
+    cachedCount: Int = 0,
+    cachedTotalBytes: Long = 0L,
+    onToggleAutoDelete: (Boolean) -> Unit = {},
+    onOpenClearCache: () -> Unit = {},
 ) {
     var globalText by remember(fadeSettings) {
         mutableStateOf(fadeSettings.crossfadeMs.toString())
@@ -179,6 +190,73 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
+                    }
+                }
+            }
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = SlateSurface),
+                border = BorderStroke(1.dp, SlateBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = strings.podcastCacheSection,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = strings.autoDeletePlayedLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = strings.autoDeletePlayedHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = autoDeletePlayed,
+                            onCheckedChange = onToggleAutoDelete,
+                        )
+                    }
+                    HorizontalDivider(color = SlateBorder)
+                    Text(
+                        text = if (cachedCount > 0) {
+                            String.format(
+                                Locale.US,
+                                strings.cachedEpisodesSummaryFmt,
+                                cachedCount,
+                                formatCacheBytes(cachedTotalBytes),
+                            )
+                        } else {
+                            strings.noCachedEpisodes
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onOpenClearCache,
+                        enabled = cachedCount > 0,
+                        border = BorderStroke(1.dp, RoseErr.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseErr),
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.clearCacheBtn)
                     }
                 }
             }

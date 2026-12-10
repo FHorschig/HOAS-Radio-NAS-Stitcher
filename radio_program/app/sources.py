@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -9,11 +10,7 @@ from app.core_bridge import rc_filter_music_files
 from app.media_metadata import MediaMetadataCache
 from app.media_roots import MediaRoots, ensure_media_roots
 from app.models import Source, SourceTestRequest
-from app.models_api import (
-    NextEpisodePreview,
-    SourceTestPreview,
-    SourceTestResponse,
-)
+from app.models_api import SourceTestPreview, SourceTestResponse
 from app.proc_utils import USER_AGENT
 from app.scheduler import (
     EpisodeInfo,
@@ -22,30 +19,24 @@ from app.scheduler import (
 )
 from app.sources_cache import NasScanCache
 from app.sources_media import (
+    PodcastCachePort,
     ProbeFn,
     SourceResolveError,
     ffprobe_media,
     parse_m3u_text,
     parse_pls_text,
+    podcast_test_response,
 )
 from app.sources_rss import RssFeedClient, RssFetchError
 
 
-def _podcast_test_response(matched: list[EpisodeInfo]) -> SourceTestResponse:
-    """Build SourceTestResponse preview for matched podcast episodes."""
-    if not matched:
-        return SourceTestResponse(
-            ok=True,
-            code="test_ok_podcast_empty",
-            preview=SourceTestPreview(matched_episodes=0),
-        )
-    nxt = matched[0]
-    pub_iso = nxt.published_at.isoformat() if nxt.published_at else None
-    preview = SourceTestPreview(
-        matched_episodes=len(matched),
-        next_episode=NextEpisodePreview(title=nxt.title, published_at=pub_iso),
-    )
-    return SourceTestResponse(ok=True, code="test_ok_podcast", preview=preview)
+@dataclass
+class _ResolverStores:
+    """Bundled RSS, NAS scan, and metadata caches for SourceResolver."""
+
+    rss: RssFeedClient
+    nas_cache: NasScanCache
+    metadata: MediaMetadataCache
 
 
 class SourceResolver:
@@ -63,9 +54,37 @@ class SourceResolver:
         self.local_tz = local_tz
         self._http = http_client
         self._probe = probe_fn
-        self.rss = RssFeedClient(http_client, local_tz)
-        self.nas_cache = NasScanCache(self.media_roots)
-        self.metadata = MediaMetadataCache(self.media_roots, probe_fn)
+        self._stores = _ResolverStores(
+            RssFeedClient(http_client, local_tz),
+            NasScanCache(self.media_roots),
+            MediaMetadataCache(self.media_roots, probe_fn),
+        )
+        self.podcast_cache: PodcastCachePort | None = None
+
+    @property
+    def rss(self) -> RssFeedClient:
+        """Return RSS feed client."""
+        return self._stores.rss
+
+    @rss.setter
+    def rss(self, value: RssFeedClient) -> None:
+        """Override RSS feed client (used by tests with fake clocks)."""
+        self._stores.rss = value
+
+    @property
+    def nas_cache(self) -> NasScanCache:
+        """Return NAS folder scan cache."""
+        return self._stores.nas_cache
+
+    @nas_cache.setter
+    def nas_cache(self, value: NasScanCache) -> None:
+        """Override NAS scan cache (used by tests with fake clocks)."""
+        self._stores.nas_cache = value
+
+    @property
+    def metadata(self) -> MediaMetadataCache:
+        """Return local file duration metadata cache."""
+        return self._stores.metadata
 
     @property
     def media_dir(self) -> Path:
@@ -134,7 +153,9 @@ class SourceResolver:
         self.nas_cache.warm_paths(rel_paths)
 
     async def shutdown(self) -> None:
-        """Cancel any in-flight background NAS scans and probes cleanly."""
+        """Cancel in-flight scans, probes, and podcast downloads cleanly."""
+        if self.podcast_cache is not None:
+            await self.podcast_cache.shutdown()
         await self.metadata.shutdown()
         await self.nas_cache.shutdown()
 
@@ -224,4 +245,4 @@ class SourceResolver:
         matched = filter_podcast_episodes(
             episodes, req.podcast_age_filter, req.podcast_order, set(), now
         )
-        return _podcast_test_response(matched)
+        return podcast_test_response(matched)

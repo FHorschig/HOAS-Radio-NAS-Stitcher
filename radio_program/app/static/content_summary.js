@@ -85,6 +85,9 @@ export function formatContentSummary(item, srcMap) {
     } else {
       detail = ageFilterLabel(item.podcast_age_filter);
     }
+    if (cfg.precache_episodes) {
+      detail = `${detail} · ${t("precache_badge")}`;
+    }
   } else {
     detail = t("content_music_summary", {
       dirs: (cfg.selected_dirs || []).length,
@@ -144,6 +147,7 @@ export function initContentDraft(item, defaultParentId) {
       : [0, 1, 2, 3, 4, 5, 6],
     podcast_mode: cfg.podcast_mode || "filter",
     episode_guids: [...(cfg.episode_guids || [])],
+    precache_episodes: Boolean(cfg.precache_episodes),
     selected_dirs: [...(cfg.selected_dirs || [])],
     selected_files: [...(cfg.selected_files || [])],
     excluded_files: [...(cfg.excluded_files || [])],
@@ -167,6 +171,7 @@ export function contentDraftSnapshot(d) {
     weekdays: [...(d.weekdays || [])].sort((a, b) => a - b),
     podcast_mode: d.podcast_mode || "filter",
     episode_guids: [...(d.episode_guids || [])].sort(),
+    precache_episodes: Boolean(d.precache_episodes),
     selected_dirs: [...(d.selected_dirs || [])].sort(),
     selected_files: [...(d.selected_files || [])].sort(),
     excluded_files: [...(d.excluded_files || [])].sort(),

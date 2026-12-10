@@ -3,6 +3,7 @@ import { createActions } from "./app_actions.js";
 import { createInitialState, statusChanged } from "./app_state.js";
 import { renderBottomNav } from "./bottom_nav.js";
 import { renderCastPopover } from "./cast_popover.js";
+import { renderClearCacheModal } from "./clear_cache_modal.js";
 import { buildContentActions } from "./content_actions.js";
 import { renderContentFormModal } from "./content_modal.js";
 import { renderContentView } from "./content_view.js";
@@ -113,6 +114,7 @@ const render = {
       slot: renderSlotModal,
       source_form: renderSourceFormModal,
       content_form: renderContentFormModal,
+      clear_cache: renderClearCacheModal,
       upcoming: renderUpcomingModal,
     };
     handlers[state.modal.kind]?.(modalRoot, state, actions);
@@ -127,7 +129,7 @@ const render = {
 };
 
 const actionCtx = {
-  state, previewAudio, runAction, refreshCatalog, refreshStatus, render,
+  state, previewAudio, runAction, notify, refreshCatalog, refreshStatus, render,
   navigateTo,
 };
 const baseActions = createActions(actionCtx);

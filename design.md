@@ -253,6 +253,20 @@ CREATE TABLE podcast_played_episodes (
     PRIMARY KEY (program_id, source_id, episode_guid)
 );
 
+-- Pre-cached podcast audio files stored locally ($DATA_DIR/podcast_cache/ or filesDir/podcast_cache/)
+CREATE TABLE podcast_episode_cache (
+    source_id       TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    episode_guid    TEXT NOT NULL,
+    file_name       TEXT NOT NULL,
+    episode_title   TEXT NOT NULL,
+    episode_url     TEXT NOT NULL,
+    published_at    TEXT,
+    duration_sec    REAL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    downloaded_at   TEXT NOT NULL,
+    PRIMARY KEY (source_id, episode_guid)
+);
+
 -- Song up/downvotes & hotness: local music files only, global across all programs
 CREATE TABLE song_votes (
     file_path          TEXT PRIMARY KEY,           -- relative to $MEDIA_DIR
@@ -434,6 +448,16 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `POST ./api/cast/discover` | Trigger fresh discovery (for `pychromecast` backend) |
 | `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — start/stop Cast playback on selected receiver |
 | `GET`/`HEAD ./stream.mp3` | In-browser preview stream over Ingress |
+| `GET`/`PUT ./api/podcast-cache/settings` | `{ auto_delete_played_episodes: bool }` — toggle automatic deletion of cached podcast files once an episode reaches the played threshold |
+| `GET ./api/podcast-cache/episodes` | `{ episodes: [...], total_bytes, auto_delete_played_episodes }` — list downloaded cached podcast episodes |
+| `POST ./api/podcast-cache/clear` | Body `{ episodes: [{ source_id, episode_guid }] }` — delete only selected cached episodes (`{ deleted_count, freed_bytes }`) |
+| `POST ./api/contents/{id}/precache` | Download unplayed episodes matching the podcast Content's selected window (`{ downloaded_count, cached_count, failed_count }`) |
+
+#### Podcast Episode Pre-Caching & Auto-Delete (`podcast_cache`, Settings)
+- **Content Option (`precache_episodes`):** Podcast Content subsets (`ContentConfig.precache_episodes = true`) download matching unplayed episodes (`filter_content_episodes_at`, covering both the age filter window and manual episode selection) into local app storage (`$DATA_DIR/podcast_cache/` in HAOS, `filesDir/podcast_cache/` on Android), keyed by `(history_source_id(source), episode_guid)` in `podcast_episode_cache`.
+- **Offline/Local Playback Preference:** When resolving a podcast episode for playback, if a non-empty cached local file exists for `(history_source_id(source), episode.guid)`, play directly from the local file instead of streaming from `ep.url` (with seamless resume-seek `-ss` support and automatic fallback to `ep.url` if missing).
+- **Clear Cached Episodes UI (Modal on Web UI, Activity on Android):** Settings provides **Clear downloaded episodes…** opening a dedicated confirmation modal (`clear_cache_modal.js`) on Web UI or dedicated `ClearPodcastCacheActivity` on Android that lists all cached episodes with every row **preselected**. Any episode unchecked by the user is preserved untouched; only remaining checked episodes are deleted.
+- **Auto-Delete Played Episodes Toggle:** Settings includes `auto_delete_played_episodes` (`settings` key). When enabled, as soon as a podcast episode reaches the played threshold (`should_complete_podcast` / `record_podcast_played`) and finishes/closes playback, its local file and `podcast_episode_cache` row are deleted automatically.
 
 #### Exact `GET ./api/status` Semantics
 - Always present (even when dormant): `state` (`"dormant" | "starting" | "playing" | "error"`), `listeners` (`int`), `language` (`"de" | "en"` from SQLite `settings`), `active_program_id`, `active_program_name`, `local_time`, `timezone`, `stream_url` (`"http://<lan-ip>:8000/stream.mp3"`), `status_note_code`, `last_error_code`, `last_error_detail`.

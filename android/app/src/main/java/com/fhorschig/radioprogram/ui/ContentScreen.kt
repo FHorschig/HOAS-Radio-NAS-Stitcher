@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -120,7 +121,7 @@ fun formatContentSummary(
         }
 
         SourceType.PODCAST -> {
-            if (cfg?.podcastMode == PodcastContentMode.EPISODES) {
+            val base = if (cfg?.podcastMode == PodcastContentMode.EPISODES) {
                 "${cfg.episodeGuids.size} ${strings.episodesSelectedCount}"
             } else {
                 val ageLabel = when (item.podcastAgeFilter) {
@@ -137,6 +138,7 @@ fun formatContentSummary(
                 }
                 "$ageLabel · $orderLabel"
             }
+            if (cfg?.precacheEpisodes == true) "$base · ${strings.precacheBadge}" else base
         }
 
         SourceType.FILE -> {
@@ -176,6 +178,7 @@ private fun emptyContentConfig(): ContentConfig = ContentConfig(
     selectedDirs = emptyList(),
     selectedFiles = emptyList(),
     excludedFiles = emptyList(),
+    precacheEpisodes = false,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -191,6 +194,7 @@ fun ContentScreen(
     onFetchEpisodes: suspend (Source, Boolean) -> List<EpisodeInfo>,
     onListFiles: suspend (Source, Boolean) -> List<String>,
     onQuickAddToSchedule: (Source) -> Unit,
+    onPrecacheContent: (Source) -> Unit = {},
 ) {
     var search by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<SourceType?>(null) }
@@ -377,6 +381,17 @@ fun ContentScreen(
                                             )
                                         }
                                     }
+                                    if (item.sourceType == SourceType.PODCAST &&
+                                        item.contentConfig?.precacheEpisodes == true
+                                    ) {
+                                        IconButton(onClick = { onPrecacheContent(item) }) {
+                                            Icon(
+                                                Icons.Default.Download,
+                                                contentDescription = strings.precacheNow,
+                                                tint = SkyAccent,
+                                            )
+                                        }
+                                    }
                                     IconButton(onClick = { editingItem = item }) {
                                         Icon(Icons.Default.Edit, contentDescription = strings.edit)
                                     }
@@ -491,6 +506,9 @@ private fun ContentEditorDialog(
     var episodes by remember { mutableStateOf<List<EpisodeInfo>>(emptyList()) }
     var loadingEpisodes by remember { mutableStateOf(false) }
     var episodeSearch by remember { mutableStateOf("") }
+    var precacheEpisodes by remember {
+        mutableStateOf(initial?.contentConfig?.precacheEpisodes ?: false)
+    }
 
     // Music state
     var musicFiles by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -580,6 +598,7 @@ private fun ContentEditorDialog(
                     } else {
                         emptyList()
                     },
+                    precacheEpisodes = precacheEpisodes,
                 )
                 true to cfg
             }
@@ -934,6 +953,31 @@ private fun ContentEditorDialog(
                                     }
                                 }
                             }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = strings.precacheEpisodesLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = strings.precacheEpisodesHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = precacheEpisodes,
+                                onCheckedChange = { precacheEpisodes = it },
+                            )
                         }
                     }
 

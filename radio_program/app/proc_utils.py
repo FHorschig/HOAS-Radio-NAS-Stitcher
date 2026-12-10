@@ -208,13 +208,15 @@ def build_http_input_cmd(url: str, seek_sec: float = 0.0) -> list[str]:
     ]
 
 
-def build_file_input_cmd(file_path: str) -> list[str]:
-    """Build FFmpeg decoder command for local NAS audio files."""
+def build_file_input_cmd(file_path: str, seek_sec: float = 0.0) -> list[str]:
+    """Build FFmpeg decoder command for local audio files."""
+    seek_args = ["-ss", f"{seek_sec:.2f}"] if seek_sec > 0.0 else []
     return [
         "ffmpeg",
         "-nostdin",
         "-loglevel",
         "error",
+        *seek_args,
         "-i",
         file_path,
         "-vn",

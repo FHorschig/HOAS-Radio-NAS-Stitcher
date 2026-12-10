@@ -84,7 +84,7 @@ class HistoryRecorder:
         active: ActivePlayback,
         clean_eof: bool,
     ) -> None:
-        """Cancel duration probe, flush radio/podcast progress, record play."""
+        """Cancel duration probe, flush progress, record play, auto-delete."""
         await cancel_task(active.trackers.probe_task)
         active.trackers.probe_task = None
         if active.trackers.radio_row_id is not None:
@@ -93,6 +93,7 @@ class HistoryRecorder:
                 active.trackers.radio_row_id,
             )
         await self.maybe_record_played(active, clean_eof=clean_eof, force=True)
+        await self._maybe_auto_delete_cache(active)
 
     async def on_slot_skipped(self, active: ActivePlayback) -> None:
         """Mark a skipped podcast episode played so it will not resume."""
@@ -176,11 +177,25 @@ class HistoryRecorder:
         ep = active.plan.details.episode
         if active.plan.source.type != "podcast" or ep is None:
             return
+        hist_sid = history_source_id(active.plan.source)
         active.trackers.recorded_played = True
-        rec = _to_podcast_record(
-            active.program_id, history_source_id(active.plan.source), ep
-        )
+        rec = _to_podcast_record(active.program_id, hist_sid, ep)
         await self._db.run(self._db.history.record_podcast, rec)
+
+    async def _maybe_auto_delete_cache(self, active: ActivePlayback) -> None:
+        """Delete local podcast cache when episode reached played threshold."""
+        ep = active.plan.details.episode
+        pc = self._resolver.podcast_cache
+        if (
+            not active.trackers.recorded_played
+            or active.plan.source.type != "podcast"
+            or ep is None
+            or pc is None
+        ):
+            return
+        await pc.auto_delete_if_enabled(
+            history_source_id(active.plan.source), ep.guid
+        )
 
 
 def _to_podcast_record(

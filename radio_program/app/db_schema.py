@@ -1,3 +1,6 @@
+import sqlite3
+from pathlib import Path
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -110,6 +113,19 @@ CREATE TABLE IF NOT EXISTS podcast_episode_progress (
     PRIMARY KEY (program_id, source_id, episode_guid)
 );
 
+CREATE TABLE IF NOT EXISTS podcast_episode_cache (
+    source_id       TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    episode_guid    TEXT NOT NULL,
+    file_name       TEXT NOT NULL,
+    episode_title   TEXT NOT NULL,
+    episode_url     TEXT NOT NULL,
+    published_at    TEXT,
+    duration_sec    REAL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    downloaded_at   TEXT NOT NULL,
+    PRIMARY KEY (source_id, episode_guid)
+);
+
 CREATE TABLE IF NOT EXISTS song_votes (
     file_path          TEXT PRIMARY KEY,
     source_id          TEXT REFERENCES sources(id) ON DELETE SET NULL,
@@ -201,3 +217,12 @@ DEFAULT_PROGRAM_ID = "standardprogramm"
 DEFAULT_PROGRAM_NAME = "Standardprogramm"
 DEFAULT_SOURCE_ID = "nas_default"
 FALLBACK_SOURCE_ID = "br3_live"
+
+
+def open_connection(db_path: Path) -> sqlite3.Connection:
+    """Open SQLite connection with row factory, FK enforcement, and timeout."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    return conn

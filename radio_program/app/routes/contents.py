@@ -25,10 +25,24 @@ async def list_contents(
     return ContentsListResponse(contents=items)
 
 
+def _maybe_schedule_precache(svc: ServicesDep, saved: Source) -> Source:
+    """Schedule background episode pre-cache when enabled on Podcast Content."""
+    cfg = saved.content_config
+    if (
+        saved.type == "podcast"
+        and cfg is not None
+        and cfg.precache_episodes
+        and svc.podcast_cache is not None
+    ):
+        svc.podcast_cache.schedule_content_sync(saved)
+    return saved
+
+
 @router.post("/api/contents", response_model=Source, status_code=201)
 async def create_content(payload: SourcePayload, svc: ServicesDep) -> Source:
     """Create a new Content subset linked to a parent Source."""
-    return await svc.db.run(svc.db.create_source, _require_parent_id(payload))
+    saved = await svc.db.run(svc.db.create_source, _require_parent_id(payload))
+    return _maybe_schedule_precache(svc, saved)
 
 
 @router.put("/api/contents/{content_id}", response_model=Source)
@@ -38,9 +52,10 @@ async def update_content(
     svc: ServicesDep,
 ) -> Source:
     """Update an existing Content subset."""
-    return await svc.db.run(
+    saved = await svc.db.run(
         svc.db.update_source, content_id, _require_parent_id(payload)
     )
+    return _maybe_schedule_precache(svc, saved)
 
 
 @router.delete("/api/contents/{content_id}", response_model=ActionOkResponse)

@@ -133,6 +133,7 @@ private fun normalizeContentConfigForCompare(cfg: ContentConfig): ContentConfig 
         selectedDirs = cfg.selectedDirs.distinct().sorted(),
         selectedFiles = cfg.selectedFiles.distinct().sorted(),
         excludedFiles = cfg.excludedFiles.distinct().sorted(),
+        precacheEpisodes = cfg.precacheEpisodes,
     )
 
 internal fun isNewProgramDraftDirty(

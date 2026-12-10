@@ -1,5 +1,7 @@
 package com.fhorschig.radioprogram.ui
 
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +99,7 @@ import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.ProgramsList
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,6 +140,9 @@ fun RadioApp(container: AppContainer) {
     var savingAndLeaving by remember { mutableStateOf(false) }
     var preselectedContentParentId by remember { mutableStateOf<String?>(null) }
     var pendingQuickSlot by remember { mutableStateOf<ProgramSlotInput?>(null) }
+    var autoDeletePlayed by remember { mutableStateOf(false) }
+    var cachedCount by remember { mutableIntStateOf(0) }
+    var cachedTotalBytes by remember { mutableLongStateOf(0L) }
 
     val strings = Strings.forLang(lang)
 
@@ -171,6 +178,12 @@ fun RadioApp(container: AppContainer) {
             val loadedFades = withContext(Dispatchers.IO) {
                 runCatching { core.getFadeSettings() }.getOrNull()
             }
+            val loadedAutoDel = withContext(Dispatchers.IO) {
+                runCatching { core.getAutoDeletePlayedEpisodes() }.getOrDefault(false)
+            }
+            val loadedCacheEps = withContext(Dispatchers.IO) {
+                runCatching { core.listCachedPodcastEpisodes() }.getOrDefault(emptyList())
+            }
             val targetId = selectProgramId
                 ?: editingProgram?.id
                 ?: loadedProgs?.activeProgramId
@@ -184,11 +197,42 @@ fun RadioApp(container: AppContainer) {
             sources = loadedSources
             editingProgram = loadedDetail
             if (loadedFades != null) fadeSettings = loadedFades
+            autoDeletePlayed = loadedAutoDel
+            cachedCount = loadedCacheEps.size
+            cachedTotalBytes = loadedCacheEps.sumOf { it.fileSizeBytes }
         }
     }
 
     LaunchedEffect(Unit) {
         reloadAll()
+    }
+
+    val clearCacheLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        reloadAll()
+        if (result.resultCode == Activity.RESULT_OK) {
+            val deleted = result.data?.getIntExtra(
+                ClearPodcastCacheActivity.EXTRA_DELETED_COUNT,
+                0,
+            ) ?: 0
+            val freed = result.data?.getLongExtra(
+                ClearPodcastCacheActivity.EXTRA_FREED_BYTES,
+                0L,
+            ) ?: 0L
+            if (deleted > 0) {
+                scope.launch {
+                    snackbar.showSnackbar(
+                        String.format(
+                            Locale.US,
+                            strings.clearCacheDoneFmt,
+                            deleted,
+                            formatCacheBytes(freed),
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     fun showError(err: Throwable) {
@@ -460,9 +504,10 @@ fun RadioApp(container: AppContainer) {
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) { core.createSource(input) }
-                            }.onSuccess {
+                            }.onSuccess { saved ->
                                 reloadAll()
                                 engine.onProgramOrConfigChanged()
+                                engine.schedulePodcastContentCache(saved)
                                 snackbar.showSnackbar(strings.savedMsg)
                             }.onFailure(::showError)
                         }
@@ -471,9 +516,10 @@ fun RadioApp(container: AppContainer) {
                         scope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) { core.updateSource(sid, input) }
-                            }.onSuccess {
+                            }.onSuccess { saved ->
                                 reloadAll()
                                 engine.onProgramOrConfigChanged()
+                                engine.schedulePodcastContentCache(saved)
                                 snackbar.showSnackbar(strings.savedMsg)
                             }.onFailure(::showError)
                         }
@@ -500,6 +546,23 @@ fun RadioApp(container: AppContainer) {
                         )
                         selectedTab = 1
                     },
+                    onPrecacheContent = { content ->
+                        scope.launch {
+                            runCatching { engine.syncPodcastContentCache(content, bypassCache = true) }
+                                .onSuccess { res ->
+                                    reloadAll()
+                                    snackbar.showSnackbar(
+                                        String.format(
+                                            Locale.US,
+                                            strings.precacheDoneFmt,
+                                            res.downloadedCount,
+                                            res.cachedCount,
+                                        ),
+                                    )
+                                }
+                                .onFailure(::showError)
+                        }
+                    },
                 )
 
                 4 -> SettingsScreen(
@@ -520,6 +583,25 @@ fun RadioApp(container: AppContainer) {
                                 snackbar.showSnackbar(strings.savedMsg)
                             }.onFailure(::showError)
                         }
+                    },
+                    autoDeletePlayed = autoDeletePlayed,
+                    cachedCount = cachedCount,
+                    cachedTotalBytes = cachedTotalBytes,
+                    onToggleAutoDelete = { enabled ->
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    core.setAutoDeletePlayedEpisodes(enabled)
+                                }
+                            }.onSuccess { saved ->
+                                autoDeletePlayed = saved
+                            }.onFailure(::showError)
+                        }
+                    },
+                    onOpenClearCache = {
+                        clearCacheLauncher.launch(
+                            Intent(context, ClearPodcastCacheActivity::class.java),
+                        )
                     },
                 )
 

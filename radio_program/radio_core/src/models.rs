@@ -139,6 +139,8 @@ pub struct ContentConfig {
     pub selected_files: Vec<String>,
     #[serde(default)]
     pub excluded_files: Vec<String>,
+    #[serde(default)]
+    pub precache_episodes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -454,4 +456,25 @@ pub struct TrackVoteState {
     pub hotness_updated_at: Option<String>,
     pub effective_hotness: f64,
     pub effective_weight: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PodcastCacheKey {
+    pub source_id: String,
+    pub episode_guid: String,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CachedPodcastEpisode {
+    pub source_id: String,
+    pub source_name: String,
+    pub episode_guid: String,
+    pub file_name: String,
+    pub episode_title: String,
+    pub episode_url: String,
+    pub published_at: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub file_size_bytes: i64,
+    pub downloaded_at: String,
+    pub is_played: bool,
 }

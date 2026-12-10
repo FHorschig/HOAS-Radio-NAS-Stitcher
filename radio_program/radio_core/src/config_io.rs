@@ -19,6 +19,8 @@ struct ExportSettings {
     crossfade_ms: i32,
     #[serde(default = "default_crossfade")]
     same_source_crossfade_ms: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_delete_played_episodes: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -343,6 +345,7 @@ fn export_full_bundle(
     }
 
     let fade = db.get_fade_settings()?;
+    let auto_del = db.get_auto_delete_played_episodes()?;
     Ok(ExportBundle {
         schema_version: SCHEMA_VERSION,
         exported_at: Some(utc_now_iso()),
@@ -350,6 +353,7 @@ fn export_full_bundle(
         settings: Some(ExportSettings {
             crossfade_ms: fade.crossfade_ms,
             same_source_crossfade_ms: fade.same_source_crossfade_ms,
+            auto_delete_played_episodes: Some(auto_del),
         }),
         sources: portable_roots.into_iter().map(to_export_source).collect(),
         contents: portable_contents
@@ -722,6 +726,9 @@ fn apply_imported_fade_settings(db: &RadioDb, bundle: &ExportBundle) -> Result<(
             crossfade_ms: ext.crossfade_ms.clamp(0, MAX_CROSSFADE_MS),
             same_source_crossfade_ms: ext.same_source_crossfade_ms.clamp(0, MAX_CROSSFADE_MS),
         })?;
+        if let Some(auto_del) = ext.auto_delete_played_episodes {
+            db.set_auto_delete_played_episodes(auto_del)?;
+        }
     } else if let Some(ms) = select_v1_fade_crossfade_ms(bundle) {
         db.set_fade_settings(FadeSettings {
             crossfade_ms: ms,

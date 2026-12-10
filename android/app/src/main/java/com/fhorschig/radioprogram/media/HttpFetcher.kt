@@ -81,6 +81,43 @@ class HttpFetcher {
         }
     }
 
+    suspend fun downloadToFile(url: String, destFile: java.io.File): Long =
+        withContext(Dispatchers.IO) {
+            destFile.parentFile?.mkdirs()
+            val partFile = java.io.File(destFile.parentFile, "${destFile.name}.part")
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+            try {
+                client.newBuilder()
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .build()
+                    .newCall(req)
+                    .execute()
+                    .use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("HTTP ${resp.code} for $url")
+                        }
+                        val body = resp.body ?: throw IOException("Empty response for $url")
+                        java.io.FileOutputStream(partFile).use { out ->
+                            body.byteStream().copyTo(out)
+                        }
+                    }
+                if (destFile.exists()) {
+                    destFile.delete()
+                }
+                if (!partFile.renameTo(destFile)) {
+                    throw IOException("Failed to rename ${partFile.name} to ${destFile.name}")
+                }
+                destFile.length()
+            } catch (t: Throwable) {
+                partFile.delete()
+                throw t
+            }
+        }
+
     private fun fetchText(url: String): String {
         val req = Request.Builder()
             .url(url)

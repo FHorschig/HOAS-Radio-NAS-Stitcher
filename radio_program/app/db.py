@@ -18,6 +18,7 @@ from app import (
 from app.db_cache import DbCache, DbIoGate
 from app.db_history import HistoryStore
 from app.db_metadata import FileMetadataStore
+from app.db_podcast_cache import PodcastCacheStore
 from app.errors import ApiError
 from app.models import (
     Language,
@@ -35,15 +36,6 @@ T = TypeVar("T")
 def _utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat()
-
-
-def _open_connection(db_path: Path) -> sqlite3.Connection:
-    """Open SQLite connection with row factory, FK enforcement, and timeout."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    return conn
 
 
 def _apply_schema(conn: sqlite3.Connection, now: str) -> None:
@@ -64,16 +56,21 @@ class Database:
         self._lock = threading.Lock()
         self.io_gate = DbIoGate()
         self.cache = DbCache()
+        self._init_stores()
+        self._init_schema()
+
+    def _init_stores(self) -> None:
+        """Initialize typed domain sub-stores sharing lock and connection."""
         self.history = HistoryStore(self._connect, self._lock)
         self.metadata = FileMetadataStore(self._connect, self._lock)
-        self._init_schema()
+        self.podcast_cache = PodcastCacheStore(self._connect, self._lock)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         """Yield a configured SQLite connection, committing on normal exit."""
         with (
             self.io_gate.shared(),
-            closing(_open_connection(self.db_path)) as conn,
+            closing(db_schema.open_connection(self.db_path)) as conn,
         ):
             with conn:
                 yield conn
