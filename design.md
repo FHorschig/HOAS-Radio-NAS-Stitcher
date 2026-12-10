@@ -300,7 +300,7 @@ CREATE TABLE song_votes (
   5. **Exhausted-Pool Disliked Turn:** Maintain a separate shuffled disliked deck per `(program_id, source_id)` and append **1** disliked track at the end of each completed primary cycle (`P` empty → shuffle `D`; `|P| == 1` with `|D| >= 1` → alternate `[p, d]` / `[d, p]` to avoid repeats).
 - **Live Queue Mutation on Vote:**
   - **Dislike (`-1`):** Immediately strip remaining buffered occurrences of `file_path` from active queues and repair any newly adjacent duplicates.
-  - **Like (`+1`) / Clear (`0`):** Keep the first `LIVE_HEAD_PROTECT = 3` queued items untouched so the top of "Up Next (30)" stays stable, and insert newly earned copies (or 1 neutral track when un-disliked) evenly at valid non-adjacent positions in the remaining tail.
+  - **Like (`+1`) / Clear (`0`):** Keep the first `LIVE_HEAD_PROTECT = 3` queued items untouched so the top of "Up Next (30)" stays stable; Likes insert newly earned copies evenly at valid non-adjacent positions in the remaining tail, while Clear (`0`) inserts 1 neutral copy if un-disliked and trims surplus boosted copies above neutral weight (`round(tail_len / pool_size)`) while preserving non-adjacency.
 
 #### Initial Seed Data (First Launch When `sources` Is Empty)
 Seed these editable presets plus one active starter program **`"Standardprogramm"`** (`default_source_id = "nas_default"`, `fallback_source_id = "br3_live"` — so audio plays immediately via Bayern 3 even before a newcomer mounts their NAS):
@@ -448,16 +448,18 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `POST ./api/cast/discover` | Trigger fresh discovery (for `pychromecast` backend) |
 | `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — start/stop Cast playback on selected receiver |
 | `GET`/`HEAD ./stream.mp3` | In-browser preview stream over Ingress |
-| `GET`/`PUT ./api/podcast-cache/settings` | `{ auto_delete_played_episodes: bool }` — toggle automatic deletion of cached podcast files once an episode reaches the played threshold |
+| `GET`/`PUT ./api/podcast-cache/settings` | `{ auto_delete_played_episodes: bool }` — toggle automatic deletion of cached podcast files once an episode reaches the played threshold (enabling immediately sweeps already-played cached episodes) |
 | `GET ./api/podcast-cache/episodes` | `{ episodes: [...], total_bytes, auto_delete_played_episodes }` — list downloaded cached podcast episodes |
 | `POST ./api/podcast-cache/clear` | Body `{ episodes: [{ source_id, episode_guid }] }` — delete only selected cached episodes (`{ deleted_count, freed_bytes }`) |
-| `POST ./api/contents/{id}/precache` | Download unplayed episodes matching the podcast Content's selected window (`{ downloaded_count, cached_count, failed_count }`) |
+| `POST ./api/contents/{id}/precache` | Returns `202 Accepted` scheduling non-blocking background pre-cache of unplayed episodes matching the Content's window (`{ content_id, status, downloaded_count, cached_count, failed_count }`) |
+| `GET ./api/contents/{id}/precache` | Poll background pre-cache sync status/progress (`{ content_id, status: "idle"\|"queued"\|"running"\|"done"\|"error", downloaded_count, cached_count, failed_count }`) |
 
 #### Podcast Episode Pre-Caching & Auto-Delete (`podcast_cache`, Settings)
-- **Content Option (`precache_episodes`):** Podcast Content subsets (`ContentConfig.precache_episodes = true`) download matching unplayed episodes (`filter_content_episodes_at`, covering both the age filter window and manual episode selection) into local app storage (`$DATA_DIR/podcast_cache/` in HAOS, `filesDir/podcast_cache/` on Android), keyed by `(history_source_id(source), episode_guid)` in `podcast_episode_cache`.
+- **Content Option (`precache_episodes`) & Sync Cadence:** Podcast Content subsets (`ContentConfig.precache_episodes = true`) download matching unplayed episodes (`filter_content_episodes_at`, excluding GUIDs already in `podcast_played_episodes` across all programs on both HAOS and Android) into local app storage (`$DATA_DIR/podcast_cache/` in HAOS, `filesDir/podcast_cache/` on Android), keyed by `(history_source_id(source), episode_guid)` in `podcast_episode_cache`. Pre-caching runs on startup, on Content save/trigger, and periodically every 30 minutes (Android skips automatic background downloads on metered networks while keeping manual downloads enabled).
+- **Download Caps:** Bounded to at most `20` episodes per Content subset, `1 GiB` total local podcast cache, and `250 MiB` per episode; incomplete `.part` files are always cleaned up on error or cancellation.
 - **Offline/Local Playback Preference:** When resolving a podcast episode for playback, if a non-empty cached local file exists for `(history_source_id(source), episode.guid)`, play directly from the local file instead of streaming from `ep.url` (with seamless resume-seek `-ss` support and automatic fallback to `ep.url` if missing).
 - **Clear Cached Episodes UI (Modal on Web UI, Activity on Android):** Settings provides **Clear downloaded episodes…** opening a dedicated confirmation modal (`clear_cache_modal.js`) on Web UI or dedicated `ClearPodcastCacheActivity` on Android that lists all cached episodes with every row **preselected**. Any episode unchecked by the user is preserved untouched; only remaining checked episodes are deleted.
-- **Auto-Delete Played Episodes Toggle:** Settings includes `auto_delete_played_episodes` (`settings` key). When enabled, as soon as a podcast episode reaches the played threshold (`should_complete_podcast` / `record_podcast_played`) and finishes/closes playback, its local file and `podcast_episode_cache` row are deleted automatically.
+- **Auto-Delete Played Episodes Toggle:** Settings includes `auto_delete_played_episodes` (`settings` key). When enabled, as soon as a podcast episode reaches the played threshold (`should_complete_podcast` / `record_podcast_played`) and finishes/closes playback—and via a catch-up sweep on startup, periodic sync, and whenever the toggle is turned ON (excluding any actively playing episode)—its local file and `podcast_episode_cache` row are deleted automatically.
 
 #### Exact `GET ./api/status` Semantics
 - Always present (even when dormant): `state` (`"dormant" | "starting" | "playing" | "error"`), `listeners` (`int`), `language` (`"de" | "en"` from SQLite `settings`), `active_program_id`, `active_program_name`, `local_time`, `timezone`, `stream_url` (`"http://<lan-ip>:8000/stream.mp3"`), `status_note_code`, `last_error_code`, `last_error_detail`.
@@ -485,7 +487,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 #### 1. Persistent Header (Visible on ALL Screens)
 - **Left:** App brand + clickable **Active Program** pill (navigates to Program List or opens Active Program).
 - **Center:** **Now Playing** readout — shows `Ruhezustand` / `Dormant` or active **Song / Episode / Station** title (+ slot/fallback indicator) alongside contextual action controls:
-  - **👍 / 👎 vote buttons:** Shown **only when `can_vote == true`** (local NAS music file, global across programs). 👍 always submits `+1` (stacking hotness up to `4.0`) and scales visually via `scale = 1.08 + 0.10 * clamp(current_hotness, 0.0, 4.0)` (`1.08×..1.48×`); 👎 submits `-1` when neutral/liked and `0` to undo when active, keeping the current track playing.
+  - **👍 / 👎 vote buttons:** Shown **only when `can_vote == true`** (local NAS music file, global across programs). 👍 always submits `+1` (stacking hotness up to `4.0`) and scales visually (`1.0×` when `current_vote != 1`, and `1.08 + 0.10 * clamp(current_hotness, 0.0, 4.0)` = `1.08×..1.48×` when `current_vote == 1`); 👎 submits `-1` when neutral/liked and `0` to undo when active, keeping the current track playing.
   - **Skip Song (`Titel überspringen` / `Skip song`):** Shown **only when `can_skip_song == true`** (local NAS music active); calls `POST ./api/stream/skip-song`.
   - **Skip Slot (`Slot überspringen` / `Skip slot`):** Shown **only when `can_skip_slot == true`** (hidden completely when no slot is active); calls `POST ./api/stream/skip-slot`.
 - **Right:**

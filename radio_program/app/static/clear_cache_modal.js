@@ -10,6 +10,7 @@ export function formatMb(bytes) {
 }
 
 export function renderClearCacheModal(root, state, actions) {
+  clearEl(root);
   const modal = state.modal;
   const episodes = modal.episodes || [];
   if (!modal.selected) {
@@ -40,7 +41,8 @@ export function renderClearCacheModal(root, state, actions) {
         el("button", {
           text: t("clear_cache_select_all"),
           onClick: () => {
-            modal.selected = new Set(episodes.map(episodeKey));
+            selected.clear();
+            for (const ep of episodes) selected.add(episodeKey(ep));
             redraw();
           },
         }),

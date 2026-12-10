@@ -4,6 +4,7 @@ export const DE_CACHE = {
     "Lädt ungespielte Folgen aus der Auswahl automatisch lokal herunter.",
   precache_badge: "Offline-Cache",
   precache_now: "Jetzt herunterladen",
+  precache_started: "Download im Hintergrund gestartet …",
   precache_done:
     "{downloaded} heruntergeladen · {cached} bereits vorhanden",
   precache_failed_suffix: " · {failed} fehlgeschlagen",

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use rand::rngs::StdRng;
@@ -254,24 +254,19 @@ fn jittered_sequence(primary: &[(String, f64)], counts: &[usize], rng: &mut StdR
     keyed.into_iter().map(|(_, path)| path).collect()
 }
 
-fn rotation_conflicts(seq: &[String], rot: usize, last: Option<&str>) -> (usize, usize) {
-    let n = seq.len();
-    let boundary = usize::from(last == Some(seq[rot].as_str()));
-    let mut adj = 0;
-    for i in 0..n.saturating_sub(1) {
-        if seq[(rot + i) % n] == seq[(rot + i + 1) % n] {
-            adj += 1;
-        }
-    }
-    (boundary, adj)
-}
-
 fn best_rotate(seq: &mut [String], last: Option<&str>) {
-    if seq.len() <= 1 {
+    let n = seq.len();
+    if n <= 1 {
         return;
     }
-    let best = (0..seq.len())
-        .min_by_key(|&rot| rotation_conflicts(seq, rot, last))
+    let total_circ_adj: usize = (0..n).filter(|&i| seq[i] == seq[(i + 1) % n]).count();
+    let best = (0..n)
+        .min_by_key(|&rot| {
+            let prev = (rot + n - 1) % n;
+            let adj = total_circ_adj - usize::from(seq[prev] == seq[rot]);
+            let boundary = usize::from(last == Some(seq[rot].as_str()));
+            (boundary, adj)
+        })
         .unwrap_or(0);
     if best > 0 {
         seq.rotate_left(best);
@@ -303,15 +298,6 @@ fn is_valid_insert_pos(seq: &[String], pos: usize, item: &str, last: Option<&str
     seq[pos - 1] != item && seq[pos] != item
 }
 
-fn min_distance_to_same(seq: &[String], pos: usize, item: &str) -> usize {
-    seq.iter()
-        .enumerate()
-        .filter(|(_, val)| val.as_str() == item)
-        .map(|(idx, _)| if idx >= pos { idx + 1 - pos } else { pos - idx })
-        .min()
-        .unwrap_or(seq.len() + 1)
-}
-
 fn pick_spaced_valid_pos(
     seq: &[String],
     range_start: usize,
@@ -320,18 +306,33 @@ fn pick_spaced_valid_pos(
     rng: &mut StdRng,
 ) -> Option<usize> {
     let start = range_start.min(seq.len());
+    let occs: Vec<usize> = seq
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| (v.as_str() == item).then_some(i))
+        .collect();
+    let mut occ_idx = 0usize;
     let mut best_dist = 0usize;
     let mut candidates: Vec<usize> = Vec::new();
     for pos in start..=seq.len() {
-        let valid = if pos == 0 {
-            is_valid_insert_pos(seq, pos, item, last)
-        } else {
-            is_valid_insert_pos(seq, pos, item, None)
-        };
-        if !valid {
+        while occ_idx < occs.len() && occs[occ_idx] < pos {
+            occ_idx += 1;
+        }
+        let eff_last = if pos == 0 { last } else { None };
+        if !is_valid_insert_pos(seq, pos, item, eff_last) {
             continue;
         }
-        let dist = min_distance_to_same(seq, pos, item);
+        let left_dist = if occ_idx > 0 {
+            pos - occs[occ_idx - 1]
+        } else {
+            seq.len() + 1
+        };
+        let right_dist = if occ_idx < occs.len() {
+            occs[occ_idx] + 1 - pos
+        } else {
+            seq.len() + 1
+        };
+        let dist = left_dist.min(right_dist);
         if dist > best_dist {
             best_dist = dist;
             candidates.clear();
@@ -347,49 +348,58 @@ fn pick_spaced_valid_pos(
     }
 }
 
+type HeapItem = (usize, u64, String);
+
+fn pop_interleave_item(
+    heap: &mut BinaryHeap<HeapItem>,
+    held: &mut Option<HeapItem>,
+    avoid: Option<&str>,
+) -> HeapItem {
+    let Some(top) = heap.pop() else {
+        return held.take().unwrap();
+    };
+    if avoid == Some(top.2.as_str()) {
+        if let Some(alt) = heap.pop() {
+            heap.push(top);
+            return alt;
+        }
+    }
+    top
+}
+
 fn interleave_non_adjacent(seq: &mut Vec<String>, last: Option<&str>, rng: &mut StdRng) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for item in seq.drain(..) {
         *counts.entry(item).or_insert(0) += 1;
     }
     let total: usize = counts.values().sum();
-    let mut prev: Option<String> = last.map(ToString::to_string);
-    for _ in 0..total {
-        let max_allowed = counts
-            .iter()
-            .filter(|(k, &c)| c > 0 && prev.as_deref() != Some(k.as_str()))
-            .map(|(_, &c)| c)
-            .max();
-        let chosen = if let Some(target_c) = max_allowed {
-            let mut ties: Vec<String> = counts
-                .iter()
-                .filter(|(k, &c)| c == target_c && prev.as_deref() != Some(k.as_str()))
-                .map(|(k, _)| k.clone())
-                .collect();
-            ties.sort();
-            ties.swap_remove(rng.gen_range(0..ties.len()))
-        } else {
-            counts
-                .iter()
-                .filter(|(_, &c)| c > 0)
-                .max_by_key(|(_, &c)| c)
-                .map(|(k, _)| k.clone())
-                .unwrap()
-        };
-        if let Some(c) = counts.get_mut(&chosen) {
-            *c -= 1;
+    let mut heap: BinaryHeap<HeapItem> = counts
+        .into_iter()
+        .filter(|(_, c)| *c > 0)
+        .map(|(k, c)| (c, rng.gen::<u64>(), k))
+        .collect();
+    let mut held: Option<HeapItem> = None;
+    for step in 0..total {
+        let avoid = if step == 0 { last } else { None };
+        let (c, _, item) = pop_interleave_item(&mut heap, &mut held, avoid);
+        if let Some(prev_entry) = held.take() {
+            heap.push(prev_entry);
         }
-        prev = Some(chosen.clone());
-        seq.push(chosen);
+        seq.push(item.clone());
+        if c > 1 {
+            held = Some((c - 1, rng.gen::<u64>(), item));
+        }
     }
 }
+
+const MAX_LOCAL_REPAIR_STEPS: usize = 64;
 
 pub fn repair_no_adjacent(seq: &mut Vec<String>, last: Option<&str>, rng: &mut StdRng) {
     if seq.len() <= 1 {
         return;
     }
     best_rotate(seq, last);
-    let max_steps = seq.len() * 2;
+    let max_steps = seq.len().min(MAX_LOCAL_REPAIR_STEPS);
     for _ in 0..max_steps {
         let Some(conflict) = find_conflict_index(seq, last) else {
             return;
@@ -487,6 +497,56 @@ fn insert_boosted_copies(
     }
 }
 
+fn rebalance_neutral_copies(
+    queue: &mut Vec<String>,
+    known_files: &HashSet<String>,
+    file_path: &str,
+    last: Option<&str>,
+    rng: &mut StdRng,
+) {
+    let protect = LIVE_HEAD_PROTECT.min(queue.len());
+    if queue.len() <= protect {
+        return;
+    }
+    let tail_len = queue.len() - protect;
+    let pool_size = known_files.len().max(1);
+    let in_head = queue[..protect].iter().any(|f| f == file_path);
+    let mut target_tail = ((tail_len as f64) / (pool_size as f64)).round() as usize;
+    if !in_head {
+        target_tail = target_tail.max(1);
+    }
+    let pos_in_tail: Vec<usize> = queue[protect..]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| (f == file_path).then_some(i))
+        .collect();
+    if pos_in_tail.is_empty() && target_tail >= 1 {
+        let eff_last = if protect == 0 { last } else { None };
+        if let Some(pos) = pick_spaced_valid_pos(queue, protect, file_path, eff_last, rng) {
+            queue.insert(pos, file_path.to_string());
+        }
+        return;
+    }
+    if pos_in_tail.len() <= target_tail {
+        return;
+    }
+    let keep_set: HashSet<usize> = (0..target_tail)
+        .map(|k| pos_in_tail[(k * pos_in_tail.len()) / target_tail])
+        .collect();
+    let mut tail = queue.split_off(protect);
+    let mut idx = 0usize;
+    tail.retain(|val| {
+        let keep = val != file_path || keep_set.contains(&idx);
+        idx += 1;
+        keep
+    });
+    let boundary = queue.last().map(String::as_str).or(last);
+    if tail.len() > 1 {
+        repair_no_adjacent(&mut tail, boundary, rng);
+    }
+    queue.extend(tail);
+}
+
 pub fn mutate_queue_for_vote(
     queue: &mut Vec<String>,
     disliked_deck: &mut Vec<String>,
@@ -512,13 +572,7 @@ pub fn mutate_queue_for_vote(
         insert_boosted_copies(queue, known_files, state, last, now, rng);
         return;
     }
-    let protect = LIVE_HEAD_PROTECT.min(queue.len());
-    if queue.len() > protect && !queue.iter().any(|f| f == &state.file_path) {
-        let eff_last = if protect == 0 { last } else { None };
-        if let Some(pos) = pick_spaced_valid_pos(queue, protect, &state.file_path, eff_last, rng) {
-            queue.insert(pos, state.file_path.clone());
-        }
-    }
+    rebalance_neutral_copies(queue, known_files, &state.file_path, last, rng);
 }
 
 #[cfg(test)]
@@ -828,6 +882,84 @@ mod tests {
         );
         assert!(!dis_q.contains(&"s8.mp3".to_string()));
         for pair in dis_q.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn large_library_weighted_cycle_and_live_vote_are_fast() {
+        let now = base_time();
+        let files: Vec<String> = (0..10_000).map(|i| format!("track_{i:05}.mp3")).collect();
+        let known: HashSet<String> = files.iter().cloned().collect();
+        let mut votes = HashMap::new();
+        for (i, f) in files.iter().enumerate().take(25) {
+            let mut st = apply_vote_transition(None, f, 1, now);
+            for _ in 0..(i % 4) {
+                st = apply_vote_transition(Some(&st), f, 1, now);
+            }
+            votes.insert(f.clone(), st);
+        }
+        for f in files.iter().take(35).skip(25) {
+            votes.insert(f.clone(), apply_vote_transition(None, f, -1, now));
+        }
+        let mut rng = StdRng::seed_from_u64(123);
+        let mut deck = Vec::new();
+        let started = std::time::Instant::now();
+        let mut cyc = build_weighted_cycle(
+            &files,
+            &votes,
+            now,
+            Some("track_09999.mp3"),
+            &mut deck,
+            &mut rng,
+        );
+        let new_like = apply_vote_transition(None, &files[100], 1, now);
+        mutate_queue_for_vote(&mut cyc, &mut deck, &known, &new_like, None, now, &mut rng);
+        let clear_like = apply_vote_transition(Some(&votes[&files[0]]), &files[0], 0, now);
+        mutate_queue_for_vote(
+            &mut cyc,
+            &mut deck,
+            &known,
+            &clear_like,
+            None,
+            now,
+            &mut rng,
+        );
+        let dis = apply_vote_transition(None, &files[50], -1, now);
+        mutate_queue_for_vote(&mut cyc, &mut deck, &known, &dis, None, now, &mut rng);
+        let elapsed_ms = started.elapsed().as_millis();
+        assert!(elapsed_ms < 1500, "10k shuffle took {elapsed_ms} ms");
+        for pair in cyc.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn clearing_like_removes_surplus_copies_preserving_head_and_spacing() {
+        let now = base_time();
+        let known: HashSet<String> = (0..10).map(|i| format!("s{i}.mp3")).collect();
+        let mut queue: Vec<String> = (0..10).map(|i| format!("s{i}.mp3")).collect();
+        queue.extend((0..10).map(|i| format!("s{i}.mp3")));
+        let top3_before = queue[..3].to_vec();
+        let mut deck = Vec::new();
+        let mut rng = StdRng::seed_from_u64(77);
+
+        let mut hot = apply_vote_transition(None, "s8.mp3", 1, now);
+        for _ in 0..3 {
+            hot = apply_vote_transition(Some(&hot), "s8.mp3", 1, now);
+        }
+        mutate_queue_for_vote(&mut queue, &mut deck, &known, &hot, None, now, &mut rng);
+        assert!(queue.iter().filter(|f| *f == "s8.mp3").count() >= 4);
+
+        let cleared = apply_vote_transition(Some(&hot), "s8.mp3", 0, now);
+        mutate_queue_for_vote(&mut queue, &mut deck, &known, &cleared, None, now, &mut rng);
+        assert_eq!(&queue[..3], &top3_before[..]);
+        let count_after = queue.iter().filter(|f| *f == "s8.mp3").count();
+        assert_eq!(
+            count_after, 2,
+            "expected neutral trim to 2, got {count_after}"
+        );
+        for pair in queue.windows(2) {
             assert_ne!(pair[0], pair[1]);
         }
     }

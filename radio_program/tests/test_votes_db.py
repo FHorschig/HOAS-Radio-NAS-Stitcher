@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from app import db_votes
 from app.db import Database
 from app.models import ProgramCreate
 from app.models_api import VoteRequest
@@ -96,3 +97,42 @@ def test_legacy_song_votes_migrate_to_global_idempotently(
     reopened = Database(db_path)
     assert len(reopened.history.list_votes()) == EXPECTED_TWO
     assert reopened.history.get_vote("dis.mp3") == -1
+
+
+def test_vote_migration_recovers_from_stale_temp_table(tmp_path: Path) -> None:
+    """Global migration cleans up leftover song_votes_new from crash."""
+    db_path = tmp_path / "stale_mig.db"
+    _seed_legacy_votes_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE song_votes_new (stale INT)")
+    db = Database(db_path)
+    liked = db.history.get_vote_state("liked.mp3", "2026-12-01T11:00:00+00:00")
+    assert liked.like_count == EXPECTED_TWO
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='song_votes_new'"
+        ).fetchone()
+    assert row is None
+
+
+def test_vote_migration_rolls_back_atomically_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failed song_votes migration rolls back DDL without leaving temp."""
+    db_path = tmp_path / "fail_mig.db"
+    _seed_legacy_votes_db(db_path)
+    monkeypatch.setattr(
+        db_votes,
+        "_INSERT_NEW_SQL",
+        "INSERT INTO nonexistent_table VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    with pytest.raises(sqlite3.Error):
+        db_votes.migrate_song_votes_global(conn)
+    row = conn.execute(
+        "SELECT name FROM sqlite_master WHERE name='song_votes_new'"
+    ).fetchone()
+    legacy_cnt = conn.execute("SELECT COUNT(*) FROM song_votes").fetchone()[0]
+    conn.close()
+    assert row is None and legacy_cnt == EXPECTED_FOUR

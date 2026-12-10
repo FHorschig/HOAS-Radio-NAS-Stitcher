@@ -178,14 +178,11 @@ def _warm_file_sources(services: AppServices) -> None:
 
 
 def _warm_podcast_caches(services: AppServices) -> None:
-    """Schedule background downloads for podcast Contents with precache on."""
+    """Start startup sweep and periodic background podcast pre-cache sync."""
     pc = services.podcast_cache
     if pc is None:
         return
-    for item in services.db.list_contents():
-        cfg = item.content_config
-        if item.type == "podcast" and cfg is not None and cfg.precache_episodes:
-            pc.schedule_content_sync(item)
+    pc.start_periodic_sync(active_key_fn=services.engine.active_podcast_key)
 
 
 async def _shutdown_services(services: AppServices) -> None:

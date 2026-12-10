@@ -1,8 +1,9 @@
 from fastapi import APIRouter
 
 from app.errors import ApiError
+from app.models import Source
 from app.models_cache import (
-    ContentPrecacheResponse,
+    ContentPrecacheStatusResponse,
     PodcastCacheClearRequest,
     PodcastCacheClearResponse,
     PodcastCacheListResponse,
@@ -19,6 +20,16 @@ def _require_cache(svc: ServicesDep) -> PodcastCacheManager:
     if svc.podcast_cache is None:
         raise ApiError(503, "podcast_cache_unavailable")
     return svc.podcast_cache
+
+
+async def _require_podcast_content(svc: ServicesDep, content_id: str) -> Source:
+    """Load source/content by ID and ensure it is a podcast entry."""
+    source = await svc.db.run(svc.db.get_source, content_id)
+    if source is None:
+        raise ApiError(404, "source_not_found")
+    if source.type != "podcast":
+        raise ApiError(400, "invalid_source_type")
+    return source
 
 
 @router.get(
@@ -41,11 +52,13 @@ async def update_podcast_cache_settings(
     payload: PodcastCacheSettingsPayload,
     svc: ServicesDep,
 ) -> PodcastCacheSettingsPayload:
-    """Persist auto_delete_played_episodes toggle in SQLite settings."""
+    """Persist auto_delete toggle and purge played cache when enabled."""
     saved = await svc.db.run(
         svc.db.podcast_cache.set_auto_delete,
         payload.auto_delete_played_episodes,
     )
+    if saved and svc.podcast_cache is not None:
+        await svc.podcast_cache.sweep_played(svc.engine.active_podcast_key())
     return PodcastCacheSettingsPayload(auto_delete_played_episodes=saved)
 
 
@@ -74,16 +87,26 @@ async def clear_podcast_cache(
 
 @router.post(
     "/api/contents/{content_id}/precache",
-    response_model=ContentPrecacheResponse,
+    status_code=202,
+    response_model=ContentPrecacheStatusResponse,
 )
 async def precache_content_episodes(
     content_id: str,
     svc: ServicesDep,
-) -> ContentPrecacheResponse:
-    """Download unplayed episodes matching a podcast Content window."""
-    source = await svc.db.run(svc.db.get_source, content_id)
-    if source is None:
-        raise ApiError(404, "source_not_found")
-    if source.type != "podcast":
-        raise ApiError(400, "invalid_source_type")
-    return await _require_cache(svc).sync_content(source, bypass_cache=True)
+) -> ContentPrecacheStatusResponse:
+    """Schedule non-blocking download of unplayed Content episodes."""
+    source = await _require_podcast_content(svc, content_id)
+    return _require_cache(svc).schedule_content_sync(source, bypass_cache=True)
+
+
+@router.get(
+    "/api/contents/{content_id}/precache",
+    response_model=ContentPrecacheStatusResponse,
+)
+async def get_precache_content_status(
+    content_id: str,
+    svc: ServicesDep,
+) -> ContentPrecacheStatusResponse:
+    """Poll background pre-cache status and counters for content_id."""
+    await _require_podcast_content(svc, content_id)
+    return _require_cache(svc).get_precache_status(content_id)

@@ -176,6 +176,19 @@ pub fn get_played_guids(
     Ok(out)
 }
 
+pub fn get_all_played_guids(conn: &Connection, source_id: &str) -> Result<Vec<String>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT episode_guid FROM podcast_played_episodes \
+         WHERE source_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![source_id], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item?);
+    }
+    Ok(out)
+}
+
 fn song_vote_columns(conn: &Connection) -> Result<HashSet<String>, CoreError> {
     let mut stmt = conn.prepare("PRAGMA table_info(song_votes)")?;
     let cols: HashSet<String> = stmt
@@ -253,7 +266,8 @@ pub fn migrate_song_votes_global(conn: &mut Connection) -> Result<(), CoreError>
     }
     let tx = conn.transaction()?;
     tx.execute_batch(
-        "CREATE TABLE song_votes_new ( \
+        "DROP TABLE IF EXISTS song_votes_new; \
+         CREATE TABLE song_votes_new ( \
              file_path          TEXT PRIMARY KEY, \
              source_id          TEXT REFERENCES sources(id) ON DELETE SET NULL, \
              vote               INTEGER NOT NULL DEFAULT 0 CHECK (vote IN (-1, 0, 1)), \

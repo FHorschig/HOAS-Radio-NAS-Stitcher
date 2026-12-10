@@ -25,6 +25,10 @@ export function createInitialState() {
   };
 }
 
+function roundHotness(val) {
+  return Math.round((Number(val) || 0) * 100);
+}
+
 export function statusChanged(prev, next) {
   return (
     !prev ||
@@ -33,6 +37,7 @@ export function statusChanged(prev, next) {
     prev.active_program_id !== next.active_program_id ||
     prev.active_slot_id !== next.active_slot_id ||
     prev.current_vote !== next.current_vote ||
-    prev.current_hotness !== next.current_hotness
+    prev.current_like_count !== next.current_like_count ||
+    roundHotness(prev.current_hotness) !== roundHotness(next.current_hotness)
   );
 }

@@ -1,11 +1,17 @@
+import asyncio
+import sqlite3
+from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
+import pytest
 
 from app.config import AppConfig, PortConfig
 from app.content_helpers import ContentConfig
 from app.db import Database
+from app.db_history import PodcastPlayedRecord
 from app.db_podcast_cache import CachedEpisodeUpsert
 from app.engine_history import HistoryRecorder
 from app.engine_plan_builder import TrackPlanBuilder
@@ -14,7 +20,7 @@ from app.engine_switch import spawn_worker
 from app.main import AppServices, build_services, create_ingress_app
 from app.models import Source, SourcePayload
 from app.models_cache import PodcastCacheKey
-from app.podcast_cache import PodcastCacheManager
+from app.podcast_cache import PodcastCacheLimits, PodcastCacheManager
 from app.scheduler import EpisodeInfo, SlotCandidate
 from app.selector import TrackQueueManager
 from app.sources import SourceResolver
@@ -24,6 +30,12 @@ from tests.helpers import BERLIN_TZ, HTTP_OK, FakeProcess
 AUDIO_TODAY = b"ID3TODAYAUDIO123"
 AUDIO_OLD = b"ID3OLDAUDIO4567"
 EXPECTED_TWO = 2
+HTTP_ACCEPTED = 202
+POLL_ITERS = 50
+CAP_ONE = 1
+CAP_BYTES_TOTAL = 20
+CAP_BYTES_EP = 16
+CAP_LARGE = 100
 BELOW_THRESHOLD_SEC = 100.0
 AT_THRESHOLD_SEC = 590.0
 EP_DURATION_SEC = 600.0
@@ -223,16 +235,28 @@ async def _create_cache_content_via_api(
     return sid, cnt.json()["id"]
 
 
+async def _poll_precache_done(
+    api_client: httpx.AsyncClient, cid: str
+) -> dict[str, Any]:
+    """Yield until background precache job finishes cleanly."""
+    for _ in range(POLL_ITERS):
+        res = (await api_client.get(f"/api/contents/{cid}/precache")).json()
+        if res["status"] in {"done", "error"}:
+            return dict(res)
+        await asyncio.sleep(0)
+    raise AssertionError("Precache job did not finish")
+
+
 async def _verify_route_precache_and_clear(
     api_client: httpx.AsyncClient, sid: str, cid: str
 ) -> None:
-    """Exercise precache trigger, list, selective clear, and remaining list."""
+    """Exercise 202 precache trigger, status poll, list, and selective clear."""
     pre = await api_client.post(f"/api/contents/{cid}/precache")
-    assert (
-        pre.status_code == HTTP_OK
-        and pre.json()["downloaded_count"] + pre.json()["cached_count"]
-        == EXPECTED_TWO
-    )
+    assert pre.status_code == HTTP_ACCEPTED
+    assert pre.json()["status"] in {"queued", "running", "done"}
+    st = await _poll_precache_done(api_client, cid)
+    assert st["status"] == "done"
+    assert st["downloaded_count"] + st["cached_count"] == EXPECTED_TWO
     eps = (await api_client.get("/api/podcast-cache/episodes")).json()[
         "episodes"
     ]
@@ -362,3 +386,233 @@ async def test_podcast_cache_routes_selective_clear_and_precache(
             await _verify_route_precache_and_clear(api_client, sid, cid)
         await svc.resolver.shutdown()
         await svc.engine.shutdown()
+
+
+async def _verify_202_while_locked(
+    svc: AppServices, api_client: httpx.AsyncClient
+) -> None:
+    """Assert POST /precache returns 202 queued even while lock is held."""
+    assert svc.podcast_cache is not None
+    _, cid = await _create_cache_content_via_api(api_client)
+    await svc.podcast_cache.lock.acquire()
+    pre = await api_client.post(f"/api/contents/{cid}/precache")
+    assert pre.status_code == HTTP_ACCEPTED
+    assert pre.json()["status"] in {"queued", "running"}
+    svc.podcast_cache.lock.release()
+    done = await _poll_precache_done(api_client, cid)
+    assert done["status"] == "done"
+
+
+async def test_precache_route_returns_202_while_lock_held(
+    tmp_path: Path,
+) -> None:
+    """POST /precache returns 202 immediately even when sync lock is held."""
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        svc = _build_test_services(tmp_path, client)
+        transport = httpx.ASGITransport(app=create_ingress_app(svc))
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as api_client:
+            await _verify_202_while_locked(svc, api_client)
+        await svc.resolver.shutdown()
+        await svc.engine.shutdown()
+
+
+def _seed_all_filter_content(db: Database) -> tuple[Source, Source]:
+    """Create parent feed and 'all'-age precache podcast Content."""
+    parent = db.create_source(
+        SourcePayload(
+            name="News", type="podcast", url="https://feed.example/all.rss"
+        )
+    )
+    content = db.create_source(
+        SourcePayload(
+            name="All Eps",
+            type="podcast",
+            parent_source_id=parent.id,
+            podcast_age_filter="all",
+            content_config=ContentConfig(
+                podcast_mode="filter", precache_episodes=True
+            ),
+        )
+    )
+    return parent, content
+
+
+async def test_precache_enforces_count_and_byte_caps(tmp_path: Path) -> None:
+    """Precache caps episode count and per-episode/total bytes cleanly."""
+    db = Database(tmp_path / "caps.db")
+    parent, content = _seed_all_filter_content(db)
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        _, mgr = _make_precache_manager(tmp_path, db, client)
+        mgr.limits = PodcastCacheLimits(CAP_ONE, CAP_LARGE, CAP_LARGE)
+        res1 = await mgr.sync_content(content, bypass_cache=True)
+        assert res1.downloaded_count == 1 and res1.failed_count == 0
+        await mgr.delete_selected(
+            [PodcastCacheKey(source_id=parent.id, episode_guid="ep-today")]
+        )
+        mgr.limits = PodcastCacheLimits(
+            EXPECTED_TWO, CAP_BYTES_TOTAL, CAP_BYTES_EP
+        )
+        res2 = await mgr.sync_content(content, bypass_cache=True)
+        assert res2.downloaded_count == 1 and res2.failed_count == 1
+        assert sum(e.file_size_bytes for e in db.podcast_cache.list_all()) <= (
+            CAP_BYTES_TOTAL
+        )
+
+
+class _SlowCancelStream(httpx.AsyncByteStream):
+    """Async stream yielding one chunk then suspending until cancelled."""
+
+    def __init__(self, started: asyncio.Event, gate: asyncio.Event) -> None:
+        self._started = started
+        self._gate = gate
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"X" * 70_000
+        self._started.set()
+        await self._gate.wait()
+
+
+def _cancel_transport(
+    started: asyncio.Event, gate: asyncio.Event
+) -> httpx.MockTransport:
+    """Transport returning RSS feed and a cancellable slow audio stream."""
+    feed = _build_rss("Thu, 10 Dec 2026 06:30:00 +0100")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).endswith(".rss"):
+            return httpx.Response(200, text=feed)
+        return httpx.Response(200, stream=_SlowCancelStream(started, gate))
+
+    return httpx.MockTransport(handler)
+
+
+async def test_cancel_during_download_cleans_part_file(tmp_path: Path) -> None:
+    """Cancelling an in-flight download removes temporary .part file."""
+    db = Database(tmp_path / "cancel.db")
+    _, content = _seed_all_filter_content(db)
+    started, gate = asyncio.Event(), asyncio.Event()
+    async with httpx.AsyncClient(
+        transport=_cancel_transport(started, gate)
+    ) as client:
+        _, mgr = _make_precache_manager(tmp_path, db, client)
+        task = asyncio.create_task(mgr.sync_content(content))
+        await started.wait()
+        assert len(list((tmp_path / "podcast_cache").glob("*.part"))) == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not list((tmp_path / "podcast_cache").glob("*.part"))
+        assert not db.podcast_cache.list_all()
+
+
+async def _wait_bg_status(mgr: PodcastCacheManager, cid: str) -> str:
+    """Yield until background sync finishes cleanly or errors."""
+    for _ in range(POLL_ITERS):
+        st = mgr.get_precache_status(cid).status
+        if st in {"done", "error"}:
+            return st
+        await asyncio.sleep(0)
+    raise AssertionError("Background status did not settle")
+
+
+async def test_bg_sync_records_error_status_on_sqlite_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite error during background sync logs & records error status."""
+    db = Database(tmp_path / "bg_err.db")
+    _, content = _seed_precache_sources(db)
+
+    def _fail_played(_sid: str) -> set[str]:
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(db.podcast_cache, "list_played_guids", _fail_played)
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        _, mgr = _make_precache_manager(tmp_path, db, client)
+        mgr.schedule_content_sync(content)
+        assert await _wait_bg_status(mgr, content.id) == "error"
+        await mgr.shutdown()
+
+
+def _seed_played_cache_pair(db: Database, cache_dir: Path) -> Source:
+    """Insert two cached+played episodes for catch-up sweep verification."""
+    parent = db.create_source(
+        SourcePayload(name="F", type="podcast", url="https://ex.com/a.rss")
+    )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for guid in ("g-done", "g-active"):
+        (cache_dir / f"{guid}.mp3").write_bytes(AUDIO_TODAY)
+        url = f"https://cdn.ex/{guid}.mp3"
+        db.podcast_cache.upsert(
+            CachedEpisodeUpsert(
+                parent.id,
+                f"{guid}.mp3",
+                len(AUDIO_TODAY),
+                EpisodeInfo(guid, guid, url, None),
+            )
+        )
+        db.history.record_podcast(
+            PodcastPlayedRecord(
+                "standardprogramm", parent.id, guid, guid, url, None
+            )
+        )
+    return parent
+
+
+async def test_sweep_and_settings_toggle_purge_played_except_active(
+    tmp_path: Path,
+) -> None:
+    """Enabling auto-delete immediately sweeps played cached episodes."""
+    db = Database(tmp_path / "sweep.db")
+    cache_dir = tmp_path / "podcast_cache"
+    parent = _seed_played_cache_pair(db, cache_dir)
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        _, mgr = _make_precache_manager(tmp_path, db, client)
+        off_res = await mgr.sweep_played()
+        assert off_res.deleted_count == 0
+        db.podcast_cache.set_auto_delete(True)
+        excl = PodcastCacheKey(source_id=parent.id, episode_guid="g-active")
+        res = await mgr.sweep_played(excl)
+        assert res.deleted_count == 1
+        assert db.podcast_cache.get(parent.id, "g-done") is None
+        assert db.podcast_cache.get(parent.id, "g-active") is not None
+
+
+async def test_enabling_auto_delete_route_sweeps_cached_played(
+    tmp_path: Path,
+) -> None:
+    """PUT /api/podcast-cache/settings true purges already-played episodes."""
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        svc = _build_test_services(tmp_path, client)
+        assert svc.podcast_cache is not None
+        parent = _seed_played_cache_pair(
+            svc.db, tmp_path / "data" / "podcast_cache"
+        )
+        transport = httpx.ASGITransport(app=create_ingress_app(svc))
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as api_client:
+            resp = await api_client.put(
+                "/api/podcast-cache/settings",
+                json={"auto_delete_played_episodes": True},
+            )
+            assert resp.status_code == HTTP_OK
+            assert svc.db.podcast_cache.get(parent.id, "g-done") is None
+        await svc.resolver.shutdown()
+        await svc.engine.shutdown()
+
+
+async def test_periodic_sync_cycle_downloads_new_episode(
+    tmp_path: Path,
+) -> None:
+    """run_sync_cycle caches newly matching episode for precache Content."""
+    db = Database(tmp_path / "periodic.db")
+    parent, _ = _seed_precache_sources(db)
+    now_rfc = datetime.now(BERLIN_TZ).strftime("%a, %d %b %Y %H:%M:%S %z")
+    async with httpx.AsyncClient(
+        transport=_mock_transport(_build_rss(now_rfc))
+    ) as client:
+        _, mgr = _make_precache_manager(tmp_path, db, client)
+        await mgr.run_sync_cycle()
+        assert await mgr.resolve_cached_path(parent.id, "ep-today") is not None

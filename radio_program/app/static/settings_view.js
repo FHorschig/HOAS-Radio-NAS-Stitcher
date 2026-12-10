@@ -1,4 +1,5 @@
 import { api } from "./api.js";
+import { formatMb } from "./clear_cache_modal.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { renderPodcastCacheCard } from "./podcast_cache_card.js";
@@ -86,9 +87,8 @@ export function buildSettingsActions(ctx) {
       }, t("saved_ok")),
     toggleAutoDeletePlayed: (enabled) =>
       runAction(async () => {
-        const res = await api.updatePodcastCacheSettings(enabled);
-        const cur = state.podcastCache || { episodes: [], total_bytes: 0 };
-        state.podcastCache = { ...cur, ...res };
+        await api.updatePodcastCacheSettings(enabled);
+        state.podcastCache = await api.getPodcastCache();
         render.main();
       }, t("saved_ok")),
     openClearCacheModal: () =>

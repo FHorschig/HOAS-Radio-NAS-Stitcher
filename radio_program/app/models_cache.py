@@ -1,4 +1,8 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+PrecacheStatus = Literal["idle", "queued", "running", "done", "error"]
 
 
 class PodcastCacheSettingsPayload(BaseModel):
@@ -52,8 +56,18 @@ class PodcastCacheClearResponse(BaseModel):
 
 
 class ContentPrecacheResponse(BaseModel):
-    """Response model for POST /api/contents/{id}/precache."""
+    """Result model for synchronous Content precache operations."""
 
     downloaded_count: int
     cached_count: int
     failed_count: int
+
+
+class ContentPrecacheStatusResponse(BaseModel):
+    """Status response for POST/GET /api/contents/{id}/precache."""
+
+    content_id: str
+    status: PrecacheStatus = "idle"
+    downloaded_count: int = 0
+    cached_count: int = 0
+    failed_count: int = 0

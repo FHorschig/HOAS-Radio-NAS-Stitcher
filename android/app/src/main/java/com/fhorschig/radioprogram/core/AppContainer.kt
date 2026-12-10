@@ -20,7 +20,7 @@ class AppContainer(context: Context) {
     val podcastCache: PodcastEpisodeCache = PodcastEpisodeCache(
         cacheDir = podcastCacheDir,
         core = core,
-        downloader = { url, dest -> fetcher.downloadToFile(url, dest) },
+        downloader = { url, dest, maxBytes -> fetcher.downloadToFile(url, dest, maxBytes) },
     )
     val updater: AppUpdater = AppUpdater(appContext)
     val playbackEngine: PlaybackEngine = PlaybackEngine(

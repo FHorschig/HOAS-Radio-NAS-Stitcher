@@ -236,6 +236,10 @@ impl RadioCore {
         self.db.get_played_guids(program_id, source_id)
     }
 
+    pub fn get_all_played_guids(&self, source_id: String) -> Result<Vec<String>, CoreError> {
+        self.db.get_all_played_guids(source_id)
+    }
+
     pub fn upsert_podcast_progress(
         &self,
         program_id: String,

@@ -3,6 +3,7 @@ package com.fhorschig.radioprogram.ui
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +34,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +62,7 @@ import com.fhorschig.radioprogram.ui.theme.RoseErr
 import com.fhorschig.radioprogram.ui.theme.SkyAccent
 import com.fhorschig.radioprogram.ui.theme.SlateBorder
 import com.fhorschig.radioprogram.ui.theme.SlateSurface
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,6 +121,35 @@ internal fun formatCacheBytes(bytes: Long): String {
     }
 }
 
+internal fun encodeCacheKey(sourceId: String, episodeGuid: String): String =
+    "${sourceId.length}:$sourceId$episodeGuid"
+
+internal fun decodeCacheKey(encoded: String): PodcastCacheKey? {
+    val sep = encoded.indexOf(':')
+    if (sep <= 0) return null
+    val len = encoded.substring(0, sep).toIntOrNull() ?: return null
+    val rest = encoded.substring(sep + 1)
+    if (len < 0 || rest.length < len) return null
+    return PodcastCacheKey(
+        sourceId = rest.substring(0, len),
+        episodeGuid = rest.substring(len),
+    )
+}
+
+internal fun reconcileClearCacheSelection(
+    episodes: List<CachedPodcastEpisode>,
+    hasInitializedSelection: Boolean,
+    savedSelection: List<String>,
+): Pair<Boolean, Set<String>> {
+    val available = episodes.map { encodeCacheKey(it.sourceId, it.episodeGuid) }
+    if (!hasInitializedSelection) {
+        // Preselect all cached episodes on initial open; unchecked items are preserved.
+        return true to available.toSet()
+    }
+    val availableSet = available.toSet()
+    return true to savedSelection.filterTo(LinkedHashSet()) { it in availableSet }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClearPodcastCacheScreen(
@@ -126,22 +160,43 @@ private fun ClearPodcastCacheScreen(
     onDeletedAndDone: (Int, Long) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var strings by remember { mutableStateOf(Strings.de) }
     var episodes by remember { mutableStateOf<List<CachedPodcastEpisode>>(emptyList()) }
-    var selectedKeys by remember { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
+    var hasInitializedSelection by rememberSaveable { mutableStateOf(false) }
+    var savedSelectedKeys by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val selectedKeys = remember(savedSelectedKeys) { savedSelectedKeys.toSet() }
     var loading by remember { mutableStateOf(true) }
     var deleting by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        strings = Strings.forLang(loadLang())
-        val loaded = loadEpisodes()
-        episodes = loaded
-        // Preselect all cached episodes by default so unchecked items are preserved.
-        selectedKeys = loaded.map { it.sourceId to it.episodeGuid }.toSet()
-        loading = false
+        try {
+            runCatching {
+                val loadedLang = loadLang()
+                val loaded = loadEpisodes()
+                loadedLang to loaded
+            }.onSuccess { (loadedLang, loaded) ->
+                strings = Strings.forLang(loadedLang)
+                episodes = loaded
+                val (initialized, reconciled) = reconcileClearCacheSelection(
+                    episodes = loaded,
+                    hasInitializedSelection = hasInitializedSelection,
+                    savedSelection = savedSelectedKeys,
+                )
+                hasInitializedSelection = initialized
+                savedSelectedKeys = ArrayList(reconciled)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w("ClearPodcastCache", "Failed to load cached podcast episodes", err)
+                snackbarHostState.showSnackbar(err.message ?: "Error")
+            }
+        } finally {
+            loading = false
+        }
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -175,7 +230,7 @@ private fun ClearPodcastCacheScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val selectedBytes = episodes
-                            .filter { (it.sourceId to it.episodeGuid) in selectedKeys }
+                            .filter { encodeCacheKey(it.sourceId, it.episodeGuid) in selectedKeys }
                             .sumOf { it.fileSizeBytes }
                         Text(
                             text = formatCacheBytes(selectedBytes),
@@ -188,12 +243,18 @@ private fun ClearPodcastCacheScreen(
                                 if (deleting || selectedKeys.isEmpty()) return@Button
                                 deleting = true
                                 scope.launch {
-                                    val keys = selectedKeys.map { (sid, guid) ->
-                                        PodcastCacheKey(sourceId = sid, episodeGuid = guid)
+                                    runCatching {
+                                        val keys = selectedKeys.mapNotNull(::decodeCacheKey)
+                                        onDeleteSelected(keys)
+                                    }.onSuccess { (deletedCount, freedBytes) ->
+                                        deleting = false
+                                        onDeletedAndDone(deletedCount, freedBytes)
+                                    }.onFailure { err ->
+                                        if (err is CancellationException) throw err
+                                        Log.w("ClearPodcastCache", "Failed to delete cached episodes", err)
+                                        deleting = false
+                                        snackbarHostState.showSnackbar(err.message ?: "Error")
                                     }
-                                    val (deletedCount, freedBytes) = onDeleteSelected(keys)
-                                    deleting = false
-                                    onDeletedAndDone(deletedCount, freedBytes)
                                 }
                             },
                             enabled = selectedKeys.isNotEmpty() && !deleting,
@@ -214,17 +275,25 @@ private fun ClearPodcastCacheScreen(
             loading = loading,
             episodes = episodes,
             selectedKeys = selectedKeys,
-            onToggle = { pair ->
-                selectedKeys = if (pair in selectedKeys) {
-                    selectedKeys - pair
+            onToggle = { key ->
+                val next = if (key in selectedKeys) {
+                    selectedKeys - key
                 } else {
-                    selectedKeys + pair
+                    selectedKeys + key
                 }
+                hasInitializedSelection = true
+                savedSelectedKeys = ArrayList(next)
             },
             onSelectAll = {
-                selectedKeys = episodes.map { it.sourceId to it.episodeGuid }.toSet()
+                hasInitializedSelection = true
+                savedSelectedKeys = ArrayList(
+                    episodes.map { encodeCacheKey(it.sourceId, it.episodeGuid) },
+                )
             },
-            onSelectNone = { selectedKeys = emptySet() },
+            onSelectNone = {
+                hasInitializedSelection = true
+                savedSelectedKeys = arrayListOf()
+            },
         )
     }
 }
@@ -235,8 +304,8 @@ private fun ClearCacheBody(
     strings: AppStrings,
     loading: Boolean,
     episodes: List<CachedPodcastEpisode>,
-    selectedKeys: Set<Pair<String, String>>,
-    onToggle: (Pair<String, String>) -> Unit,
+    selectedKeys: Set<String>,
+    onToggle: (String) -> Unit,
     onSelectAll: () -> Unit,
     onSelectNone: () -> Unit,
 ) {
@@ -292,14 +361,14 @@ private fun ClearCacheBody(
                 }
             }
         }
-        items(episodes, key = { "${it.sourceId}:${it.episodeGuid}" }) { ep ->
-            val keyPair = ep.sourceId to ep.episodeGuid
-            val checked = keyPair in selectedKeys
+        items(episodes, key = { encodeCacheKey(it.sourceId, it.episodeGuid) }) { ep ->
+            val encodedKey = encodeCacheKey(ep.sourceId, ep.episodeGuid)
+            val checked = encodedKey in selectedKeys
             CachedEpisodeSelectCard(
                 episode = ep,
                 checked = checked,
                 playedLabel = strings.playedBadge,
-                onToggle = { onToggle(keyPair) },
+                onToggle = { onToggle(encodedKey) },
             )
         }
     }

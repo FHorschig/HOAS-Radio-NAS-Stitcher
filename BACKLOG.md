@@ -111,82 +111,82 @@ Findings from the 2026-12-09 code review of commits `0086fbc`, `0ddd714`, and `b
 
 # Review 2026-12-10 — changes since Android v1.3.0 (`481c358..6d4d90a`)
 
-Fresh review of mobile web bottom nav (`76bb7a5`), static `Cache-Control` (`8598e32`), weighted shuffle with global decaying hotness (`fc20ad2`, HAOS 0.3.0 / Android 1.4.0), and podcast pre-caching / selective clear / auto-delete (`6d4d90a`, Android 1.5.0). All items open.
+Fresh review of mobile web bottom nav (`76bb7a5`), static `Cache-Control` (`8598e32`), weighted shuffle with global decaying hotness (`fc20ad2`, HAOS 0.3.0 / Android 1.4.0), and podcast pre-caching / selective clear / auto-delete (`6d4d90a`, Android 1.5.0). All 17 items resolved on 2026-12-10.
 
 ## High
 
-- [ ] **R2-H1 — Web: Clearing the podcast cache throws `ReferenceError: formatMb`**
+- [x] **R2-H1 — Web: Clearing the podcast cache throws `ReferenceError: formatMb`**
   - **Files:** `radio_program/app/static/settings_view.js` (L1-5, L110), `radio_program/app/static/clear_cache_modal.js`
   - **Problem:** `formatMb(res.freed_bytes)` is called but never imported (only exported from `clear_cache_modal.js`). Deletion succeeds, then `notify` throws inside `runAction`, so users see an error toast every time.
   - **Fix:** Import `formatMb` (or move it to a shared util). Add a test asserting the import.
 
-- [ ] **R2-H2 — Weighted shuffle is O(n²)–O(n³) and HAOS calls it synchronously on the asyncio loop**
+- [x] **R2-H2 — Weighted shuffle is O(n²)–O(n³) and HAOS calls it synchronously on the asyncio loop**
   - **Files:** `radio_program/radio_core/src/weights.rs` (L257-279 `best_rotate`/`rotation_conflicts`; L306-348 `pick_spaced_valid_pos`/`min_distance_to_same`; L387-408 `repair_no_adjacent`; L449-488 `insert_boosted_copies`), `radio_program/app/vote_bridge.py` (L104 `on_vote_applied`, ~L110-118 `pick_next`), `radio_program/app/engine.py`
   - **Problem:** Cycle build/rotation and boosted-copy insertion are quadratic (repair can reach cubic). Python invokes `picker.apply_vote` / `pick_next` directly (no `asyncio.to_thread`) while holding the Rust mutex. With 5–20k NAS tracks on a Pi, a single 👍 or cycle rebuild can block the loop beyond the 100 ms pump tick → audio gaps.
   - **Fix:** (a) O(n) rotation (only wrap pair and `last` boundary change); (b) per-item position index for O(1)/O(log n) distance lookups; (c) run picker calls via `asyncio.to_thread`/db executor; (d) perf test (e.g. 10k files: cycle build + one like under a fixed budget).
 
 ## Medium
 
-- [ ] **R2-M1 — Web clear-cache modal: "Select all" breaks after any deselect; modal can duplicate**
+- [x] **R2-M1 — Web clear-cache modal: "Select all" breaks after any deselect; modal can duplicate**
   - **Files:** `radio_program/app/static/clear_cache_modal.js` (L16-18, L40-46), `radio_program/app/static/app.js` (L105-121)
   - **Problem:** `const selected = modal.selected` is captured, then "Select all" assigns a new `Set`, so `redraw`/`submitClear` keep using the stale set (nothing checked, delete disabled). The renderer also never calls `clearEl(root)`, so any `render.all()` while open (e.g. language change in `refreshStatus`) appends a second modal box.
   - **Fix:** Mutate in place (`selected.clear(); episodes.forEach(e => selected.add(episodeKey(e)))`); clear the modal root before rendering.
 
-- [ ] **R2-M2 — Android `ClearPodcastCacheActivity` can delete episodes the user deselected; no error handling**
+- [x] **R2-M2 — Android `ClearPodcastCacheActivity` can delete episodes the user deselected; no error handling**
   - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/ui/ClearPodcastCacheActivity.kt` (L129-142, L137, L190-197)
   - **Problem:** Selection lives in `remember` and `LaunchedEffect` re-preselects all, so after rotation every row is checked again and one tap deletes kept episodes. `onDeleteSelected` / `loadEpisodes` lack try/catch: a `CoreException` crashes the activity or leaves `deleting = true` forever.
   - **Fix:** `rememberSaveable` with `"sid\u0000guid"` string list; wrap calls in `runCatching` and show a snackbar on failure.
 
-- [ ] **R2-M3 — Python `song_votes` global migration is not atomic**
+- [x] **R2-M3 — Python `song_votes` global migration is not atomic**
   - **Files:** `radio_program/app/db_votes.py` (~L130-146), `radio_program/app/db.py` (L46)
   - **Problem:** Legacy sqlite3 transaction mode autocommits DDL (`CREATE TABLE song_votes_new`, `DROP`, `RENAME`). A crash mid-migration makes every later startup fail with "table song_votes_new already exists". Violates `design.md` (L282); the Rust `migrate_song_votes_global` is transactional.
   - **Fix:** Explicit `BEGIN IMMEDIATE`, `DROP TABLE IF EXISTS song_votes_new` first; test with a pre-existing `song_votes_new`.
 
-- [ ] **R2-M4 — Pre-cache scheduling, size limits, and blocking precache endpoint**
+- [x] **R2-M4 — Pre-cache scheduling, size limits, and blocking precache endpoint**
   - **Files:** `radio_program/app/main.py` (L180-188), `radio_program/app/podcast_cache.py` (`_download_missing` ~L132-145), `radio_program/app/routes/podcast_cache.py` (L76-89), Android `PlaybackEngine.warmPodcastCaches` / `PodcastEpisodeCache.kt`
   - **Problem:** (a) Sync only on startup and content save, so a daily news window never fetches the next day's episode until restart/edit. (b) No count/byte cap: filter-mode content with age `all` can download a whole feed (GBs). (c) `POST /api/contents/{id}/precache` awaits all downloads under the global lock; can hang for minutes behind a background sync and hit Ingress timeouts.
   - **Fix:** Periodic sync (30–60 min or on RSS refresh); max-episodes/max-bytes cap; return `202` and schedule the work (optionally expose progress).
 
-- [ ] **R2-M5 — Auto-delete of played episodes is best-effort and never catches up**
+- [x] **R2-M5 — Auto-delete of played episodes is best-effort and never catches up**
   - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/playback/PlaybackEngine.kt` (~L293-330 `pendingAutoDeleteKey`), `radio_program/app/engine_history.py` (`_maybe_auto_delete_cache`)
   - **Problem:** Android keeps a single in-memory pending key (lost on process death/service kill); HAOS deletes only in `on_track_end` finalize. Enabling the toggle doesn't purge already-played cached episodes, and since played episodes aren't re-selected, those files persist forever.
   - **Fix:** Sweep on startup and when the toggle is enabled: delete cache entries where `is_played` is true (already exposed by the core list query).
 
 ## Low
 
-- [ ] **R2-L1 — HAOS: `.part` leaks on cancellation, silent background-sync failures, sync file writes on loop**
+- [x] **R2-L1 — HAOS: `.part` leaks on cancellation, silent background-sync failures, sync file writes on loop**
   - **Files:** `radio_program/app/podcast_cache.py` (~L60-72 `_download_audio_file`, `_stream_to_tmp`, ~L192-197 `_run_bg_sync`)
   - **Problem:** Only `(httpx.HTTPError, OSError)` handled, so `CancelledError` at shutdown leaves `*.part` files; other exceptions (e.g. `sqlite3.Error`) kill the bg task silently; `handle.write` runs synchronously on the event loop (SD-card stalls).
   - **Fix:** `try/finally` cleanup of temp file; log broader exception classes in `_run_bg_sync`; offload writes via `asyncio.to_thread`.
 
-- [ ] **R2-L2 — Played-GUID filtering differs between platforms**
+- [x] **R2-L2 — Played-GUID filtering differs between platforms**
   - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/playback/PodcastEpisodeCache.kt` (L59-64), `radio_program/app/db_podcast_cache.py` (`list_played_guids`)
   - **Problem:** Android uses the active program's played GUIDs only; HAOS uses all programs. Android re-downloads episodes already played in another program.
   - **Fix:** Add a shared core query (all programs) and use it on both platforms.
 
-- [ ] **R2-L3 — Web: Float `current_hotness` compared with `!==` triggers constant refreshes**
+- [x] **R2-L3 — Web: Float `current_hotness` compared with `!==` triggers constant refreshes**
   - **Files:** `radio_program/app/static/app_state.js` (~L36 `statusChanged`)
   - **Problem:** Continuous decay makes every poll "changed" while a liked song plays, firing `refreshUpcomingQuiet` (`/api/upcoming`) every 2–3 s with the Upcoming modal open.
   - **Fix:** Round to 2 decimals (or compare vote count / scale bucket) before comparing.
 
-- [ ] **R2-L4 — Clearing a like leaves boosted copies in the live queue**
+- [x] **R2-L4 — Clearing a like leaves boosted copies in the live queue**
   - **Files:** `radio_program/radio_core/src/weights.rs` (L510-521)
   - **Problem:** Vote updates only insert copies; resetting to 0 keeps the current cycle over-weighted until rebuilt.
   - **Fix:** Remove surplus copies of the track from the remaining queue when its weight drops.
 
-- [ ] **R2-L5 — Android `warmPodcastCaches` swallows errors; no network constraints**
+- [x] **R2-L5 — Android `warmPodcastCaches` swallows errors; no network constraints**
   - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/playback/PlaybackEngine.kt` (`warmPodcastCaches`)
   - **Problem:** `runCatching {}` without logging (AGENTS.md: log errors); background downloads ignore metered/Wi-Fi state.
   - **Fix:** Log failures via `Log.w`; optionally gate downloads on unmetered network (setting or WorkManager constraint).
 
-- [ ] **R2-L6 — Like-icon scale differs from spec**
+- [x] **R2-L6 — Like-icon scale differs from spec**
   - **Files:** `radio_program/app/static/header.js` (~L118), Android `VoteVisuals`, `design.md` (L488)
   - **Problem:** Implementations use scale `1` when not voted-up; spec says `1.08 + 0.10·hot`.
   - **Fix:** Align spec or both implementations.
 
 ## Nit
 
-- [ ] **R2-N1 — Stale test name/docstring:** `radio_program/tests/test_db.py` (L183-184) still says votes isolate per program; votes are global now.
-- [ ] **R2-N2 — Large Android files keep growing:** `PlaybackEngine.kt` (1677 lines, +117) and `RadioApp.kt` (+102) violate AGENTS.md §3; extract podcast-cache wiring into a dedicated class.
-- [ ] **R2-N3 — Python fallback picker ignores votes:** `radio_program/app/selector.py` `_py` `set_votes`/`apply_vote` are no-ops without Rust; document or implement.
-- [ ] **R2-N4 — Test gaps:** no tests for R2-H1/R2-M1 (static tests only grep tokens), migration crash recovery (R2-M3), cancel/`.part` cleanup (R2-L1), or large-library shuffle performance (R2-H2).
+- [x] **R2-N1 — Stale test name/docstring:** `radio_program/tests/test_db.py` (L183-184) still says votes isolate per program; votes are global now.
+- [x] **R2-N2 — Large Android files keep growing:** `PlaybackEngine.kt` (1677 lines, +117) and `RadioApp.kt` (+102) violate AGENTS.md §3; extract podcast-cache wiring into a dedicated class.
+- [x] **R2-N3 — Python fallback picker ignores votes:** `radio_program/app/selector.py` `_py` `set_votes`/`apply_vote` are no-ops without Rust; document or implement.
+- [x] **R2-N4 — Test gaps:** no tests for R2-H1/R2-M1 (static tests only grep tokens), migration crash recovery (R2-M3), cancel/`.part` cleanup (R2-L1), or large-library shuffle performance (R2-H2).

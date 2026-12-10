@@ -290,47 +290,24 @@ class PlaybackEngine(
     private var switchLock: Boolean = false
     private val transitions = TransitionCoordinator()
     private var lastScheduleCheckMs: Long = 0L
-    private var pendingAutoDeleteKey: Pair<String, String>? = null
+    private val cacheCoordinator: PodcastCacheCoordinator? = podcastCache?.let {
+        PodcastCacheCoordinator(context, core, fetcher, it, scope)
+    }
 
     init {
         attachDeckListener(deckA)
         attachDeckListener(deckB)
         scope.launch {
             syncActiveProgramMeta()
-            warmPodcastCaches()
         }
+        cacheCoordinator?.start { activePodcastKey() }
     }
 
-    private suspend fun warmPodcastCaches() {
-        if (podcastCache == null) return
-        val contents = withContext(Dispatchers.IO) {
-            runCatching {
-                core.listSources().filter {
-                    it.parentSourceId != null &&
-                        it.sourceType == SourceType.PODCAST &&
-                        it.contentConfig?.precacheEpisodes == true
-                }
-            }.getOrDefault(emptyList())
-        }
-        contents.forEach { content ->
-            runCatching { syncPodcastContentCache(content, bypassCache = false) }
-        }
-    }
-
-    private fun markPendingAutoDeletePodcast(item: PlaybackItem) {
-        if (item.source.sourceType == SourceType.PODCAST) {
-            val ep = item.episode ?: return
-            pendingAutoDeleteKey = historySourceId(item.source) to ep.guid
-        }
-    }
-
-    private suspend fun flushPendingAutoDelete() {
-        val key = pendingAutoDeleteKey ?: return
-        pendingAutoDeleteKey = null
-        val cache = podcastCache ?: return
-        withContext(Dispatchers.IO) {
-            runCatching { cache.deleteIfAutoEnabled(key.first, key.second) }
-        }
+    fun activePodcastKey(): Pair<String, String>? {
+        val cur = activeItem ?: return null
+        if (cur.source.sourceType != SourceType.PODCAST) return null
+        val ep = cur.episode ?: return null
+        return historySourceId(cur.source) to ep.guid
     }
 
     private fun attachDeckListener(deck: ExoPlayer) {
@@ -545,7 +522,7 @@ class PlaybackEngine(
             deckA.clearMediaItems()
             deckB.stop()
             deckB.clearMediaItems()
-            flushPendingAutoDelete()
+            cacheCoordinator?.flushPendingAutoDeletes()
             activeItem = null
             transitions.onStopped()
             overrunStartMs = null
@@ -586,7 +563,7 @@ class PlaybackEngine(
         val prog = activeProgram ?: return
         val ep = cur.episode ?: return
         historyRecorded = true
-        markPendingAutoDeletePodcast(cur)
+        cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)
         scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -638,7 +615,7 @@ class PlaybackEngine(
         val skippedEp = if (cur.source.sourceType == SourceType.PODCAST) cur.episode else null
         if (skippedEp != null) {
             historyRecorded = true
-            markPendingAutoDeletePodcast(cur)
+            cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)
         }
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -877,7 +854,7 @@ class PlaybackEngine(
             if (historyRecorded) return
             if (shouldCompletePodcast(elapsed, dur, cleanEof)) {
                 historyRecorded = true
-                markPendingAutoDeletePodcast(cur)
+                cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)
                 persistPlayedItem(prog.id, cur)
             } else if (elapsed >= 2.0) {
                 val ep = cur.episode ?: return
@@ -928,7 +905,7 @@ class PlaybackEngine(
         try {
             if (preTriggered && cur.source.sourceType == SourceType.PODCAST) {
                 historyRecorded = true
-                markPendingAutoDeletePodcast(cur)
+                cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)
                 persistPlayedItem(prog.id, cur)
             } else if (!preTriggered) {
                 finalizeHistory(cleanEof = true)
@@ -1200,7 +1177,7 @@ class PlaybackEngine(
                         applyDeckVolumes()
                         outgoing.stop()
                         outgoing.clearMediaItems()
-                        scope.launch { flushPendingAutoDelete() }
+                        scope.launch { cacheCoordinator?.flushPendingAutoDeletes() }
                         fadeJob = null
                     }
                 }
@@ -1208,7 +1185,7 @@ class PlaybackEngine(
         } else {
             outgoing.stop()
             outgoing.clearMediaItems()
-            flushPendingAutoDelete()
+            cacheCoordinator?.flushPendingAutoDeletes()
         }
 
         updateStateForActivatedItem(item, dec)
@@ -1270,7 +1247,7 @@ class PlaybackEngine(
             finalizeHistory(cleanEof = oldCleanEof)
             activeDeck.stop()
             activeDeck.clearMediaItems()
-            flushPendingAutoDelete()
+            cacheCoordinator?.flushPendingAutoDeletes()
             activeItem = null
             nextRetryAtMs = System.currentTimeMillis() + SILENT_RETRY_MS
             _uiState.value = _uiState.value.copy(
@@ -1310,7 +1287,7 @@ class PlaybackEngine(
         finalizeHistory(cleanEof = oldCleanEof)
         activeDeck.stop()
         activeDeck.clearMediaItems()
-        flushPendingAutoDelete()
+        cacheCoordinator?.flushPendingAutoDeletes()
 
         updateStateForActivatedItem(item, dec)
 
@@ -1416,7 +1393,7 @@ class PlaybackEngine(
                 val ep = item.episode
                 val localFile = if (ep != null) {
                     withContext(Dispatchers.IO) {
-                        podcastCache?.resolveLocalFile(historySourceId(item.source), ep.guid)
+                        cacheCoordinator?.resolveLocalFile(item.source, ep)
                     }
                 } else {
                     null
@@ -1648,29 +1625,14 @@ class PlaybackEngine(
     suspend fun syncPodcastContentCache(
         content: Source,
         bypassCache: Boolean = true,
-    ): PodcastPrecacheResult {
-        val cache = podcastCache ?: return PodcastPrecacheResult(0, 0, 0)
-        if (content.sourceType != SourceType.PODCAST || content.contentConfig?.precacheEpisodes != true) {
-            return PodcastPrecacheResult(0, 0, 0)
-        }
-        val parent = withContext(Dispatchers.IO) {
-            val pid = content.parentSourceId ?: return@withContext null
-            runCatching { core.getSource(pid) }.getOrNull()
-        } ?: return PodcastPrecacheResult(0, 0, 0)
-        val url = parent.url ?: return PodcastPrecacheResult(0, 0, 0)
-        val episodes = fetcher.fetchPodcastEpisodes(url, bypassCache = bypassCache)
-        return withContext(Dispatchers.IO) {
-            cache.syncContent(content, parent, episodes)
-        }
-    }
+    ): PodcastPrecacheResult =
+        cacheCoordinator?.syncContent(content, bypassCache = bypassCache, allowMetered = true)
+            ?: PodcastPrecacheResult(0, 0, 0)
 
     fun schedulePodcastContentCache(content: Source) {
-        if (content.sourceType != SourceType.PODCAST || content.contentConfig?.precacheEpisodes != true) {
-            return
-        }
-        scope.launch {
-            runCatching { syncPodcastContentCache(content, bypassCache = true) }
-                .onFailure { err -> Log.w(TAG, "Podcast precache failed for ${content.name}", err) }
-        }
+        cacheCoordinator?.scheduleContentSync(content)
     }
+
+    suspend fun sweepPlayedPodcastCache(): Pair<Int, Long> =
+        cacheCoordinator?.sweepPlayedIfEnabled(activePodcastKey()) ?: (0 to 0L)
 }

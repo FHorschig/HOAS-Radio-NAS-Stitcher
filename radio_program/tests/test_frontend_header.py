@@ -192,10 +192,33 @@ def test_web_podcast_cache_modal_and_i18n_parity() -> None:
     assert "precache_episodes_label:" in de_cache
     assert "precache_episodes_label:" in en_cache
     assert "auto_delete_label:" in de_cache and "auto_delete_label:" in en_cache
+    assert "precache_started:" in de_cache and "precache_started:" in en_cache
     assert "new Set(episodes.map(episodeKey))" in modal_js
     assert "toggleAutoDeletePlayed" in card_js
     assert "openClearCacheModal" in card_js
     assert "draft.precache_episodes" in pod_js
+
+
+def test_web_podcast_cache_bugfixes_and_debouncing() -> None:
+    """Assert formatMb import, modal clear/in-place Select All, debouncing."""
+    settings_js = (STATIC / "settings_view.js").read_text(encoding="utf-8")
+    modal_js = (STATIC / "clear_cache_modal.js").read_text(encoding="utf-8")
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    state_js = (STATIC / "app_state.js").read_text(encoding="utf-8")
+    actions_js = (STATIC / "content_actions.js").read_text(encoding="utf-8")
+
+    assert 'import { formatMb } from "./clear_cache_modal.js"' in settings_js
+    assert "clearEl(root)" in modal_js
+    assert "selected.add(episodeKey(ep))" in modal_js
+    assert "modal.selected = new Set" not in modal_js.split("onClick:", 1)[1]
+    modal_fn = app_js.split("modal: () =>", 1)[1].split("handlers =", 1)[1]
+    assert (
+        "clearEl(modalRoot)"
+        in app_js.split("modal: () =>", 1)[1].split("handlers[", 1)[0]
+    )
+    assert "renderClearCacheModal" in modal_fn
+    assert "roundHotness" in state_js and "current_like_count" in state_js
+    assert 't("precache_started")' in actions_js
 
 
 def test_android_podcast_cache_and_activity_parity() -> None:
@@ -213,7 +236,9 @@ def test_android_podcast_cache_and_activity_parity() -> None:
     strings_kt = STRINGS_KT.read_text(encoding="utf-8")
 
     assert "ui.ClearPodcastCacheActivity" in manifest
-    assert "loaded.map { it.sourceId to it.episodeGuid }.toSet()" in act_kt
+    assert "rememberSaveable" in act_kt
+    assert "reconcileClearCacheSelection" in act_kt
+    assert "runCatching" in act_kt
     assert "onToggleAutoDelete" in settings_kt
     assert "onOpenClearCache" in settings_kt
     assert strings_kt.count("precacheEpisodesLabel =") == EXPECTED_LANG_COUNT

@@ -23,16 +23,21 @@ data class PodcastPrecacheResult(
 )
 
 fun interface EpisodeAudioDownloader {
-    suspend fun downloadToFile(url: String, destFile: File): Long
+    suspend fun downloadToFile(url: String, destFile: File, maxBytes: Long): Long
 }
 
 class PodcastEpisodeCache(
     private val cacheDir: File,
     private val core: RadioCore,
     private val downloader: EpisodeAudioDownloader,
+    private val maxEpisodesPerContent: Int = DEFAULT_MAX_EPISODES_PER_CONTENT,
+    private val maxTotalBytes: Long = DEFAULT_MAX_CACHE_BYTES,
+    private val maxEpisodeBytes: Long = HttpFetcher.DEFAULT_MAX_EPISODE_BYTES,
 ) {
     companion object {
         private const val TAG = "PodcastEpisodeCache"
+        const val DEFAULT_MAX_EPISODES_PER_CONTENT = 20
+        const val DEFAULT_MAX_CACHE_BYTES = 1024L * 1024L * 1024L
     }
 
     private val syncMutex = Mutex()
@@ -56,19 +61,20 @@ class PodcastEpisodeCache(
             return PodcastPrecacheResult(0, 0, 0)
         }
         val historyId = content.parentSourceId?.takeIf { it.isNotBlank() } ?: parent.id
-        val activeProgramId = runCatching { core.getActiveProgram().id }.getOrDefault("")
-        val playedGuids = if (activeProgramId.isNotBlank()) {
-            runCatching { core.getPlayedGuids(activeProgramId, historyId) }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
+        val playedGuids = runCatching { core.getAllPlayedGuids(historyId) }
+            .onFailure { err -> Log.w(TAG, "Failed loading played GUIDs for $historyId", err) }
+            .getOrDefault(emptyList())
         val nowIso = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val matching = filterContentEpisodes(episodes, content, playedGuids, nowIso)
+            .take(maxEpisodesPerContent)
         if (matching.isEmpty()) {
             return PodcastPrecacheResult(0, 0, 0)
         }
         return syncMutex.withLock {
             cacheDir.mkdirs()
+            var usedBytes = runCatching {
+                core.listCachedPodcastEpisodes().sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
+            }.getOrDefault(0L)
             var downloaded = 0
             var alreadyCached = 0
             var failed = 0
@@ -77,9 +83,17 @@ class PodcastEpisodeCache(
                     alreadyCached += 1
                     continue
                 }
+                val remaining = maxTotalBytes - usedBytes
+                if (remaining <= 0L) {
+                    Log.w(TAG, "Podcast cache full ($maxTotalBytes B); skipping ${ep.guid}")
+                    break
+                }
                 val fileName = buildCacheFileName(historyId, ep)
                 val dest = File(cacheDir, fileName)
-                val bytes = runCatching { downloader.downloadToFile(ep.url, dest) }.getOrNull()
+                val cap = minOf(maxEpisodeBytes, remaining)
+                val bytes = runCatching { downloader.downloadToFile(ep.url, dest, cap) }
+                    .onFailure { err -> Log.w(TAG, "Download error for ${ep.guid}: ${err.message}", err) }
+                    .getOrNull()
                 if (bytes != null && bytes > 0L) {
                     core.upsertCachedPodcastEpisode(
                         sourceId = historyId,
@@ -92,10 +106,10 @@ class PodcastEpisodeCache(
                         fileSizeBytes = bytes,
                     )
                     downloaded += 1
+                    usedBytes += bytes
                 } else {
                     dest.delete()
                     failed += 1
-                    Log.w(TAG, "Failed to pre-cache episode ${ep.guid} from ${ep.url}")
                 }
             }
             PodcastPrecacheResult(downloaded, alreadyCached, failed)
@@ -129,6 +143,14 @@ class PodcastEpisodeCache(
             listOf(PodcastCacheKey(sourceId = sourceId, episodeGuid = episodeGuid))
         )
         return deletedCount > 0
+    }
+
+    fun sweepPlayedIfEnabled(exclude: Pair<String, String>? = null): Pair<Int, Long> {
+        if (!core.getAutoDeletePlayedEpisodes()) return 0 to 0L
+        val keys = core.listCachedPodcastEpisodes()
+            .filter { it.isPlayed && (it.sourceId to it.episodeGuid) != exclude }
+            .map { PodcastCacheKey(sourceId = it.sourceId, episodeGuid = it.episodeGuid) }
+        return deleteSelected(keys)
     }
 
     private fun buildCacheFileName(sourceId: String, ep: EpisodeInfo): String {

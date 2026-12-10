@@ -17,6 +17,8 @@ class HttpFetcher {
     companion object {
         const val USER_AGENT = "RadioProgramAndroid/1.0 (+https://home-assistant.io)"
         private const val RSS_CACHE_TTL_MS = 120_000L
+        const val DEFAULT_MAX_EPISODE_BYTES = 250L * 1024L * 1024L
+        private const val DOWNLOAD_BUF_BYTES = 16_384
     }
 
     private data class CacheEntry(
@@ -29,6 +31,10 @@ class HttpFetcher {
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .build()
+
+    private val downloadClient = client.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
     private val rssCache = ConcurrentHashMap<String, CacheEntry>()
@@ -81,42 +87,55 @@ class HttpFetcher {
         }
     }
 
-    suspend fun downloadToFile(url: String, destFile: java.io.File): Long =
-        withContext(Dispatchers.IO) {
-            destFile.parentFile?.mkdirs()
-            val partFile = java.io.File(destFile.parentFile, "${destFile.name}.part")
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .get()
-                .build()
-            try {
-                client.newBuilder()
-                    .readTimeout(60, TimeUnit.SECONDS)
-                    .build()
-                    .newCall(req)
-                    .execute()
-                    .use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IOException("HTTP ${resp.code} for $url")
-                        }
-                        val body = resp.body ?: throw IOException("Empty response for $url")
-                        java.io.FileOutputStream(partFile).use { out ->
-                            body.byteStream().copyTo(out)
+    suspend fun downloadToFile(
+        url: String,
+        destFile: java.io.File,
+        maxBytes: Long = DEFAULT_MAX_EPISODE_BYTES,
+    ): Long = withContext(Dispatchers.IO) {
+        destFile.parentFile?.mkdirs()
+        val partFile = java.io.File(destFile.parentFile, "${destFile.name}.part")
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        try {
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code} for $url")
+                }
+                val body = resp.body ?: throw IOException("Empty response for $url")
+                java.io.FileOutputStream(partFile).use { out ->
+                    val buf = ByteArray(DOWNLOAD_BUF_BYTES)
+                    var total = 0L
+                    body.byteStream().use { stream ->
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                throw IOException("Episode exceeds cache limit ($maxBytes bytes)")
+                            }
+                            out.write(buf, 0, n)
                         }
                     }
-                if (destFile.exists()) {
-                    destFile.delete()
+                    if (total <= 0L) {
+                        throw IOException("Empty podcast audio response for $url")
+                    }
                 }
-                if (!partFile.renameTo(destFile)) {
-                    throw IOException("Failed to rename ${partFile.name} to ${destFile.name}")
-                }
-                destFile.length()
-            } catch (t: Throwable) {
-                partFile.delete()
-                throw t
             }
+            if (destFile.exists()) {
+                destFile.delete()
+            }
+            if (!partFile.renameTo(destFile)) {
+                throw IOException("Failed to rename ${partFile.name} to ${destFile.name}")
+            }
+            destFile.length()
+        } catch (t: Throwable) {
+            partFile.delete()
+            throw t
         }
+    }
 
     private fun fetchText(url: String): String {
         val req = Request.Builder()

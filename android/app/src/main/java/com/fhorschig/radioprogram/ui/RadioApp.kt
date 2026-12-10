@@ -1,7 +1,5 @@
 package com.fhorschig.radioprogram.ui
 
-import android.app.Activity
-import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,7 +55,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,7 +96,6 @@ import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.ProgramsList
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,11 +136,35 @@ fun RadioApp(container: AppContainer) {
     var savingAndLeaving by remember { mutableStateOf(false) }
     var preselectedContentParentId by remember { mutableStateOf<String?>(null) }
     var pendingQuickSlot by remember { mutableStateOf<ProgramSlotInput?>(null) }
-    var autoDeletePlayed by remember { mutableStateOf(false) }
-    var cachedCount by remember { mutableIntStateOf(0) }
-    var cachedTotalBytes by remember { mutableLongStateOf(0L) }
 
     val strings = Strings.forLang(lang)
+
+    fun showError(err: Throwable) {
+        val msg = when (err) {
+            is CoreException.InUse -> strings.errorSourceInUse
+            is CoreException.Validation -> if (err.code == "cannot_delete_last_program") {
+                strings.errorLastProgram
+            } else {
+                err.detail
+            }
+
+            else -> err.message ?: "Error"
+        }
+        scope.launch { snackbar.showSnackbar(msg) }
+    }
+
+    val errorHandlerRef = remember { arrayOfNulls<(Throwable) -> Unit>(1) }
+    errorHandlerRef[0] = ::showError
+    val refreshCatalogRef = remember { arrayOfNulls<() -> Unit>(1) }
+    val cacheUi = rememberPodcastCacheUiController(
+        core = core,
+        engine = engine,
+        strings = strings,
+        snackbar = snackbar,
+        scope = scope,
+        onShowError = { errorHandlerRef[0]?.invoke(it) },
+        onRefreshCatalog = { refreshCatalogRef[0]?.invoke() },
+    )
 
     fun requestTabChange(targetTab: Int, onProceed: () -> Unit = { selectedTab = targetTab }) {
         val blockedByEditor = selectedTab == 1 && targetTab != 1 && editorDirty
@@ -197,56 +217,14 @@ fun RadioApp(container: AppContainer) {
             sources = loadedSources
             editingProgram = loadedDetail
             if (loadedFades != null) fadeSettings = loadedFades
-            autoDeletePlayed = loadedAutoDel
-            cachedCount = loadedCacheEps.size
-            cachedTotalBytes = loadedCacheEps.sumOf { it.fileSizeBytes }
+            cacheUi.applyLoaded(loadedAutoDel, loadedCacheEps)
         }
     }
+
+    refreshCatalogRef[0] = { reloadAll() }
 
     LaunchedEffect(Unit) {
         reloadAll()
-    }
-
-    val clearCacheLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        reloadAll()
-        if (result.resultCode == Activity.RESULT_OK) {
-            val deleted = result.data?.getIntExtra(
-                ClearPodcastCacheActivity.EXTRA_DELETED_COUNT,
-                0,
-            ) ?: 0
-            val freed = result.data?.getLongExtra(
-                ClearPodcastCacheActivity.EXTRA_FREED_BYTES,
-                0L,
-            ) ?: 0L
-            if (deleted > 0) {
-                scope.launch {
-                    snackbar.showSnackbar(
-                        String.format(
-                            Locale.US,
-                            strings.clearCacheDoneFmt,
-                            deleted,
-                            formatCacheBytes(freed),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun showError(err: Throwable) {
-        val msg = when (err) {
-            is CoreException.InUse -> strings.errorSourceInUse
-            is CoreException.Validation -> if (err.code == "cannot_delete_last_program") {
-                strings.errorLastProgram
-            } else {
-                err.detail
-            }
-
-            else -> err.message ?: "Error"
-        }
-        scope.launch { snackbar.showSnackbar(msg) }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -547,21 +525,7 @@ fun RadioApp(container: AppContainer) {
                         selectedTab = 1
                     },
                     onPrecacheContent = { content ->
-                        scope.launch {
-                            runCatching { engine.syncPodcastContentCache(content, bypassCache = true) }
-                                .onSuccess { res ->
-                                    reloadAll()
-                                    snackbar.showSnackbar(
-                                        String.format(
-                                            Locale.US,
-                                            strings.precacheDoneFmt,
-                                            res.downloadedCount,
-                                            res.cachedCount,
-                                        ),
-                                    )
-                                }
-                                .onFailure(::showError)
-                        }
+                        cacheUi.precacheContent(content)
                     },
                 )
 
@@ -584,25 +548,11 @@ fun RadioApp(container: AppContainer) {
                             }.onFailure(::showError)
                         }
                     },
-                    autoDeletePlayed = autoDeletePlayed,
-                    cachedCount = cachedCount,
-                    cachedTotalBytes = cachedTotalBytes,
-                    onToggleAutoDelete = { enabled ->
-                        scope.launch {
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    core.setAutoDeletePlayedEpisodes(enabled)
-                                }
-                            }.onSuccess { saved ->
-                                autoDeletePlayed = saved
-                            }.onFailure(::showError)
-                        }
-                    },
-                    onOpenClearCache = {
-                        clearCacheLauncher.launch(
-                            Intent(context, ClearPodcastCacheActivity::class.java),
-                        )
-                    },
+                    autoDeletePlayed = cacheUi.autoDeletePlayed,
+                    cachedCount = cacheUi.cachedCount,
+                    cachedTotalBytes = cacheUi.cachedTotalBytes,
+                    onToggleAutoDelete = cacheUi::toggleAutoDelete,
+                    onOpenClearCache = cacheUi::openClearCache,
                 )
 
                 else -> SourcesScreen(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -97,12 +98,12 @@ class VoteDeckSync:
         if gen == self._synced_gen:
             return
         votes = await self._db.run(self._db.history.list_votes, now_iso)
-        self._picker.set_votes(votes)
+        await asyncio.to_thread(self._picker.set_votes, votes)
         self._synced_gen = gen
 
-    def on_vote_applied(self, state: TrackVote, now: datetime) -> None:
-        """Apply single vote mutation immediately and sync generation."""
-        self._picker.apply_vote(state, now)
+    async def on_vote_applied(self, state: TrackVote, now: datetime) -> None:
+        """Apply single vote mutation via thread offload and sync generation."""
+        await asyncio.to_thread(self._picker.apply_vote, state, now)
         if self._db is not None:
             self._synced_gen = self._db.history.votes_gen
 
@@ -112,6 +113,8 @@ class VoteDeckSync:
         files: list[str],
         now: datetime,
     ) -> str | None:
-        """Sync votes if stale and pop the next track at now."""
+        """Sync votes if stale and pop the next track at now off-loop."""
         await self.sync_if_stale(now.isoformat())
-        return self._picker.pick_next(key, files, now=now)
+        return await asyncio.to_thread(
+            self._picker.pick_next, key, files, now=now
+        )

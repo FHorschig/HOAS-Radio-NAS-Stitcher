@@ -126,14 +126,45 @@ def _fetch_legacy_groups(
     return grouped
 
 
-def _run_global_migration(conn: sqlite3.Connection) -> None:
-    """Convert legacy per-program song_votes into global schema in place."""
+def _exec_global_migration(conn: sqlite3.Connection) -> None:
+    """Execute DDL and backfill steps inside an active transaction."""
+    conn.execute("DROP TABLE IF EXISTS song_votes_new")
     conn.execute(_CREATE_NEW_SQL)
-    grouped = _fetch_legacy_groups(conn)
-    for file_path, items in grouped.items():
+    for file_path, items in _fetch_legacy_groups(conn).items():
         conn.execute(_INSERT_NEW_SQL, _collapse_legacy(file_path, items))
     conn.execute("DROP TABLE song_votes")
     conn.execute("ALTER TABLE song_votes_new RENAME TO song_votes")
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> bool:
+    """Start an IMMEDIATE SQLite transaction if not already active."""
+    if conn.in_transaction:
+        return False
+    conn.execute("BEGIN IMMEDIATE")
+    return True
+
+
+def _rollback_if_active(conn: sqlite3.Connection) -> None:
+    """Roll back active SQLite transaction if still open."""
+    if conn.in_transaction:
+        conn.rollback()
+
+
+def _commit_if_started(conn: sqlite3.Connection, started: bool) -> None:
+    """Commit transaction started by migration helper."""
+    if started and conn.in_transaction:
+        conn.commit()
+
+
+def _run_global_migration(conn: sqlite3.Connection) -> None:
+    """Convert legacy per-program song_votes atomically in place."""
+    started = _begin_immediate(conn)
+    try:
+        _exec_global_migration(conn)
+    except sqlite3.Error:
+        _rollback_if_active(conn)
+        raise
+    _commit_if_started(conn, started)
 
 
 def migrate_song_votes_global(conn: sqlite3.Connection) -> None:

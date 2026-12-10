@@ -180,8 +180,8 @@ def test_delete_source_in_use_and_set_null_history(tmp_path: Path) -> None:
     assert db.history.get_vote("sub/song.mp3") == 1
 
 
-def test_history_and_votes_are_per_program(tmp_path: Path) -> None:
-    """Radio, music counts, podcasts, and song votes isolate per program."""
+def test_history_isolates_per_program(tmp_path: Path) -> None:
+    """Radio history, music counts, and podcasts isolate per program."""
     db = Database(tmp_path / "radio.db")
     prog = db.get_active_program()
     row_id = db.history.start_radio(prog.id, "br3_live")

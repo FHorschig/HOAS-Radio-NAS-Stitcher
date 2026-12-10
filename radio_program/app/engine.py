@@ -5,12 +5,14 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from app.content_helpers import history_source_id
 from app.engine_encoder import OutputEncoder
 from app.engine_mixer import PcmMixer
 from app.engine_state import EngineDeps, EngineOptions
 from app.engine_status import LiveStatusInput, fetch_live_status
 from app.engine_wiring import build_controller, build_upcoming, ensure_bg_task
 from app.models_api import StatusResponse
+from app.models_cache import PodcastCacheKey
 from app.proc_utils import cancel_task
 from app.vote_bridge import TrackVote
 
@@ -189,7 +191,22 @@ class StreamEngine:
     async def apply_vote(self, state: TrackVote) -> None:
         """Mutate live decks immediately after a global vote write."""
         async with self._tasks.lock:
-            self._ctrl.planner.vote_sync.on_vote_applied(state, self._now())
+            await self._ctrl.planner.vote_sync.on_vote_applied(
+                state, self._now()
+            )
+
+    def active_podcast_key(self) -> PodcastCacheKey | None:
+        """Return active podcast cache key while playing, else None."""
+        active = self._ctrl.active
+        if active is None or active.plan.source.type != "podcast":
+            return None
+        ep = active.plan.details.episode
+        if ep is None:
+            return None
+        return PodcastCacheKey(
+            source_id=history_source_id(active.plan.source),
+            episode_guid=ep.guid,
+        )
 
     async def get_status(self) -> StatusResponse:
         """Return complete live StatusResponse for GET /api/status."""

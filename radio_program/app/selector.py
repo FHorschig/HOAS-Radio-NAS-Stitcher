@@ -1,3 +1,4 @@
+import logging
 import random
 from datetime import datetime
 from typing import Any
@@ -18,6 +19,7 @@ from app.selector_py import (
 )
 from app.vote_bridge import TrackVote, to_rc_vote
 
+LOGGER = logging.getLogger(__name__)
 __all__ = [
     "DeckKey",
     "ShuffleContext",
@@ -63,15 +65,19 @@ class TrackQueueManager:
         )
 
     def set_votes(self, votes: list[TrackVote]) -> None:
-        """Load all persisted global track votes into the Rust picker."""
+        """Load global votes into Rust; no-op on custom ShuffleStrategy."""
         if self.rust_picker is not None:
             self.rust_picker.set_votes([to_rc_vote(v) for v in votes])
+            return
+        LOGGER.debug("Ignoring vote bulk load on custom ShuffleStrategy")
 
     def apply_vote(self, state: TrackVote, now: datetime | None = None) -> None:
-        """Apply single vote update and mutate live Rust queues."""
+        """Mutate live Rust queues on vote; no-op on custom ShuffleStrategy."""
         if self.rust_picker is not None:
             now_iso = now.isoformat() if now is not None else None
             self.rust_picker.apply_vote(to_rc_vote(state), now_iso)
+            return
+        LOGGER.debug("Ignoring vote update on custom ShuffleStrategy")
 
     def peek(
         self,

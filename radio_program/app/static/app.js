@@ -109,6 +109,7 @@ const render = {
       return;
     }
     modalRoot.hidden = false;
+    clearEl(modalRoot);
     const handlers = {
       new_program: renderNewProgramModal,
       slot: renderSlotModal,

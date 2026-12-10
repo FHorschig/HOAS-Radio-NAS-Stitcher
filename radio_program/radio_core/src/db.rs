@@ -643,6 +643,11 @@ impl RadioDb {
         db_history::get_played_guids(&conn, &program_id, &source_id)
     }
 
+    pub fn get_all_played_guids(&self, source_id: String) -> Result<Vec<String>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_history::get_all_played_guids(&conn, &source_id)
+    }
+
     pub fn upsert_podcast_progress(
         &self,
         program_id: String,
@@ -1859,6 +1864,106 @@ mod tests {
             .unwrap()
             .is_some());
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn get_all_played_guids_unions_across_programs() {
+        let (path, db) = temp_db("all_played_guids");
+        let p2 = db
+            .create_program(ProgramCreateInput {
+                name: "Alt".into(),
+                source_ids: vec!["nas_default".into(), "br3_live".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        db.record_podcast_played(
+            "standardprogramm".into(),
+            "ard_0630".into(),
+            "ep-a".into(),
+            Some("Ep A".into()),
+            Some("https://cdn.example/a.mp3".into()),
+            None,
+        )
+        .unwrap();
+        db.record_podcast_played(
+            p2.id.clone(),
+            "ard_0630".into(),
+            "ep-a".into(),
+            Some("Ep A".into()),
+            Some("https://cdn.example/a.mp3".into()),
+            None,
+        )
+        .unwrap();
+        db.record_podcast_played(
+            p2.id,
+            "ard_0630".into(),
+            "ep-b".into(),
+            Some("Ep B".into()),
+            Some("https://cdn.example/b.mp3".into()),
+            None,
+        )
+        .unwrap();
+
+        let scoped = db
+            .get_played_guids("standardprogramm".into(), "ard_0630".into())
+            .unwrap();
+        assert_eq!(scoped, vec!["ep-a".to_string()]);
+        let mut all = db.get_all_played_guids("ard_0630".into()).unwrap();
+        all.sort();
+        assert_eq!(all, vec!["ep-a".to_string(), "ep-b".to_string()]);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_vote_migration_recovers_from_stale_temp_table() {
+        let path = std::env::temp_dir().join(format!(
+            "radio_core_test_stale_vote_mig_{}.db",
+            Uuid::new_v4()
+        ));
+        let conn = open_connection(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE programs (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 default_source_id TEXT NOT NULL,
+                 fallback_source_id TEXT NOT NULL,
+                 crossfade_ms INTEGER NOT NULL DEFAULT 500,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE sources (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 type TEXT NOT NULL,
+                 url TEXT,
+                 path TEXT,
+                 podcast_order TEXT NOT NULL DEFAULT 'newest_first',
+                 podcast_age_filter TEXT NOT NULL DEFAULT 'all',
+                 parent_source_id TEXT,
+                 content_config TEXT,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE song_votes (
+                 program_id TEXT NOT NULL,
+                 file_path TEXT NOT NULL,
+                 source_id TEXT,
+                 vote INTEGER NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 PRIMARY KEY (program_id, file_path)
+             );
+             CREATE TABLE song_votes_new (stale INTEGER);
+             INSERT INTO sources VALUES ('nas_default','NAS','file',NULL,'','newest_first','all',NULL,NULL,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO sources VALUES ('br3_live','BR3','radio','https://ex.com/b3',NULL,'newest_first','all',NULL,NULL,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO programs VALUES ('standardprogramm','Std','nas_default','br3_live',500,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO song_votes VALUES ('standardprogramm','keep.mp3','nas_default',1,'2026-12-01T10:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        assert_eq!(db.get_vote_state("keep.mp3".into()).unwrap().like_count, 1);
         let _ = std::fs::remove_file(path);
     }
 }

@@ -1,3 +1,6 @@
+import asyncio
+from datetime import datetime
+
 from app.errors import ApiError
 from app.models import ProgramDetail
 from app.models_upcoming import (
@@ -65,9 +68,11 @@ class UpcomingService:
         files_by_src: dict[str, list[str]],
         limit: int,
     ) -> list[str]:
-        """Snapshot upcoming file paths under lock before probing outside."""
+        """Snapshot upcoming file paths under lock off event loop."""
         async with self._ctx.lock:
-            peeked = peek_all(self._ctx, program_id, files_by_src, limit)
+            peeked = await asyncio.to_thread(
+                peek_all, self._ctx, program_id, files_by_src, limit
+            )
             return collect_paths(peeked, self._ctx.hooks.active_fn())
 
     async def _project_response(
@@ -79,17 +84,26 @@ class UpcomingService:
     ) -> UpcomingResponse:
         """Build final UpcomingResponse atomically under engine lock."""
         async with self._ctx.lock:
-            return self._build_locked_resp(program, inputs, durations, meta)
+            peeked = await asyncio.to_thread(
+                peek_all, self._ctx, program.id, inputs.files_by_src, meta[0]
+            )
+            return await asyncio.to_thread(
+                self._build_locked_resp,
+                program,
+                inputs,
+                (durations, peeked),
+                meta,
+            )
 
-    def _build_locked_resp(
+    def _build_proj_input(
         self,
         program: ProgramDetail,
         inputs: FetchedInputs,
-        durations: dict[str, float | None],
-        meta: tuple[int, int],
-    ) -> UpcomingResponse:
-        """Project timeline synchronously while engine lock is held."""
-        limit, probing = meta
+        dur_peeked: tuple[dict[str, float | None], dict[str, list[str]]],
+        limit: int,
+    ) -> tuple[ProjectionInput, datetime, set[tuple[str, str]]]:
+        """Construct ProjectionInput snapshot while engine lock is held."""
+        durations, peeked = dur_peeked
         now = self._ctx.clocks.now_fn()
         snap = active_snapshot(
             self._ctx.hooks.active_fn(), program.id, self._ctx.clocks.mono_fn()
@@ -97,7 +111,7 @@ class UpcomingService:
         skipped = set(self._ctx.runtime.skipped_for(program.id))
         data = ProjectionData(
             inputs.sources,
-            peek_all(self._ctx, program.id, inputs.files_by_src, limit),
+            peeked,
             durations,
             inputs.episodes_by_src,
             inputs.played_by_src,
@@ -105,9 +119,25 @@ class UpcomingService:
         rt = ProjectionRuntime(
             now, limit, skipped, snap, self._ctx.hooks.overrun_cap_sec
         )
-        current, items = project_upcoming(
-            ProjectionInput(program, self._ctx.planner.picker, data, rt)
+        return (
+            ProjectionInput(program, self._ctx.planner.picker, data, rt),
+            now,
+            skipped,
         )
+
+    def _build_locked_resp(
+        self,
+        program: ProgramDetail,
+        inputs: FetchedInputs,
+        dur_peeked: tuple[dict[str, float | None], dict[str, list[str]]],
+        meta: tuple[int, int],
+    ) -> UpcomingResponse:
+        """Project timeline synchronously while engine lock is held."""
+        limit, probing = meta
+        inp, now, skipped = self._build_proj_input(
+            program, inputs, dur_peeked, limit
+        )
+        current, items = project_upcoming(inp)
         return UpcomingResponse(
             program_id=program.id,
             program_name=program.name,
@@ -124,7 +154,8 @@ class UpcomingService:
         program = await self._ctx.db.run(self._ctx.db.get_active_program)
         files = await require_file_source(self._ctx, req.source_id)
         async with self._ctx.lock:
-            ok = self._ctx.planner.picker.move(
+            ok = await asyncio.to_thread(
+                self._ctx.planner.picker.move,
                 (program.id, req.source_id),
                 files,
                 req.file_path,
@@ -139,7 +170,8 @@ class UpcomingService:
         program = await self._ctx.db.run(self._ctx.db.get_active_program)
         files = await require_file_source(self._ctx, req.source_id)
         async with self._ctx.lock:
-            ok = self._ctx.planner.picker.remove(
+            ok = await asyncio.to_thread(
+                self._ctx.planner.picker.remove,
                 (program.id, req.source_id),
                 files,
                 req.file_path,

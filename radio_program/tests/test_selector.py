@@ -1,9 +1,15 @@
+import logging
 import random
+from pathlib import Path
 
+import pytest
+
+from app.db import Database
 from app.models import SelectionMode
+from app.models_api import VoteRequest
 from app.scheduler import SlotCandidate, SlotMatch
 from app.selector import ShuffleContext, TrackQueueManager
-from app.vote_bridge import TrackVote
+from app.vote_bridge import TrackVote, VoteDeckSync
 from tests.helpers import berlin_dt, make_slot, make_source
 
 PEEK_COUNT = 30
@@ -175,3 +181,38 @@ def test_apply_vote_live_boosts_liked_tail() -> None:
     after_hot = mgr.peek(key, files, PEEK_COUNT)
     assert after_hot[:HEAD_THREE] == before[:HEAD_THREE]
     assert after_hot.count(target_hot) > before.count(target_hot)
+
+
+async def test_vote_deck_sync_async_apply_and_pick(tmp_path: Path) -> None:
+    """VoteDeckSync offloads apply_vote and pick_next via asyncio.to_thread."""
+    db = Database(tmp_path / "sync.db")
+    picker = TrackQueueManager(rng=random.Random(SEED_VAL))
+    sync = VoteDeckSync(db, picker)
+    sync.sync_initial()
+    files = [f"s{i}.mp3" for i in range(POOL_TEN)]
+    now = berlin_dt(2026, 12, 1, 12, 0)
+    req = VoteRequest(file_path="s0.mp3", source_id="nas_default", vote=1)
+    state = db.history.upsert_vote(req, now.isoformat())
+    await sync.on_vote_applied(state, now)
+    picked = await sync.pick_next(
+        ("standardprogramm", "nas_default"), files, now
+    )
+    assert picked in files
+    assert any(
+        picker.peek(("standardprogramm", "nas_default"), files, PEEK_COUNT)
+    )
+
+
+def test_py_fallback_logs_and_ignores_votes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Custom ShuffleStrategy fallback logs vote updates cleanly."""
+    mgr = TrackQueueManager(
+        rng=random.Random(SEED_VAL),
+        strategy=_ReverseStrategy(),  # type: ignore[arg-type]
+    )
+    caplog.set_level(logging.DEBUG, logger="app.selector")
+    vote = TrackVote("a.mp3", 1)
+    mgr.set_votes([vote])
+    mgr.apply_vote(vote)
+    assert "ShuffleStrategy" in caplog.text

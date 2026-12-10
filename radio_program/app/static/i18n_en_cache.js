@@ -4,6 +4,7 @@ export const EN_CACHE = {
     "Automatically downloads unplayed episodes matching this selection.",
   precache_badge: "Offline cache",
   precache_now: "Download now",
+  precache_started: "Background download started…",
   precache_done: "{downloaded} downloaded · {cached} already cached",
   precache_failed_suffix: " · {failed} failed",
   podcast_cache_section: "Podcast Cache",

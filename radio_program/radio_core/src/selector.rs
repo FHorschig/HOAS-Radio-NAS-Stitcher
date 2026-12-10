@@ -50,22 +50,15 @@ impl QueueState {
             .unwrap_or(false)
     }
 
-    fn ensure_length(
-        &mut self,
-        key: &DeckKey,
-        files: &[String],
-        count: usize,
-        now: DateTime<Utc>,
-    ) -> Vec<String> {
+    fn reconcile_queue_files(&mut self, key: &DeckKey, files: &[String], queue: &mut Vec<String>) {
+        let same_known = self.known_files.get(key).is_some_and(|prev| {
+            prev.len() == files.len() && files.iter().all(|f| prev.contains(f.as_str()))
+        });
+        if same_known {
+            return;
+        }
         let valid: HashSet<&str> = files.iter().map(|s| s.as_str()).collect();
-        let mut queue: Vec<String> = self
-            .queues
-            .remove(key)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| valid.contains(f.as_str()))
-            .collect();
-
+        queue.retain(|f| valid.contains(f.as_str()));
         if let Some(prev_known) = self.known_files.get(key) {
             if !queue.is_empty() {
                 let mut added: Vec<String> = files
@@ -84,6 +77,11 @@ impl QueueState {
         }
         self.known_files
             .insert(key.clone(), files.iter().cloned().collect());
+    }
+
+    fn ensure_length(&mut self, key: &DeckKey, files: &[String], count: usize, now: DateTime<Utc>) {
+        let mut queue = self.queues.remove(key).unwrap_or_default();
+        self.reconcile_queue_files(key, files, &mut queue);
 
         let mut disliked_deck = self.disliked_decks.remove(key).unwrap_or_default();
         while queue.len() < count {
@@ -105,8 +103,7 @@ impl QueueState {
             queue.extend(bag);
         }
         self.disliked_decks.insert(key.clone(), disliked_deck);
-        self.queues.insert(key.clone(), queue.clone());
-        queue
+        self.queues.insert(key.clone(), queue);
     }
 
     fn find_matching_index(queue: &[String], file_path: &str, preferred: usize) -> Option<usize> {
@@ -250,15 +247,17 @@ impl TrackQueueManager {
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
         let need = from_index.max(to_index) as usize + 2;
-        let mut queue = guard.ensure_length(&key, &files, need, Utc::now());
-        let Some(actual) = QueueState::find_matching_index(&queue, &file_path, from_index as usize)
+        guard.ensure_length(&key, &files, need, Utc::now());
+        let Some(queue) = guard.queues.get_mut(&key) else {
+            return false;
+        };
+        let Some(actual) = QueueState::find_matching_index(queue, &file_path, from_index as usize)
         else {
             return false;
         };
         let item = queue.remove(actual);
         let target = (to_index as usize).min(queue.len());
         queue.insert(target, item);
-        guard.queues.insert(key, queue);
         true
     }
 
@@ -275,13 +274,15 @@ impl TrackQueueManager {
         }
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
-        let mut queue = guard.ensure_length(&key, &files, deck_index as usize + 1, Utc::now());
-        let Some(actual) = QueueState::find_matching_index(&queue, &file_path, deck_index as usize)
+        guard.ensure_length(&key, &files, deck_index as usize + 1, Utc::now());
+        let Some(queue) = guard.queues.get_mut(&key) else {
+            return false;
+        };
+        let Some(actual) = QueueState::find_matching_index(queue, &file_path, deck_index as usize)
         else {
             return false;
         };
         queue.remove(actual);
-        guard.queues.insert(key, queue);
         true
     }
 
@@ -377,8 +378,12 @@ impl TrackQueueManager {
         }
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
-        let queue = guard.ensure_length(&key, &files, count as usize, now);
-        queue.into_iter().take(count as usize).collect()
+        guard.ensure_length(&key, &files, count as usize, now);
+        guard
+            .queues
+            .get(&key)
+            .map(|q| q.iter().take(count as usize).cloned().collect())
+            .unwrap_or_default()
     }
 
     fn pick_next_at_inner(
@@ -393,12 +398,14 @@ impl TrackQueueManager {
         }
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
-        let mut queue = guard.ensure_length(&key, &files, 1, now);
-        if queue.is_empty() {
-            return None;
-        }
-        let chosen = queue.remove(0);
-        guard.queues.insert(key.clone(), queue);
+        guard.ensure_length(&key, &files, 1, now);
+        let chosen = {
+            let queue = guard.queues.get_mut(&key)?;
+            if queue.is_empty() {
+                return None;
+            }
+            queue.remove(0)
+        };
         guard.last_track.insert(key, chosen.clone());
         Some(chosen)
     }

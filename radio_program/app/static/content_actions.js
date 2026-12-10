@@ -68,15 +68,8 @@ export function buildContentActions(ctx) {
     },
     precacheContent: (item) =>
       runAction(async () => {
-        const res = await api.precacheContent(item.id);
-        let msg = t("precache_done", {
-          downloaded: res.downloaded_count,
-          cached: res.cached_count,
-        });
-        if (res.failed_count > 0) {
-          msg += t("precache_failed_suffix", { failed: res.failed_count });
-        }
-        ctx.notify?.(msg);
+        await api.precacheContent(item.id);
+        ctx.notify?.(t("precache_started"));
       }),
   };
 }
