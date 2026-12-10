@@ -1,9 +1,9 @@
 {
-  "versionCode": 22,
-  "versionName": "1.5.0",
-  "apkFile": "RadioProgram-v1.5.0-debug.apk",
-  "sha256": "32607f97be247dc8a8ab1b7e85a4e4b10cf3d06ef5524918d7f41a54547a2d68",
-  "sizeBytes": 35696149,
-  "commit": "6d4d90a",
-  "notes": "Podcast episode pre-caching in selected content windows, local cached playback, ClearPodcastCacheActivity with preselected selective deletion, and auto-delete played episodes toggle."
+  "versionCode": 23,
+  "versionName": "1.5.1",
+  "apkFile": "RadioProgram-v1.5.1-debug.apk",
+  "sha256": "0d599fbe92e9eda163269db341ed1fe85c801c91f5fa0ed6af2f63581f49a043",
+  "sizeBytes": 42579921,
+  "commit": "a683e22",
+  "notes": "R2 backlog fixes: fast weighted shuffle & neutral rebalance, cross-program played GUID filter, pre-cache caps & 30m periodic sync (metered skip), immediate auto-delete & catch-up sweep, persistent ClearPodcastCacheActivity selection, and Settings cache refresh."
 }
