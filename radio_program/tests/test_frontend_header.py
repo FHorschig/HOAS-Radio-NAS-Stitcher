@@ -35,11 +35,14 @@ def test_icons_module_exports() -> None:
 
 
 def test_header_controls_and_translations() -> None:
-    """Assert header.js and Web UI i18n wire icons and flag switch."""
+    """Assert header Cast/Lang controls and active-card Listen placement."""
     header_js = (STATIC / "header.js").read_text(encoding="utf-8")
+    progs_js = (STATIC / "programs_view.js").read_text(encoding="utf-8")
     assert '"./icons.js"' in header_js
     assert 'role: "switch"' in header_js
-    assert "pauseIcon()" in header_js and "playIcon()" in header_js
+    assert "pauseIcon()" not in header_js and "playIcon()" not in header_js
+    assert "pauseIcon()" in progs_js and "playIcon()" in progs_js
+    assert "actions.toggleListen" in progs_js
     assert "castIcon(casting)" in header_js and "flagIcon(lang)" in header_js
     assert "queueIcon()" in header_js
     assert "program-pill" not in header_js and "settingsIcon()" not in header_js
@@ -244,3 +247,27 @@ def test_android_podcast_cache_and_activity_parity() -> None:
     assert strings_kt.count("precacheEpisodesLabel =") == EXPECTED_LANG_COUNT
     assert strings_kt.count("autoDeletePlayedLabel =") == EXPECTED_LANG_COUNT
     assert strings_kt.count("clearCacheBtn =") == EXPECTED_LANG_COUNT
+
+
+def test_slot_list_time_picker_and_hourly_until_ui() -> None:
+    """Assert Web sorted slot list, time pickers, and Android parity."""
+    for removed in ("timeline.js", "timeline_layout.js", "timeline_drag.js"):
+        assert not (STATIC / removed).exists()
+    slot_list_js = (STATIC / "slot_list.js").read_text(encoding="utf-8")
+    slot_time_js = (STATIC / "slot_time.js").read_text(encoding="utf-8")
+    css = (STATIC / "styles.css").read_text(encoding="utf-8")
+    assert "sortSlotsWithIndex" in slot_list_js
+    assert 'type: "time"' in slot_time_js
+    assert ".timeline-canvas" not in css and ".slot-list-panel" in css
+    for lang in ("i18n_de.js", "i18n_en.js"):
+        txt = (STATIC / lang).read_text(encoding="utf-8")
+        for key in ("no_slots_hint:", "slot_until_invalid:", "clear_time:"):
+            assert key in txt
+    ui_dir = STRINGS_KT.parent.parent / "ui"
+    assert (ui_dir / "TimePickerField.kt").is_file()
+    ed_kt = (ui_dir / "ProgramEditorScreen.kt").read_text(encoding="utf-8")
+    assert "sortSlotInputsByStart" in ed_kt and "repeatUntilMinute" in ed_kt
+    assert (
+        STRINGS_KT.read_text(encoding="utf-8").count("slotUntilInvalid =")
+        == EXPECTED_LANG_COUNT
+    )

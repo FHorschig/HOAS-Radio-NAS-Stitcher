@@ -6,8 +6,26 @@ from app.engine_controller import ClockPair, ControllerDeps, PlaybackController
 from app.engine_history import HistoryRecorder
 from app.engine_mixer import PcmMixer
 from app.engine_resolve import PlaybackPlanner
-from app.engine_state import EngineDeps
+from app.engine_state import EngineConfig, EngineDeps
+from app.models import StreamState
 from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
+
+STARTUP_GRACE_RATIO = 0.25
+
+
+def should_hold_startup_silence(
+    state: StreamState,
+    has_audio: bool,
+    elapsed: float,
+    cfg: EngineConfig,
+) -> bool:
+    """Return True when pump should hold leading cold-start silence."""
+    if has_audio or state != "starting":
+        return False
+    cap = min(
+        cfg.startup_silence_grace_sec, cfg.watchdog_sec * STARTUP_GRACE_RATIO
+    )
+    return elapsed < cap
 
 
 def ensure_bg_task(

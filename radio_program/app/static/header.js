@@ -1,6 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { formatError, formatNote, getLang, t } from "./i18n.js";
-import { castIcon, flagIcon, pauseIcon, playIcon, queueIcon } from "./icons.js";
+import { castIcon, flagIcon, queueIcon } from "./icons.js";
 
 export function renderHeader(root, state, actions) {
   clearEl(root);
@@ -154,19 +154,6 @@ function isCastingActive(state) {
   return Boolean(state.castData?.devices?.some((dev) => dev.is_casting_us));
 }
 
-function renderListenBtn(state, actions) {
-  const label = state.listening ? t("pause_listen") : t("listen");
-  return el("button", {
-    className: state.listening
-      ? "header-icon-btn btn-active"
-      : "header-icon-btn",
-    title: label,
-    "aria-label": label,
-    "aria-pressed": String(Boolean(state.listening)),
-    onClick: actions.toggleListen,
-  }, [state.listening ? pauseIcon() : playIcon()]);
-}
-
 function renderCastBtn(state, actions) {
   const casting = isCastingActive(state);
   const castCls = casting
@@ -200,7 +187,6 @@ function renderLangBtn(actions) {
 
 function renderRight(state, actions) {
   return el("div", { className: "header-right" }, [
-    renderListenBtn(state, actions),
     renderCastBtn(state, actions),
     renderLangBtn(actions),
   ]);

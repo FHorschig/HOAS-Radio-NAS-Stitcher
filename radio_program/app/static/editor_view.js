@@ -2,7 +2,7 @@ import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { defaultSourceFilter } from "./source_filter.js";
 import { buildSourceOrderList } from "./source_order_list.js";
-import { renderTimeline } from "./timeline.js";
+import { renderSlotList } from "./slot_list.js";
 import { isEditorDirty, syncEditorDirtyUi } from "./unsaved.js";
 
 export function renderEditorView(root, state, actions) {
@@ -28,29 +28,29 @@ export function renderEditorView(root, state, actions) {
     text: t("save"),
     onClick: actions.saveProgram,
   });
-  const timelineBox = el("section", { className: "timeline-panel" });
+  const slotBox = el("section", { className: "slot-list-panel" });
   const syncSaveState = () => {
     saveBtn.disabled = !prog.name?.trim() || !prog.source_ids?.length;
     syncEditorDirtyUi(state);
   };
   const onSourcesChanged = () => {
     syncSaveState();
-    syncProgramDefaults(prog, state.sources, timelineBox);
+    syncProgramDefaults(prog, state.sources, slotBox);
   };
   syncSaveState();
   root.appendChild(buildTopToolbar(actions, dirtyBadge, saveBtn));
   root.appendChild(
     buildSettingsForm(prog, state, actions, syncSaveState, onSourcesChanged)
   );
-  root.appendChild(timelineBox);
-  renderEditorTimeline(timelineBox, prog, state, actions);
+  root.appendChild(slotBox);
+  renderEditorSlots(slotBox, prog, state, actions);
 }
 
-function syncProgramDefaults(prog, sources, timelineBox) {
+function syncProgramDefaults(prog, sources, slotBox) {
   const first = prog.source_ids[0] || "";
   prog.default_source_id = first;
   prog.fallback_source_id = prog.source_ids[1] || first;
-  const pill = timelineBox.querySelector(".default-pill");
+  const pill = slotBox.querySelector(".default-pill");
   if (pill) {
     const defSrc = sources.find((s) => s.id === first);
     pill.textContent = t("default_lane", {
@@ -59,17 +59,16 @@ function syncProgramDefaults(prog, sources, timelineBox) {
   }
 }
 
-function renderEditorTimeline(timelineBox, prog, state, actions) {
+function renderEditorSlots(slotBox, prog, state, actions) {
   const defId = prog.source_ids[0] || prog.default_source_id;
   const defSrc = state.sources.find((s) => s.id === defId);
-  renderTimeline(timelineBox, {
+  renderSlotList(slotBox, {
     slots: prog.slots,
-    detailed: state.timelineDetailed,
+    sources: state.sources,
     defaultSourceName: defSrc ? defSrc.name : defId,
-    onZoom: actions.setTimelineZoom,
     onCreateSlot: actions.createSlotAt,
     onSelectSlot: actions.openSlotModal,
-    onUpdateSlotTime: actions.updateSlotTime,
+    onDeleteSlot: actions.deleteSlot,
   });
 }
 

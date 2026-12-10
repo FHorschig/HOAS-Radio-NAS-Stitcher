@@ -1,5 +1,6 @@
 import random
 
+from app.projector_time import next_slot_start
 from app.scheduler import (
     EpisodeInfo,
     SlotCandidate,
@@ -9,18 +10,26 @@ from app.scheduler import (
     select_slot_candidate,
     should_record_played,
 )
-from tests.helpers import berlin_dt, make_slot, make_source
+from tests.helpers import berlin_dt, make_hourly_slot, make_slot, make_source
 
 KNOWN_DURATION = 90.0
 BEFORE_THIRD = 29.0
 AT_THIRD = 30.0
 BEFORE_FALLBACK = 29.0
 AT_FALLBACK = 30.0
+MIN_7_55 = 7 * 60 + 55
 MIN_8_00 = 8 * 60
+MIN_8_05 = 8 * 60 + 5
 MIN_8_30 = 8 * 60 + 30
+MIN_10_55 = 10 * 60 + 55
 MIN_0_00 = 0
 MIN_0_10 = 10
 EXPECTED_TWO = 2
+EXPECTED_YEAR = 2026
+EXPECTED_MONTH = 3
+EXPECTED_DAY_NEXT = 3
+EXPECTED_HOUR_7 = 7
+EXPECTED_MIN_55 = 55
 
 
 def test_daily_precedence_over_repeat_hourly() -> None:
@@ -42,6 +51,25 @@ def test_repeat_hourly_matches_every_hour_and_skips_completed() -> None:
     skipped = {m09[0].instance_key}
     assert active_slot_matches([hourly], now_09, skipped) == []
     assert len(active_slot_matches([hourly], now_10, skipped)) == 1
+
+
+def test_hourly_repeat_until_and_next_slot_start() -> None:
+    """Hourly slot respects repeat_until_minute across hour boundaries."""
+    slot = make_hourly_slot("cross", MIN_7_55, MIN_8_05, ["s1"], MIN_10_55)
+    assert matching_slots([slot], berlin_dt(2026, 3, 2, 6, 58)) == []
+    assert len(matching_slots([slot], berlin_dt(2026, 3, 2, 7, 58))) == 1
+    assert len(matching_slots([slot], berlin_dt(2026, 3, 2, 8, 2))) == 1
+    assert len(matching_slots([slot], berlin_dt(2026, 3, 2, 11, 2))) == 1
+    assert matching_slots([slot], berlin_dt(2026, 3, 2, 11, 5)) == []
+    assert matching_slots([slot], berlin_dt(2026, 3, 2, 11, 58)) == []
+    nxt = next_slot_start(slot, berlin_dt(2026, 3, 2, 10, 56), set())
+    assert nxt == berlin_dt(
+        EXPECTED_YEAR,
+        EXPECTED_MONTH,
+        EXPECTED_DAY_NEXT,
+        EXPECTED_HOUR_7,
+        EXPECTED_MIN_55,
+    )
 
 
 def test_podcast_filters_and_ordering() -> None:

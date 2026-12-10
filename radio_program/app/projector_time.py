@@ -5,7 +5,6 @@ from app.scheduler import SlotMatch
 
 SLOT_HORIZON_DAYS = 7
 MINUTES_PER_HOUR = 60
-HOURS_PER_DAY = 24
 
 
 def slot_precedence_key(slot: ProgramSlot) -> tuple[int, int, str]:
@@ -20,9 +19,10 @@ def _find_hour_on_day(
     skipped: set[tuple[str, str]],
 ) -> datetime | None:
     """Find earliest non-skipped hourly occurrence on day strictly > after."""
-    start_h = after.hour if day == after.date() else 0
-    minute = slot.start_minute % MINUTES_PER_HOUR
-    for hour in range(start_h, HOURS_PER_DAY):
+    until = slot.repeat_until_minute
+    last_min = min(1439, until if until is not None else 1439)
+    for minute_val in range(slot.start_minute, last_min + 1, MINUTES_PER_HOUR):
+        hour, minute = divmod(minute_val, MINUTES_PER_HOUR)
         cand = datetime(
             day.year, day.month, day.day, hour, minute, tzinfo=after.tzinfo
         )

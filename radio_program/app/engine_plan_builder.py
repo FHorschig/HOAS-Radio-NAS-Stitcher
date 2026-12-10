@@ -133,7 +133,7 @@ class TrackPlanBuilder:
         if picked is None:
             return None, ("folder_empty", source.path or "")
         full = self._resolver.resolve_file_path(picked)
-        dur = await self._resolver.probe_file_duration(picked)
+        dur = await self._resolver.metadata.get_cached(picked)
         det = TrackDetails(
             file_path=picked,
             slot_match=slot_match,

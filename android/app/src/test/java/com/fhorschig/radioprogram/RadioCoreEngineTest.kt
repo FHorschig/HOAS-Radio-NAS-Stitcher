@@ -22,6 +22,7 @@ import uniffi.radio_core.SelectionMode
 import uniffi.radio_core.SourceInput
 import uniffi.radio_core.SourceType
 import uniffi.radio_core.filterMusicFiles
+import uniffi.radio_core.matchingSlots
 import java.io.File
 
 class RadioCoreEngineTest {
@@ -76,6 +77,7 @@ class RadioCoreEngineTest {
                             startMinute = 480,
                             endMinute = 495,
                             repeatHourly = false,
+                            repeatUntilMinute = null,
                             weekdays = listOf(0, 1, 2, 3, 4),
                             endOnEpisodeConclude = true,
                             sortOrder = 0,
@@ -701,6 +703,44 @@ class RadioCoreEngineTest {
             val afterLike = picker.peekAt("p2", src.id, qFiles, 30u, t0)
             assertEquals(afterDis.take(3), afterLike.take(3))
             assertTrue(afterLike.count { it == likeTarget } > afterDis.count { it == likeTarget })
+        } finally {
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun hourlySlotRepeatUntilPersistsAndStopsAfterCutoff() {
+        val dbFile = File.createTempFile("radiocore-until-", ".db")
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 7u)
+            val updated = core.updateProgram(
+                "standardprogramm",
+                ProgramUpdateInput(
+                    name = "Standardprogramm",
+                    sourceIds = listOf("br3_live"),
+                    crossfadeMs = 500,
+                    slots = listOf(
+                        ProgramSlotInput(
+                            id = null,
+                            name = "Hourly Crossing",
+                            enabled = true,
+                            selectionMode = SelectionMode.QUEUE,
+                            startMinute = 7 * 60 + 55,
+                            endMinute = 8 * 60 + 5,
+                            repeatHourly = true,
+                            repeatUntilMinute = 10 * 60 + 55,
+                            weekdays = listOf(0),
+                            endOnEpisodeConclude = true,
+                            sortOrder = 0,
+                            sourceIds = listOf("br3_live"),
+                        )
+                    ),
+                ),
+            )
+            assertEquals(10 * 60 + 55, updated.slots[0].repeatUntilMinute)
+            assertEquals(1, matchingSlots(updated.slots, "2026-03-02T11:02:00+01:00").size)
+            assertTrue(matchingSlots(updated.slots, "2026-03-02T11:05:00+01:00").isEmpty())
+            assertTrue(matchingSlots(updated.slots, "2026-03-02T11:58:00+01:00").isEmpty())
         } finally {
             dbFile.delete()
         }

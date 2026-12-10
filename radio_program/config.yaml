@@ -1,6 +1,6 @@
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.4.1"
+version: "0.5.0"
 slug: "radio_program"
 init: true
 arch:

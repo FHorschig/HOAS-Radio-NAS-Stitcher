@@ -5,12 +5,20 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from app.content_helpers import history_source_id
 from app.engine_encoder import OutputEncoder
 from app.engine_mixer import PcmMixer
-from app.engine_state import EngineDeps, EngineOptions
-from app.engine_status import LiveStatusInput, fetch_live_status
-from app.engine_wiring import build_controller, build_upcoming, ensure_bg_task
+from app.engine_state import EngineConfig, EngineDeps, EngineOptions
+from app.engine_status import (
+    LiveStatusInput,
+    active_podcast_key_for,
+    fetch_live_status,
+)
+from app.engine_wiring import (
+    build_controller,
+    build_upcoming,
+    ensure_bg_task,
+    should_hold_startup_silence,
+)
 from app.models_api import StatusResponse
 from app.models_cache import PodcastCacheKey
 from app.proc_utils import cancel_task
@@ -60,6 +68,16 @@ class StreamEngine:
         finally:
             self._release_client(queue)
 
+    async def prewarm(self) -> None:
+        """Wake input worker and encoder ahead of Cast connection."""
+        await self._on_listener_added()
+        self._arm_idle_if_empty()
+
+    def _arm_idle_if_empty(self) -> None:
+        """Arm idle shutdown timer when no HTTP listener is attached."""
+        if self._encoder.listener_count == 0 and self._tasks.idle is None:
+            self._tasks.idle = asyncio.create_task(self._idle_shutdown())
+
     async def _acquire_client(self) -> asyncio.Queue[bytes]:
         """Register listener queue and start engine on 0 -> 1 transition."""
         queue = self._encoder.register_client()
@@ -69,8 +87,7 @@ class StreamEngine:
     def _release_client(self, queue: asyncio.Queue[bytes]) -> None:
         """Unregister listener queue and arm idle timer when at 0."""
         self._encoder.unregister_client(queue)
-        if self._encoder.listener_count == 0 and self._tasks.idle is None:
-            self._tasks.idle = asyncio.create_task(self._idle_shutdown())
+        self._arm_idle_if_empty()
 
     async def _on_listener_added(self) -> None:
         """Cancel idle shutdown and start the PCM pump on 0 -> 1 listeners."""
@@ -143,11 +160,28 @@ class StreamEngine:
 
     async def _pump_loop(self) -> None:
         """Master lock-free 100 ms PCM clock with >0.5 s drift clamp."""
-        next_tick = self._deps.options.mono_fn()
+        cfg = self._deps.options.config
+        started_at = self._deps.options.mono_fn()
+        next_tick = started_at
         while True:
-            worker = self._ctrl.active.worker if self._ctrl.active else None
-            await self._encoder.write_pcm(self._mixer.next_tick(worker))
+            await self._write_pump_tick(started_at, cfg)
             next_tick = await self._sleep_next_tick(next_tick)
+
+    async def _write_pump_tick(
+        self, started_at: float, cfg: EngineConfig
+    ) -> None:
+        """Mix one PCM chunk or hold silence during cold-start grace."""
+        worker = self._ctrl.active.worker if self._ctrl.active else None
+        has_audio = (
+            worker is not None and worker.has_pcm
+        ) or self._mixer.crossfade is not None
+        elapsed = self._deps.options.mono_fn() - started_at
+        if should_hold_startup_silence(
+            self._ctrl.state, has_audio, elapsed, cfg
+        ):
+            return
+        self._encoder.set_preroll_enabled(has_audio)
+        await self._encoder.write_pcm(self._mixer.next_tick(worker))
 
     async def _sleep_next_tick(self, next_tick: float) -> float:
         """Advance monotonic clock by tick_sec, clamping drift > 0.5 s."""
@@ -164,16 +198,19 @@ class StreamEngine:
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""
         async with self._tasks.lock:
+            self._encoder.clear_preroll()
             await self._ctrl.skip_slot()
 
     async def skip_song(self) -> None:
         """Skip currently playing local NAS song to next shuffled track."""
         async with self._tasks.lock:
+            self._encoder.clear_preroll()
             await self._ctrl.skip_song()
 
     async def on_program_changed(self) -> None:
         """Immediately crossfade live stream when active program changes."""
         async with self._tasks.lock:
+            self._encoder.clear_preroll()
             self._ctrl.runtime.reset_for_program_switch()
             self._ctrl.planner.picker.clear_all_slot_choices()
             if (
@@ -197,16 +234,7 @@ class StreamEngine:
 
     def active_podcast_key(self) -> PodcastCacheKey | None:
         """Return active podcast cache key while playing, else None."""
-        active = self._ctrl.active
-        if active is None or active.plan.source.type != "podcast":
-            return None
-        ep = active.plan.details.episode
-        if ep is None:
-            return None
-        return PodcastCacheKey(
-            source_id=history_source_id(active.plan.source),
-            episode_guid=ep.guid,
-        )
+        return active_podcast_key_for(self._ctrl.active)
 
     async def get_status(self) -> StatusResponse:
         """Return complete live StatusResponse for GET /api/status."""

@@ -194,12 +194,16 @@ async def test_ingress_programs_votes_and_cast(tmp_path: Path) -> None:
                 json={"program_id": pid, "file_path": "song.mp3", "vote": 1},
             )
             assert vote.status_code == HTTP_OK
+            pre_spawns = len(spawns)
             play = await client.post(
                 "/api/cast/play", json={"device_id": "nest1"}
             )
             assert (
-                play.status_code == HTTP_OK and backend.played[0][0] == "nest1"
+                play.status_code == HTTP_OK
+                and backend.played[0][0] == "nest1"
+                and len(spawns) > pre_spawns
             )
+            await svc.engine.shutdown()
 
 
 async def test_ingress_sources_test_and_delete_guard(tmp_path: Path) -> None:

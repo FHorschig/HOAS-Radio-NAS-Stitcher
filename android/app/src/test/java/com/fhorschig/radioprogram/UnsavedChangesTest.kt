@@ -1,12 +1,15 @@
 package com.fhorschig.radioprogram
 
+import com.fhorschig.radioprogram.ui.clampPickerMinutes
 import com.fhorschig.radioprogram.ui.isContentDraftDirty
 import com.fhorschig.radioprogram.ui.isNewProgramDraftDirty
 import com.fhorschig.radioprogram.ui.isProgramEditorDirty
 import com.fhorschig.radioprogram.ui.isSettingsDirty
 import com.fhorschig.radioprogram.ui.isSlotDraftDirty
 import com.fhorschig.radioprogram.ui.isSourceDraftDirty
+import com.fhorschig.radioprogram.ui.sortSlotInputsByStart
 import com.fhorschig.radioprogram.ui.toSlotInput
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,14 +29,19 @@ class UnsavedChangesTest {
         id: String = "slot-1",
         name: String = "News",
         weekdays: List<Int> = listOf(0, 1, 2, 3, 4),
+        startMinute: Int = 480,
+        endMinute: Int = 495,
+        repeatHourly: Boolean = false,
+        repeatUntilMinute: Int? = null,
     ): ProgramSlot = ProgramSlot(
         id = id,
         name = name,
         enabled = true,
         selectionMode = SelectionMode.QUEUE,
-        startMinute = 480,
-        endMinute = 495,
-        repeatHourly = false,
+        startMinute = startMinute,
+        endMinute = endMinute,
+        repeatHourly = repeatHourly,
+        repeatUntilMinute = repeatUntilMinute,
         weekdays = weekdays,
         endOnEpisodeConclude = true,
         sortOrder = 0,
@@ -244,5 +252,56 @@ class UnsavedChangesTest {
         assertFalse(isSettingsDirty(saved, " 500 ", "250 "))
         assertTrue(isSettingsDirty(saved, "800", "250"))
         assertTrue(isSettingsDirty(saved, "500", "0"))
+    }
+
+    @Test
+    fun sortSlotInputsClampPickerAndRepeatUntilDirtyWorkCorrectly() {
+        val late = mkSlot(id = "s-late", name = "Evening", startMinute = 1200, endMinute = 1230).toSlotInput()
+        val earlyB = mkSlot(id = "s-b", name = "Beta", startMinute = 480, endMinute = 500).toSlotInput()
+        val earlyA = mkSlot(id = "s-a", name = "Alpha", startMinute = 480, endMinute = 495).toSlotInput()
+        val sorted = sortSlotInputsByStart(listOf(late, earlyB, earlyA))
+        assertEquals(listOf("Alpha", "Beta", "Evening"), sorted.map { it.name })
+
+        assertEquals(0 to 0, clampPickerMinutes(-5))
+        assertEquals(23 to 59, clampPickerMinutes(1440))
+
+        val hourlyInit = mkSlot(
+            id = "h1",
+            name = "Hourly",
+            startMinute = 480,
+            endMinute = 490,
+            repeatHourly = true,
+            repeatUntilMinute = 1080,
+        ).toSlotInput()
+        assertFalse(
+            isSlotDraftDirty(
+                initial = hourlyInit,
+                name = "Hourly",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:10",
+                repeatHourly = true,
+                repeatUntilText = "18:00",
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+        assertTrue(
+            isSlotDraftDirty(
+                initial = hourlyInit,
+                name = "Hourly",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:10",
+                repeatHourly = true,
+                repeatUntilText = "",
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
     }
 }

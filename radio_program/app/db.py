@@ -43,6 +43,7 @@ def _apply_schema(conn: sqlite3.Connection, now: str) -> None:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.executescript(db_schema.SCHEMA_SQL)
     db_sources.migrate_source_content_columns(conn)
+    db_queries.migrate_slot_repeat_until(conn)
     db_votes.migrate_song_votes_global(conn)
     db_programs.bootstrap_schema(conn, now)
 

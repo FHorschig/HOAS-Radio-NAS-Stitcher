@@ -14,7 +14,6 @@ export function createInitialState() {
     settingsError: "",
     podcastCache: null,
     currentHash: "",
-    timelineDetailed: false,
     status: null,
     listening: false,
     castOpen: false,

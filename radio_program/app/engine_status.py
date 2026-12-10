@@ -1,10 +1,12 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.content_helpers import history_source_id
 from app.engine_state import ActivePlayback, EngineDeps
 from app.engine_transitions import RuntimeFeedback
 from app.models import Language, ProgramDetail, StreamState
 from app.models_api import StatusResponse
+from app.models_cache import PodcastCacheKey
 from app.vote_bridge import TrackVote
 
 
@@ -146,4 +148,19 @@ async def _current_vote(
         deps.db.history.get_vote_state,
         active.plan.details.file_path,
         now_iso,
+    )
+
+
+def active_podcast_key_for(
+    active: ActivePlayback | None,
+) -> PodcastCacheKey | None:
+    """Extract PodcastCacheKey for active podcast playback, else None."""
+    if active is None or active.plan.source.type != "podcast":
+        return None
+    ep = active.plan.details.episode
+    if ep is None:
+        return None
+    return PodcastCacheKey(
+        source_id=history_source_id(active.plan.source),
+        episode_guid=ep.guid,
     )

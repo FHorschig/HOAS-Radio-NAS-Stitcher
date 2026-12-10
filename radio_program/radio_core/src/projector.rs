@@ -318,6 +318,7 @@ mod tests {
             start_minute: start,
             end_minute: end,
             repeat_hourly: hourly,
+            repeat_until_minute: None,
             weekdays: vec![0, 1, 2, 3, 4, 5, 6],
             end_on_episode_conclude: true,
             sort_order: 0,

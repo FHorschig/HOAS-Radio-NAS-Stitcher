@@ -33,17 +33,21 @@ class HistoryRecorder:
         self._radio_flush_sec = radio_flush_sec
 
     async def on_playback_started(self, active: ActivePlayback) -> None:
-        """Start radio history row or async podcast duration probe."""
+        """Start radio history row or async missing duration probe."""
         src = active.plan.source
         if src.type == "radio":
             await self._start_radio_row(active)
             return
         if src.type == "podcast":
             active.trackers.last_progress_flush = self._mono()
-            if active.trackers.duration_sec is None:
-                active.trackers.probe_task = asyncio.create_task(
-                    self._probe_podcast_duration(active)
-                )
+        self._maybe_start_probe(active)
+
+    def _maybe_start_probe(self, active: ActivePlayback) -> None:
+        """Launch non-blocking background duration probe when unknown."""
+        if active.trackers.duration_sec is None:
+            active.trackers.probe_task = asyncio.create_task(
+                self._probe_duration(active)
+            )
 
     async def _start_radio_row(self, active: ActivePlayback) -> None:
         """Insert initial radio_history row and record flush timestamp."""
@@ -55,17 +59,26 @@ class HistoryRecorder:
         active.trackers.radio_row_id = row_id
         active.trackers.last_radio_flush = self._mono()
 
-    async def _probe_podcast_duration(self, active: ActivePlayback) -> None:
-        """Probe podcast episode duration asynchronously without blocking."""
+    async def _probe_duration(self, active: ActivePlayback) -> None:
+        """Probe missing file/podcast duration asynchronously."""
         try:
-            dur = await self._resolver.probe_http_duration(
-                active.plan.media_target,
-                timeout_sec=5.0,
-            )
+            dur = await self._run_probe(active)
             if dur is not None and active.trackers.duration_sec is None:
                 active.trackers.duration_sec = dur
         except OSError as exc:
-            LOGGER.debug("Podcast ffprobe failed: %s", exc)
+            LOGGER.debug("Duration ffprobe failed: %s", exc)
+
+    async def _run_probe(self, active: ActivePlayback) -> float | None:
+        """Run file or HTTP ffprobe according to active source type."""
+        if active.plan.source.type == "file":
+            rel = active.plan.details.file_path
+            return (
+                await self._resolver.probe_file_duration(rel) if rel else None
+            )
+        return await self._resolver.probe_http_duration(
+            active.plan.media_target,
+            timeout_sec=5.0,
+        )
 
     async def on_tick(self, active: ActivePlayback) -> None:
         """Flush radio heartbeats, podcast progress, and completion rules."""

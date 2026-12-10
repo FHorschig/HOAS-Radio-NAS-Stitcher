@@ -13,6 +13,20 @@ from app.proc_utils import (
 LOGGER = logging.getLogger(__name__)
 FANOUT_READ_BYTES = 4096
 CLIENT_QUEUE_MAX = 64
+PREROLL_MAX_BYTES = 49152
+MPEG_SYNC_BYTE = 0xFF
+MPEG_SYNC_MASK = 0xE0
+
+
+def extract_mp3_preroll(buf: bytes | bytearray) -> bytes:
+    """Slice buffered MP3 bytes starting at the first MPEG frame sync."""
+    limit = len(buf) - 1
+    for idx in range(limit):
+        if buf[idx] == MPEG_SYNC_BYTE and (
+            (buf[idx + 1] & MPEG_SYNC_MASK) == MPEG_SYNC_MASK
+        ):
+            return bytes(buf[idx:])
+    return b""
 
 
 def _drop_oldest(queue: asyncio.Queue[bytes]) -> None:
@@ -42,15 +56,39 @@ class OutputEncoder:
         self._proc: AsyncProcess | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._clients: set[asyncio.Queue[bytes]] = set()
+        self._preroll = bytearray()
+        self._preroll_enabled = False
 
     @property
     def listener_count(self) -> int:
         """Return number of connected HTTP stream listeners."""
         return len(self._clients)
 
+    def set_preroll_enabled(self, enabled: bool) -> None:
+        """Enable or disable recording real-audio pre-roll chunks."""
+        self._preroll_enabled = enabled
+
+    def clear_preroll(self) -> None:
+        """Clear buffered pre-roll MP3 bytes (e.g. on skip/switch)."""
+        self._preroll.clear()
+
+    def _append_preroll(self, chunk: bytes) -> None:
+        """Append MP3 chunk to bounded pre-roll ring buffer."""
+        self._preroll.extend(chunk)
+        excess = len(self._preroll) - PREROLL_MAX_BYTES
+        if excess > 0:
+            del self._preroll[:excess]
+
+    def _seed_preroll(self, queue: asyncio.Queue[bytes]) -> None:
+        """Push synced pre-roll MP3 frames to a newly registered listener."""
+        synced = extract_mp3_preroll(self._preroll)
+        for pos in range(0, len(synced), FANOUT_READ_BYTES):
+            _push_nonblocking(queue, synced[pos : pos + FANOUT_READ_BYTES])
+
     def register_client(self) -> asyncio.Queue[bytes]:
-        """Register and return a bounded MP3 queue for a new listener."""
+        """Register and return a bounded MP3 queue seeded with pre-roll."""
         queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=CLIENT_QUEUE_MAX)
+        self._seed_preroll(queue)
         self._clients.add(queue)
         return queue
 
@@ -88,7 +126,9 @@ class OutputEncoder:
             await self.ensure_started()
 
     async def stop(self) -> None:
-        """Stop fan-out/stderr tasks and terminate encoder process."""
+        """Stop fan-out/stderr tasks, clear pre-roll, and kill encoder."""
+        self._preroll_enabled = False
+        self.clear_preroll()
         proc, self._proc = self._proc, None
         tasks, self._tasks = self._tasks, []
         for task in tasks:
@@ -108,6 +148,8 @@ class OutputEncoder:
     async def _pump_fanout(self, reader: asyncio.StreamReader) -> None:
         """Broadcast every MP3 chunk read from encoder stdout."""
         while chunk := await reader.read(FANOUT_READ_BYTES):
+            if self._preroll_enabled:
+                self._append_preroll(chunk)
             for client_q in list(self._clients):
                 _push_nonblocking(client_q, chunk)
 

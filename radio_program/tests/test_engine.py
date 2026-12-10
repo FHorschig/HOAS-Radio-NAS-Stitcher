@@ -8,6 +8,11 @@ import pytest
 
 from app.db import Database
 from app.engine import EngineDeps, EngineOptions, StreamEngine
+from app.engine_encoder import (
+    PREROLL_MAX_BYTES,
+    OutputEncoder,
+    extract_mp3_preroll,
+)
 from app.engine_mixer import PcmMixer
 from app.engine_proc import InputWorker
 from app.engine_state import EngineConfig, RetryConfig
@@ -20,6 +25,7 @@ from app.models import (
 )
 from app.models_api import FadeSettingsPayload
 from app.pcm import CHUNK_BYTES
+from app.proc_utils import build_http_input_cmd
 from app.sources import SourceResolver
 from app.sources_media import ProbeResult
 from app.sources_rss import RssFeedClient
@@ -48,6 +54,9 @@ FAST_CFG = EngineConfig(
 )
 SLOT_START = 8 * 60
 SLOT_END = 8 * 60 + 15
+PROBE_WAIT_TRIES = 40
+FAKE_MP3_BODY_LEN = 508
+EXTRA_PREROLL_FRAMES = 4
 
 
 class _Clock:
@@ -239,6 +248,16 @@ async def test_skip_song_first_third_rule_and_conflict(tmp_path: Path) -> None:
         await _close_stream(engine, gen)
 
 
+async def _wait_duration_cached(db: Database, engine: StreamEngine) -> None:
+    """Wait briefly until async file duration probe populates db metadata."""
+    for _ in range(PROBE_WAIT_TRIES):
+        path = (await engine.get_status()).current_file_path
+        if path and db.metadata.get_many([path]):
+            await asyncio.sleep(0.01)
+            return
+        await asyncio.sleep(0.01)
+
+
 async def _verify_skip_song_thresholds(
     db: Database,
     engine: StreamEngine,
@@ -249,6 +268,7 @@ async def _verify_skip_song_thresholds(
     clock.offset += 5.0
     await engine.skip_song()
     assert db.history.get_program_history(prog_id).music == []
+    await _wait_duration_cached(db, engine)
     clock.offset += 25.0
     await engine.skip_song()
     assert len(db.history.get_program_history(prog_id).music) == 1
@@ -588,3 +608,72 @@ async def test_fade_settings_global_same_source_and_podcast_zero(
         await _run_fade_transitions(db, eng, rad_id, pod_id)
         assert recorded == [TEST_SONG_FADE_MS, TEST_GLOB_FADE_MS, 0]
         await _close_stream(eng, gen)
+
+
+def test_http_input_cmd_and_mp3_preroll_frame_alignment() -> None:
+    """HTTP decoder uses bounded fast-probe flags and pre-roll syncs MP3."""
+    cmd = build_http_input_cmd("https://stream.example.com/live.mp3")
+    for flag in ("+nobuffer", "131072", "1000000"):
+        assert flag in cmd
+    assert extract_mp3_preroll(b"\x12\x34junk") == b""
+    synced = extract_mp3_preroll(b"\x01\x02\xff\xfb\x90\x00frame")
+    assert synced == b"\xff\xfb\x90\x00frame"
+
+
+def _fake_enc_spawn(procs: list[FakeProcess]) -> object:
+    """Return a fake encoder spawner appending created FakeProcess objects."""
+
+    async def spawn(_cmd: list[str], need_stdin: bool) -> FakeProcess:
+        proc = FakeProcess(stall=True, is_encoder=need_stdin)
+        procs.append(proc)
+        return proc
+
+    return spawn
+
+
+def _drain_bytes(queue: asyncio.Queue[bytes]) -> bytes:
+    """Drain all queued chunks synchronously into one byte string."""
+    chunks: list[bytes] = []
+    while not queue.empty():
+        chunks.append(queue.get_nowait())
+    return b"".join(chunks)
+
+
+async def test_output_encoder_preroll_seeding_and_clear() -> None:
+    """OutputEncoder seeds late subscribers with bounded MP3 pre-roll."""
+    enc_procs: list[FakeProcess] = []
+    enc = OutputEncoder(_fake_enc_spawn(enc_procs))  # type: ignore[arg-type]
+    await enc.ensure_started()
+    enc.set_preroll_enabled(True)
+    frame = b"\xff\xfb\x90\x00" + b"a" * FAKE_MP3_BODY_LEN
+    payload = b"\x00\x01" + frame * (
+        (PREROLL_MAX_BYTES // len(frame)) + EXTRA_PREROLL_FRAMES
+    )
+    assert enc_procs[0].stdout is not None
+    enc_procs[0].stdout.feed_data(payload)
+    await asyncio.sleep(0.02)
+    joined = _drain_bytes(enc.register_client())
+    assert joined.startswith(b"\xff\xfb") and len(joined) <= PREROLL_MAX_BYTES
+    enc.clear_preroll()
+    assert enc.register_client().empty()
+    await enc.stop()
+
+
+async def test_stream_engine_prewarm_and_idle_shutdown(
+    tmp_path: Path,
+) -> None:
+    """prewarm() starts encoder/worker without listeners then idles down."""
+    spawned: list[FakeProcess] = []
+    clock = _Clock(berlin_dt(2026, 3, 2, 12, 0))
+    _seed_nas(tmp_path, ["song.mp3"])
+    tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=RSS_EMPTY))
+    async with httpx.AsyncClient(transport=tr) as client:
+        _, eng = _make_engine(
+            tmp_path, client, _make_pcm_factory(spawned), clock
+        )
+        await eng.prewarm()
+        assert len(spawned) >= 1
+        await asyncio.sleep(FAST_CFG.idle_shutdown_sec + 0.06)
+        snap = await eng.get_status()
+        assert snap.state == "dormant"
+        await eng.shutdown()

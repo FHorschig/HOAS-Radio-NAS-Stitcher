@@ -107,6 +107,8 @@ struct ExportSlot {
     #[serde(default)]
     repeat_hourly: bool,
     #[serde(default)]
+    repeat_until_minute: Option<i32>,
+    #[serde(default)]
     weekdays: Vec<i32>,
     #[serde(default = "default_true")]
     end_on_episode_conclude: bool,
@@ -213,6 +215,11 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
                 start_minute: slot.start_minute,
                 end_minute: slot.end_minute,
                 repeat_hourly: slot.repeat_hourly,
+                repeat_until_minute: if slot.repeat_hourly {
+                    slot.repeat_until_minute
+                } else {
+                    None
+                },
                 weekdays: slot.weekdays.clone(),
                 end_on_episode_conclude: slot.end_on_episode_conclude,
                 sort_order: slot.sort_order,
@@ -605,6 +612,11 @@ fn map_export_slots(
             start_minute: slot.start_minute,
             end_minute: slot.end_minute,
             repeat_hourly: slot.repeat_hourly,
+            repeat_until_minute: if slot.repeat_hourly {
+                slot.repeat_until_minute
+            } else {
+                None
+            },
             weekdays,
             end_on_episode_conclude: slot.end_on_episode_conclude,
             sort_order: if slot.sort_order >= 0 {
@@ -959,6 +971,7 @@ mod tests {
                         start_minute: 420,
                         end_minute: 450,
                         repeat_hourly: false,
+                        repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 0,
@@ -972,6 +985,7 @@ mod tests {
                         start_minute: 480,
                         end_minute: 510,
                         repeat_hourly: false,
+                        repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 1,
@@ -1438,6 +1452,7 @@ mod tests {
                         start_minute: 480,
                         end_minute: 495,
                         repeat_hourly: false,
+                        repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 0,
@@ -1451,6 +1466,7 @@ mod tests {
                         start_minute: 540,
                         end_minute: 570,
                         repeat_hourly: false,
+                        repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 1,
@@ -1726,5 +1742,59 @@ mod tests {
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);
         let _ = std::fs::remove_file(path_empty);
+    }
+
+    #[test]
+    fn export_import_round_trip_slot_repeat_until() {
+        let (path_a, db_a) = temp_db("slot_until_a");
+        let (path_b, db_b) = temp_db("slot_until_b");
+
+        let prog = db_a
+            .create_program(ProgramCreateInput {
+                name: "HourlyUntil".into(),
+                source_ids: vec!["br3_live".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        db_a.update_program(
+            prog.id.clone(),
+            ProgramUpdateInput {
+                name: "HourlyUntil".into(),
+                source_ids: vec!["br3_live".into()],
+                crossfade_ms: 500,
+                slots: vec![ProgramSlotInput {
+                    id: None,
+                    name: "Hourly Bounded".into(),
+                    enabled: true,
+                    selection_mode: SelectionMode::Queue,
+                    start_minute: 8 * 60,
+                    end_minute: 8 * 60 + 10,
+                    repeat_hourly: true,
+                    repeat_until_minute: Some(19 * 60),
+                    weekdays: vec![0, 1, 2, 3, 4],
+                    end_on_episode_conclude: true,
+                    sort_order: 0,
+                    source_ids: vec!["br24_live".into()],
+                }],
+            },
+        )
+        .unwrap();
+
+        let json_out = export_config_json(&db_a, Some(prog.id)).unwrap();
+        import_config_json(&db_b, &json_out).unwrap();
+        let imported = db_b
+            .list_programs()
+            .unwrap()
+            .programs
+            .into_iter()
+            .find(|p| p.name == "HourlyUntil")
+            .unwrap();
+        let detail = db_b.get_program(imported.id).unwrap();
+        assert_eq!(detail.slots.len(), 1);
+        assert!(detail.slots[0].repeat_hourly);
+        assert_eq!(detail.slots[0].repeat_until_minute, Some(19 * 60));
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
     }
 }

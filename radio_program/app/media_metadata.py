@@ -113,6 +113,13 @@ class MediaMetadataCache:
         """Attach persistent SQLite FileMetadataStore."""
         self._store = store
 
+    async def get_cached(self, rel_path: str) -> float | None:
+        """Return cached duration without spawning ffprobe on a cache miss."""
+        stat = await asyncio.to_thread(_stat_one, self._roots, rel_path)
+        if stat is None:
+            return None
+        return await self._lookup_single(stat)
+
     async def get_or_probe(self, rel_path: str) -> float | None:
         """Return cached duration or probe the local file asynchronously."""
         stat = await asyncio.to_thread(_stat_one, self._roots, rel_path)

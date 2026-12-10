@@ -92,6 +92,19 @@ def make_slot(
     )
 
 
+def make_hourly_slot(
+    slot_id: str,
+    start_min: int,
+    end_min: int,
+    source_ids: list[str],
+    repeat_until: int | None = None,
+) -> ProgramSlot:
+    """Build an hourly ProgramSlot fixture with optional repeat_until cutoff."""
+    return make_slot(
+        slot_id, start_min, end_min, source_ids, repeat_hourly=True
+    ).model_copy(update={"repeat_until_minute": repeat_until})
+
+
 class FakeStdin:
     """In-memory stdin writer matching asyncio.StreamWriter subset."""
 

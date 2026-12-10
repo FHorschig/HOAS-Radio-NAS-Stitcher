@@ -147,6 +147,7 @@ class MusicPlaylistTreeTest {
         assertEquals(420, slot.startMinute)
         assertEquals(430, slot.endMinute)
         assertTrue(slot.repeatHourly)
+        assertEquals(1140, slot.repeatUntilMinute)
         assertEquals(listOf("c-news"), slot.sourceIds)
         assertEquals(2, slot.sortOrder)
     }

@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS program_slots (
                                 CHECK (end_minute > start_minute
                                        AND end_minute <= 1440),
     repeat_hourly           INTEGER NOT NULL DEFAULT 0,
+    repeat_until_minute     INTEGER,
     weekdays                TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]',
     end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,
     sort_order              INTEGER NOT NULL DEFAULT 0

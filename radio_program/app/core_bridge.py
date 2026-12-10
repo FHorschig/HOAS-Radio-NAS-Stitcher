@@ -138,6 +138,7 @@ def to_rc_slot(slot: ProgramSlot) -> Any:
         start_minute=slot.start_minute,
         end_minute=slot.end_minute,
         repeat_hourly=slot.repeat_hourly,
+        repeat_until_minute=slot.repeat_until_minute,
         weekdays=list(slot.weekdays),
         end_on_episode_conclude=slot.end_on_episode_conclude,
         sort_order=slot.sort_order,
@@ -171,6 +172,11 @@ def from_rc_slot(slot: Any) -> ProgramSlot:
         start_minute=int(slot.start_minute),
         end_minute=int(slot.end_minute),
         repeat_hourly=bool(slot.repeat_hourly),
+        repeat_until_minute=(
+            int(slot.repeat_until_minute)
+            if slot.repeat_hourly and slot.repeat_until_minute is not None
+            else None
+        ),
         weekdays=[int(d) for d in slot.weekdays],
         end_on_episode_conclude=bool(slot.end_on_episode_conclude),
         sort_order=int(slot.sort_order),

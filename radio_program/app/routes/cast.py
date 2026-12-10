@@ -27,8 +27,9 @@ async def cast_play(
     payload: CastActionRequest,
     svc: ServicesDep,
 ) -> ActionOkResponse:
-    """Start casting the active program stream to the chosen receiver."""
+    """Pre-warm stream engine and cast active program to receiver."""
     program = await svc.db.run(svc.db.get_active_program)
+    await svc.engine.prewarm()
     await svc.cast_manager.play(payload.device_id, program.name)
     return ActionOkResponse()
 

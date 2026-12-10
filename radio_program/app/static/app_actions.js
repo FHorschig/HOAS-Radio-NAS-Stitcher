@@ -1,11 +1,8 @@
 import { api } from "./api.js";
 import { buildPlaybackActions } from "./app_playback_actions.js";
 import { t } from "./i18n.js";
-import {
-  programSnapshot,
-  setModalGuarded,
-  syncEditorDirtyUi,
-} from "./unsaved.js";
+import { sortSlotsWithIndex } from "./slot_list.js";
+import { programSnapshot, setModalGuarded } from "./unsaved.js";
 
 export function createActions(ctx) {
   const { state, runAction, refreshCatalog, render } = ctx;
@@ -52,11 +49,14 @@ function buildNavActions(ctx) {
     saveProgram: () =>
       runAction(async () => {
         const p = state.editorProgram;
+        const sortedSlots = sortSlotsWithIndex(p.slots).map(
+          ({ slot }, idx) => ({ ...slot, sort_order: idx })
+        );
         const saved = await api.updateProgram(p.id, {
           name: p.name,
           source_ids: p.source_ids,
           crossfade_ms: p.crossfade_ms,
-          slots: p.slots,
+          slots: sortedSlots,
         });
         state.editorProgram = saved;
         state.editorBaseline = programSnapshot(saved);
@@ -69,11 +69,7 @@ function buildNavActions(ctx) {
 
 function buildSlotActions(state, render) {
   return {
-    setTimelineZoom: (detailed) => {
-      state.timelineDetailed = detailed;
-      render.main();
-    },
-    createSlotAt: (startMin) => {
+    createSlotAt: (startMin = 480) => {
       const defId = state.sources[0]?.id;
       if (!defId) {
         return;
@@ -87,6 +83,7 @@ function buildSlotActions(state, render) {
         start_minute: startMin,
         end_minute: endMin > startMin ? endMin : startMin + 1,
         repeat_hourly: false,
+        repeat_until_minute: null,
         weekdays: [0, 1, 2, 3, 4, 5, 6],
         end_on_episode_conclude: true,
         sort_order: state.editorProgram.slots.length,
@@ -98,14 +95,6 @@ function buildSlotActions(state, render) {
     openSlotModal: (slotIndex) => {
       state.modal = { kind: "slot", slotIndex };
       render.modal();
-    },
-    updateSlotTime: (idx, startMin, endMin) => {
-      const slot = state.editorProgram.slots[idx];
-      if (slot) {
-        slot.start_minute = startMin;
-        slot.end_minute = endMin;
-        syncEditorDirtyUi(state);
-      }
     },
     saveSlot: (idx, updated) => {
       if (idx < 0) {

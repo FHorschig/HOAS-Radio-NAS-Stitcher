@@ -123,31 +123,57 @@ pub fn filter_podcast_episodes(
 }
 
 pub fn match_slot_at(slot: &ProgramSlot, now: DateTime<FixedOffset>) -> Option<SlotMatch> {
-    let wd = now.weekday().num_days_from_monday() as i32;
-    if !slot.enabled || !slot.weekdays.contains(&wd) {
+    if !slot.enabled || slot.weekdays.is_empty() {
         return None;
     }
     if slot.repeat_hourly {
         let start_in_hour = slot.start_minute % 60;
         let duration = slot.end_minute - slot.start_minute;
-        let end_in_hour = start_in_hour + duration;
-        let cur_min = now.minute() as i32;
-        if !(start_in_hour <= cur_min && cur_min < end_in_hour) {
+        if duration <= 0 {
             return None;
         }
-        let hour_start = now
-            .offset()
-            .with_ymd_and_hms(now.year(), now.month(), now.day(), now.hour(), 0, 0)
-            .single()?;
-        let win_start = hour_start + Duration::minutes(start_in_hour as i64);
-        let win_end = win_start + Duration::minutes(duration as i64);
-        Some(SlotMatch {
-            slot: slot.clone(),
-            window_start: format_dt(win_start),
-            window_end: format_dt(win_end),
-            is_hourly: true,
-        })
+        let repeat_until = slot.repeat_until_minute.unwrap_or(1439);
+        for hour_back in [0i64, 1i64] {
+            let ref_dt = now - Duration::hours(hour_back);
+            let Some(hour_start) = ref_dt
+                .offset()
+                .with_ymd_and_hms(
+                    ref_dt.year(),
+                    ref_dt.month(),
+                    ref_dt.day(),
+                    ref_dt.hour(),
+                    0,
+                    0,
+                )
+                .single()
+            else {
+                continue;
+            };
+            let cand_start = hour_start + Duration::minutes(start_in_hour as i64);
+            let cand_end = cand_start + Duration::minutes(duration as i64);
+            if !(cand_start <= now && now < cand_end) {
+                continue;
+            }
+            let wd = cand_start.weekday().num_days_from_monday() as i32;
+            if !slot.weekdays.contains(&wd) {
+                continue;
+            }
+            let start_mod = (cand_start.hour() * 60 + cand_start.minute()) as i32;
+            if start_mod >= slot.start_minute && start_mod <= repeat_until {
+                return Some(SlotMatch {
+                    slot: slot.clone(),
+                    window_start: format_dt(cand_start),
+                    window_end: format_dt(cand_end),
+                    is_hourly: true,
+                });
+            }
+        }
+        None
     } else {
+        let wd = now.weekday().num_days_from_monday() as i32;
+        if !slot.weekdays.contains(&wd) {
+            return None;
+        }
         let minute_of_day = (now.hour() * 60 + now.minute()) as i32;
         if !(slot.start_minute <= minute_of_day && minute_of_day < slot.end_minute) {
             return None;
@@ -251,7 +277,7 @@ mod tests {
     use super::*;
     use crate::models::SelectionMode;
 
-    fn mk_slot(id: &str, start: i32, end: i32, hourly: bool) -> ProgramSlot {
+    fn mk_slot(id: &str, start: i32, end: i32, hourly: bool, until: Option<i32>) -> ProgramSlot {
         ProgramSlot {
             id: id.into(),
             name: id.into(),
@@ -260,6 +286,7 @@ mod tests {
             start_minute: start,
             end_minute: end,
             repeat_hourly: hourly,
+            repeat_until_minute: until,
             weekdays: vec![0, 1, 2, 3, 4, 5, 6],
             end_on_episode_conclude: true,
             sort_order: 0,
@@ -269,11 +296,51 @@ mod tests {
 
     #[test]
     fn daily_precedence_over_hourly() {
-        let hourly = mk_slot("hourly", 0, 10, true);
-        let daily = mk_slot("daily", 8 * 60, 8 * 60 + 30, false);
+        let hourly = mk_slot("hourly", 0, 10, true, None);
+        let daily = mk_slot("daily", 8 * 60, 8 * 60 + 30, false, None);
         let res = matching_slots(vec![hourly, daily], "2026-03-02T08:05:00+01:00".into());
         let ids: Vec<String> = res.into_iter().map(|m| m.slot.id).collect();
         assert_eq!(ids, vec!["daily", "hourly"]);
+    }
+
+    #[test]
+    fn hourly_slot_respects_start_and_repeat_until_and_hour_crossing() {
+        let mut bounded = mk_slot("news", 8 * 60, 8 * 60 + 10, true, Some(18 * 60));
+        bounded.weekdays = vec![0]; // Monday
+        assert!(
+            matching_slots(vec![bounded.clone()], "2026-03-02T07:05:00+01:00".into()).is_empty()
+        );
+        assert_eq!(
+            matching_slots(vec![bounded.clone()], "2026-03-02T08:05:00+01:00".into()).len(),
+            1
+        );
+        assert_eq!(
+            matching_slots(vec![bounded.clone()], "2026-03-02T18:05:00+01:00".into()).len(),
+            1
+        );
+        assert!(matching_slots(vec![bounded], "2026-03-02T19:05:00+01:00".into()).is_empty());
+
+        let mut crossing = mk_slot("cross", 7 * 60 + 55, 8 * 60 + 5, true, Some(10 * 60 + 55));
+        crossing.weekdays = vec![4]; // Friday only (last occurrence 10:55-11:05)
+        assert_eq!(
+            matching_slots(vec![crossing.clone()], "2026-03-06T07:58:00+01:00".into()).len(),
+            1
+        );
+        assert_eq!(
+            matching_slots(vec![crossing.clone()], "2026-03-06T08:02:00+01:00".into()).len(),
+            1
+        );
+        assert_eq!(
+            matching_slots(vec![crossing.clone()], "2026-03-06T11:02:00+01:00".into()).len(),
+            1
+        );
+        assert!(
+            matching_slots(vec![crossing.clone()], "2026-03-06T11:05:00+01:00".into()).is_empty()
+        );
+        assert!(
+            matching_slots(vec![crossing.clone()], "2026-03-06T11:58:00+01:00".into()).is_empty()
+        );
+        assert!(matching_slots(vec![crossing], "2026-03-07T00:02:00+01:00".into()).is_empty());
     }
 
     #[test]

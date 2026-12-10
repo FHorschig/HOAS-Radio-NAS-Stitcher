@@ -44,6 +44,7 @@ class PlaybackUiStateTest {
             startMinute = 480,
             endMinute = 495,
             repeatHourly = false,
+            repeatUntilMinute = null,
             weekdays = listOf(0, 1, 2, 3, 4),
             endOnEpisodeConclude = true,
             sortOrder = 0,

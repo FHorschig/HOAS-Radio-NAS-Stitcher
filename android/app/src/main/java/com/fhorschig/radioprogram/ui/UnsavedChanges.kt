@@ -43,10 +43,18 @@ internal fun ProgramSlot.toSlotInput(sortOrderOverride: Int = sortOrder): Progra
         startMinute = startMinute,
         endMinute = endMinute,
         repeatHourly = repeatHourly,
+        repeatUntilMinute = repeatUntilMinute,
         weekdays = weekdays.sorted(),
         endOnEpisodeConclude = endOnEpisodeConclude,
         sortOrder = sortOrderOverride,
         sourceIds = sourceIds,
+    )
+
+internal fun sortSlotInputsByStart(slots: List<ProgramSlotInput>): List<ProgramSlotInput> =
+    slots.sortedWith(
+        compareBy<ProgramSlotInput> { it.startMinute }
+            .thenBy { it.endMinute }
+            .thenBy { it.name.lowercase() }
     )
 
 internal fun isProgramEditorDirty(
@@ -73,16 +81,24 @@ internal fun isSlotDraftDirty(
     startText: String,
     endText: String,
     repeatHourly: Boolean,
+    repeatUntilText: String = "",
     endOnConclude: Boolean,
     mode: SelectionMode,
     selectedDays: List<Int>,
     selectedSources: List<String>,
 ): Boolean {
+    val initUntil = if (initial.repeatHourly) {
+        initial.repeatUntilMinute?.let(::formatEditorMinutes).orEmpty()
+    } else {
+        ""
+    }
+    val curUntil = if (repeatHourly) repeatUntilText else ""
     return name != initial.name ||
         enabled != initial.enabled ||
         startText != formatEditorMinutes(initial.startMinute) ||
         endText != formatEditorMinutes(initial.endMinute) ||
         repeatHourly != initial.repeatHourly ||
+        curUntil != initUntil ||
         endOnConclude != initial.endOnEpisodeConclude ||
         mode != initial.selectionMode ||
         selectedDays.sorted() != initial.weekdays.sorted() ||

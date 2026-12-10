@@ -207,7 +207,8 @@ CREATE TABLE program_slots (
                                 CHECK (selection_mode IN ('queue', 'random')),
     start_minute            INTEGER NOT NULL CHECK (start_minute >= 0 AND start_minute < 1440),
     end_minute              INTEGER NOT NULL CHECK (end_minute > start_minute AND end_minute <= 1440),
-    repeat_hourly           INTEGER NOT NULL DEFAULT 0,   -- if 1, requires duration 1..59 & (start_minute % 60) + duration <= 60
+    repeat_hourly           INTEGER NOT NULL DEFAULT 0,   -- if 1, requires duration 1..60; repeats hourly until repeat_until_minute
+    repeat_until_minute     INTEGER,                      -- optional cutoff minute (0..1440, >= start_minute) when repeat_hourly = 1
     weekdays                TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]', -- JSON array of 0=Mon..6=Sun
     end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,   -- podcasts: 1=play 1 episode to completion (early end OR overrun allowed); 0=keep picking eligible items until end_minute
     sort_order              INTEGER NOT NULL DEFAULT 0
@@ -362,7 +363,13 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
     -write_xing 0 -id3v2_version 0 -flush_packets 1 \
     -f mp3 pipe:1
   ```
-- Single monotonic clock (`next_tick += 0.1` via `time.monotonic()`; **clamp `next_tick = now` whenever `now - next_tick > 0.5`** to prevent burst catch-up) feeding `17,640 bytes` (`100 ms` of `s16le 44.1kHz stereo`) every tick—emitting silence on cold start until the first input yields PCM so Cast receives valid MP3 bytes in ~200 ms.
+- Single monotonic clock (`next_tick += 0.1` via `time.monotonic()`; **clamp `next_tick = now` whenever `now - next_tick > 0.5`** to prevent burst catch-up) feeding `17,640 bytes` (`100 ms` of `s16le 44.1kHz stereo`) every tick.
+- **Fast Cast Startup Pipeline:**
+  - `POST ./api/cast/play` invokes `StreamEngine.prewarm()` (waking input worker + encoder before/alongside Cast receiver launch, armed with normal idle shutdown if no listener connects).
+  - HTTP decoders add `-fflags +nobuffer -probesize 131072 -analyzeduration 1000000` before `-i`.
+  - Cold-start NAS duration lookups use SQLite/memory cache (`get_cached`) on the hot path and run `ffprobe` asynchronously in background on `on_playback_started` when uncached.
+  - Pump holds leading silence during a brief startup grace (`startup_silence_grace_sec = 2.0`, capped at `watchdog_sec * 0.25`) so Cast players don't buffer 1–2 s of silence while initial PCM arrives.
+  - `OutputEncoder` retains a ~3 s (`48 KB`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), clearing pre-roll on song/slot/program switches.
 - Fan-out encoder stdout chunks using **`queue.put_nowait(chunk)`**: if a client's queue is full, drop its oldest queued chunk (`get_nowait()` then `put_nowait()`) so one slow client never stalls other listeners or the encoder.
 - Auto-restart output encoder on `BrokenPipeError`/`ConnectionResetError` if listeners remain connected.
 
@@ -370,7 +377,8 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 - **Input FFmpeg flags:**
   - For **HTTP(S) inputs (`radio` & `podcast`)**, place network flags **before `-i`**:
     ```text
-    ffmpeg -nostdin -loglevel error \
+    ffmpeg -nostdin -loglevel error -fflags +nobuffer \
+      -probesize 131072 -analyzeduration 1000000 \
       -rw_timeout 15000000 -reconnect 1 -reconnect_streamed 1 \
       -reconnect_on_network_error 1 -reconnect_delay_max 5 \
       -user_agent "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)" \
@@ -388,7 +396,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 
 - **Slot Window Matching & Precedence:**
   - For regular slots (`repeat_hourly = 0`): active on matching weekday when `start_minute <= current_minute_of_day < end_minute`.
-  - For hourly slots (`repeat_hourly = 1`): validated `duration = end_minute - start_minute` in `1..59` with `(start_minute % 60) + duration <= 60`; active on matching weekday when `(start_minute % 60) <= current_minute_in_hour < (start_minute % 60) + duration`.
+  - For hourly slots (`repeat_hourly = 1`): validated `duration = end_minute - start_minute` in `1..60` with optional `repeat_until_minute` in `[start_minute, 1440]`; active every hour from `start_minute` step `+60` while occurrence start `<= repeat_until_minute.unwrap_or(1439)` on the matching occurrence weekday.
   - **Overlap precedence:** Non-repeating daily slots (`repeat_hourly = 0`) take precedence over `repeat_hourly = 1` slots; ties within the same type are broken by `sort_order`.
   - **Preserving slot state on edit:** `PUT ./api/programs/{id}` preserves client-submitted `slot.id`s (generating UUIDs only for newly added slots) so saving unrelated edits does not reset currently active or skipped slots.
 
@@ -433,8 +441,8 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `PUT ./api/settings/language` | Body `{ language: "de" \| "en" }` → persists in SQLite `settings` |
 | `GET ./api/programs` | `{ active_program_id, programs: [{ id, name, default_source_id, fallback_source_id, crossfade_ms, slot_count }] }` |
 | `POST ./api/programs` | Create program → returns created program + `slots: []` |
-| `GET ./api/programs/{id}` | Program object + `slots: [{ id, name, enabled, selection_mode, start_minute, end_minute, repeat_hourly, weekdays, end_on_episode_conclude, sort_order, source_ids }]` |
-| `PUT ./api/programs/{id}` | Updates program & slots atomically (preserves existing `slot.id`s; generates UUIDs only when `id` omitted; validates ≥1 unique `source_ids` per slot & `repeat_hourly` constraints; reloads engine if active) |
+| `GET ./api/programs/{id}` | Program object + `slots: [{ id, name, enabled, selection_mode, start_minute, end_minute, repeat_hourly, repeat_until_minute, weekdays, end_on_episode_conclude, sort_order, source_ids }]` |
+| `PUT ./api/programs/{id}` | Updates program & slots atomically (preserves existing `slot.id`s; generates UUIDs only when `id` omitted; validates ≥1 unique `source_ids` per slot & `repeat_hourly` / `repeat_until_minute` constraints; reloads engine if active) |
 | `DELETE ./api/programs/{id}` | Delete program (`400 { code: "cannot_delete_last_program" }` if only 1 left; if deleting active, auto-switches to another program and notifies the engine to crossfade/reload immediately) |
 | `POST ./api/programs/{id}/activate` | Set active program (immediately crossfades live stream if active) |
 | `GET ./api/sources` | `{ sources: [...] }` (response schema allows `url: ""` for unconfigured seeded presets) |
@@ -446,7 +454,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `GET ./api/programs/{id}/history` | Recent radio timeframes, top music play counts, and played podcast episodes |
 | `GET ./api/cast/devices` | `{ backend: "ha" \| "pychromecast" \| "unavailable", stream_url, devices: [{ device_id, name, state, is_casting_us }] }` |
 | `POST ./api/cast/discover` | Trigger fresh discovery (for `pychromecast` backend) |
-| `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — start/stop Cast playback on selected receiver |
+| `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — `play` pre-warms `StreamEngine` and starts Cast playback on selected receiver; `stop` stops Cast receiver |
 | `GET`/`HEAD ./stream.mp3` | In-browser preview stream over Ingress |
 | `GET`/`PUT ./api/podcast-cache/settings` | `{ auto_delete_played_episodes: bool }` — toggle automatic deletion of cached podcast files once an episode reaches the played threshold (enabling immediately sweeps already-played cached episodes) |
 | `GET ./api/podcast-cache/episodes` | `{ episodes: [...], total_bytes, auto_delete_played_episodes }` — list downloaded cached podcast episodes |
@@ -491,36 +499,29 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   - **Skip Song (`Titel überspringen` / `Skip song`):** Shown **only when `can_skip_song == true`** (local NAS music active); calls `POST ./api/stream/skip-song`.
   - **Skip Slot (`Slot überspringen` / `Skip slot`):** Shown **only when `can_skip_slot == true`** (hidden completely when no slot is active); calls `POST ./api/stream/skip-slot`.
 - **Right:**
-  - **Listen / Stop** (`Anhören` / `Stopp`) browser preview button: Listen sets `audio.src = './stream.mp3?t=' + Date.now()` and plays; Stop MUST run `audio.pause(); audio.removeAttribute('src'); audio.load();`.
   - **Cast button** (opens popover listing Cast receivers & Speaker Groups from `./api/cast/devices`, showing active `is_casting_us` indicator, one-click **Cast** / **Stop**, and a Refresh button).
   - **Language toggle (`DE | EN`)** — switches all UI text immediately and saves to SQLite.
 
 #### 2. Main Screen: Program Selection
 - Displays all saved programs as cards, highlighting the **currently active program**.
-- Actions on each card: **Activate / Select**, **Edit** (opens Program Editor), **Delete**.
-- Top actions: **+ New Program** and **Manage / + Add Source** (opens the shared Sources Drawer/Modal).
+- Actions on each card:
+  - **Active program card:** Browser preview **Listen / Pause** (`Anhören` / `Pause`) button directly on the card (`audio.src = './stream.mp3?t=' + Date.now()`; stopping runs `audio.pause(); audio.removeAttribute('src'); audio.load();`), plus **Edit**, **Export**, and **Delete**.
+  - **Inactive program cards:** **Activate / Select**, **Edit** (opens Program Editor), **Export**, and **Delete**.
+- Top actions: **+ New Program** and **Import JSON** (Sources and Content live on their own bottom-navigation tabs).
 
-#### 3. Program Editor Screen (Create / Edit Program + Visual 24h Schedule)
-- **Program Settings:** Name, **Preferred (Default) Music Source** dropdown, **Fallback Music Source** dropdown, Crossfade ms, plus an inline **+ Add Source** button right next to the dropdowns.
-- **Interactive 24-Hour Daily Schedule (`timeline.js`):**
-  - Scrollable vertical 24-hour calendar timeline (`00:00`–`24:00`) with a **Zoom toggle** (`Kompakt` / `Detail` | `Compact` / `Detailed`, e.g., `60px/hr` vs `180px/hr`) and a minimum visual chip height (~`24px`).
-  - Background lane shows the program's **Default Music Source**.
-  - **Overlaps & `repeat_hourly` rendering:** Allow overlapping slots (e.g., weekday vs. weekend, or a daily slot crossing an hourly news slot)—render concurrent daily blocks side-by-side in sub-columns like Google Calendar, and render `repeat_hourly` slots across all 24 hours in a distinct muted/striped style with a repeat icon.
-  - **Interactions (Pointer Events — mouse & touch):**
-    - Click empty timeline space (or **+ Add Slot** button) → creates a new slot at that time and opens the Slot Inspector.
-    - **Drag slot body** vertically → moves start/end time (snapped to 5-min or 1-min intervals when zoomed; clamps within `00:00–24:00`). For a `repeat_hourly` slot, dragging any instance updates `start_minute % 60` and shifts all 24 instances together (keeping `duration` in `1..59` min within one clock hour).
-    - **Drag top/bottom resize handles** → extends or shrinks slot length.
-    - **Click slot** (any instance for `repeat_hourly`) → opens **Slot Inspector modal/side-panel**:
-      - Exact `HH:MM` start & end inputs — use validated `HH:MM` text/select inputs (supporting `00:00`–`23:59` for start and `00:01`–`24:00` for end, because native HTML `<input type="time">` rejects `"24:00"`)
-      - Slot Name, Enabled toggle
-      - **Source Collection & Mode:**
-        - **Selection Mode** toggle: **Warteschlange / Queue** (`queue`) vs. **Zufällige Auswahl / Random set** (`random`)
-        - Multi-source list: add any number of unique Radio / File / Podcast sources (≥1 required, duplicates disabled), remove items, and **↑ / ↓ reorder buttons** (priority order in `queue` mode), plus inline **+ Quelle hinzufügen / + Add Source** shortcut
-      - **Repeat every hour** (`Stündlich wiederholen`) checkbox (enforces duration `1..59` min inside one clock hour)
-      - Weekday pills (`Mo`–`So` / `Mon`–`Sun`)
-      - Shown whenever the slot includes at least one **Podcast** source:
-        - **End slot when episode concludes** (`Slot beenden, wenn Folge endet`, `end_on_episode_conclude`)
-      - Delete Slot button.
+#### 3. Program Editor Screen (Create / Edit Program + Sorted Schedule List)
+- **Program Settings:** Name and ordered **Music / Fallback Sources** chain (index 0 = default, index 1+ = fallback chain), plus inline **+ Add Source** button.
+- **Sorted Slot Schedule (`slot_list.js` + `slot_time.js`):**
+  - Renders a clean, natively scrolling vertical list of program slots sorted by `(start_minute, end_minute, name)` (no nested scroll container or touch-blocking drag canvas so mobile Home Assistant Ingress scrolling is smooth).
+  - **Add Slot (`+ Slot hinzufügen` / `+ Add slot`)** button opens the **Slot Inspector modal**; tapping any slot card edits it, and the inline **Delete** action removes it.
+  - **Slot Inspector modal (`slot_modal.js` + `slot_time.js`, Android `TimePickerField` + `SlotEditorDialog`):**
+    - Canonical native time pickers: HTML5 `<input type="time">` on Web (clamping `1440` display to `23:59` if loaded) and Material 3 built-in `TimePicker` dialogs (`is24Hour = true`) on Android.
+    - Slot Name, Enabled toggle, Start & End time pickers.
+    - **Source Collection & Mode:** **Queue** (`queue`) vs. **Random** (`random`) multi-source ordered list (`≥1` unique source, inline **+ Add Source**).
+    - **Repeat every hour** (`Stündlich wiederholen`) checkbox (enforces duration `1..60` min) + optional **Repeat until** (`Wiederholen bis (optional)`, `repeat_until_minute`) time picker with a clear button (`×`).
+    - Weekday pills (`Mo`–`So` / `Mon`–`Sun`).
+    - **End slot when episode concludes** (`end_on_episode_conclude`, shown when at least one Podcast source is selected).
+    - Delete Slot button.
 
 #### 4. Shared Add / Edit Source Modal (Accessible from Main Page & Program Editor)
 - Source Type selector: **Radio** (`url`), **Datei / NAS-Ordner** / **File / NAS Folder** (relative folder dropdown from `./api/media-folders`), or **Podcast** (`url`, **Reihenfolge / Order**: `Älteste zuerst` / `Neueste zuerst`, **Zeitraum / Date Filter**: `Heute` / `Diese Woche` / `Dieser Monat` / `Dieses Jahr` / `Alle`).

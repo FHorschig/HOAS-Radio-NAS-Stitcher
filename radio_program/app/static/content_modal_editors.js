@@ -54,12 +54,27 @@ function buildTimeInputs(draft, updatePreview, rerender) {
       updatePreview();
     },
   });
+  const clearUntil = draft.repeat_hourly
+    ? el("button", {
+        type: "button",
+        className: "time-clear-btn",
+        text: "×",
+        hidden: !draft.repeatUntilText,
+        title: t("clear_time"),
+        "aria-label": t("clear_time"),
+        onClick: () => {
+          draft.repeatUntilText = "";
+          rerender();
+        },
+      })
+    : null;
   const untilIn = el("input", {
     type: "time",
     value: draft.repeatUntilText,
     disabled: !draft.repeat_hourly,
     onInput: (e) => {
       draft.repeatUntilText = e.target.value;
+      if (clearUntil) clearUntil.hidden = !e.target.value;
       updatePreview();
     },
   });
@@ -88,7 +103,7 @@ function buildTimeInputs(draft, updatePreview, rerender) {
       ]),
       el("div", { className: "field" }, [
         el("label", { text: t("radio_repeat_until") }),
-        untilIn,
+        el("div", { className: "time-input-wrap" }, [untilIn, clearUntil]),
       ]),
     ]),
   ]);
@@ -129,12 +144,17 @@ export function extractRadioWindow(draft) {
   if (s === null || e === null || e <= s || !draft.weekdays.length) {
     return null;
   }
+  if (draft.repeat_hourly && e - s > 60) {
+    return null;
+  }
   const until =
     draft.repeat_hourly && draft.repeatUntilText
       ? parseMin(draft.repeatUntilText)
       : null;
-  if (draft.repeat_hourly && draft.repeatUntilText && until === null) {
-    return null;
+  if (draft.repeat_hourly && draft.repeatUntilText) {
+    if (until === null || until < s) {
+      return null;
+    }
   }
   return {
     start_minute: s,

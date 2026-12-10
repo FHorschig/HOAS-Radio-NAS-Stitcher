@@ -198,6 +198,9 @@ data class AppStrings(
     val clearCacheConfirmFmt: String,
     val clearCacheDoneFmt: String,
     val playedBadge: String,
+    val clearTime: String,
+    val timePickOk: String,
+    val slotUntilInvalid: String,
 )
 
 object Strings {
@@ -255,8 +258,8 @@ object Strings {
         noSlotsHint = "Keine Slots konfiguriert. Standardquelle läuft durchgehend.",
         slotName = "Slot-Name",
         slotEnabled = "Aktiviert",
-        startTime = "Start (HH:MM)",
-        endTime = "Ende (HH:MM)",
+        startTime = "Start",
+        endTime = "Ende",
         repeatHourly = "Stündlich wiederholen",
         endOnEpisodeConclude = "Nach Episode beenden",
         selectionMode = "Auswahlmodus",
@@ -346,7 +349,7 @@ object Strings {
         quickAddSchedule = "+ Zeitplan",
         radioWindowEnable = "Auf Zeitfenster beschränken",
         radioWindowAlways = "Immer spielbar",
-        radioRepeatUntil = "Wiederholen bis (HH:MM, optional)",
+        radioRepeatUntil = "Wiederholen bis (optional)",
         windowHourly = "stündlich",
         windowHourlyUntil = "stündlich bis",
         daysDaily = "täglich",
@@ -399,6 +402,9 @@ object Strings {
         clearCacheConfirmFmt = "Ausgewählte löschen (%1\$d)",
         clearCacheDoneFmt = "%1\$d Folgen gelöscht (%2\$s freigegeben)",
         playedBadge = "Abgespielt",
+        clearTime = "Zeit löschen",
+        timePickOk = "OK",
+        slotUntilInvalid = "Wiederholen-bis muss >= Start sein.",
     )
 
     val en = AppStrings(
@@ -455,8 +461,8 @@ object Strings {
         noSlotsHint = "No slots configured. Default source plays continuously.",
         slotName = "Slot Name",
         slotEnabled = "Enabled",
-        startTime = "Start (HH:MM)",
-        endTime = "End (HH:MM)",
+        startTime = "Start",
+        endTime = "End",
         repeatHourly = "Repeat hourly",
         endOnEpisodeConclude = "End when episode concludes",
         selectionMode = "Selection Mode",
@@ -546,7 +552,7 @@ object Strings {
         quickAddSchedule = "+ Schedule",
         radioWindowEnable = "Restrict to time window",
         radioWindowAlways = "Always playable",
-        radioRepeatUntil = "Repeat until (HH:MM, optional)",
+        radioRepeatUntil = "Repeat until (optional)",
         windowHourly = "hourly",
         windowHourlyUntil = "hourly until",
         daysDaily = "daily",
@@ -599,6 +605,9 @@ object Strings {
         clearCacheConfirmFmt = "Delete selected (%1\$d)",
         clearCacheDoneFmt = "%1\$d episodes deleted (%2\$s freed)",
         playedBadge = "Played",
+        clearTime = "Clear time",
+        timePickOk = "OK",
+        slotUntilInvalid = "Repeat-until time must be >= start.",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

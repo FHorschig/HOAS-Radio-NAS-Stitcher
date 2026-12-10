@@ -37,6 +37,7 @@ class EngineConfig:
     watchdog_sec: float = 12.0
     idle_shutdown_sec: float = 15.0
     drift_clamp_sec: float = 0.5
+    startup_silence_grace_sec: float = 2.0
     retries: RetryConfig = RetryConfig()
 
 

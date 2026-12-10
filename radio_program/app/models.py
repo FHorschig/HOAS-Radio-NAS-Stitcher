@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.content_helpers import ContentConfig, validate_weekdays
+from app.content_helpers import ContentConfig, RadioTimeWindow
 
 SourceType = Literal["radio", "file", "podcast"]
 PodcastOrder = Literal["oldest_first", "newest_first"]
@@ -28,26 +28,6 @@ def _is_valid_rel_path(path: str | None) -> bool:
         return False
     candidate = Path(path)
     return not candidate.is_absolute() and ".." not in candidate.parts
-
-
-MAX_HOURLY_DURATION = 59
-MINUTES_PER_HOUR = 60
-
-
-def _validate_slot_minutes(
-    start_minute: int,
-    end_minute: int,
-    repeat_hourly: bool,
-) -> None:
-    """Validate slot start/end bounds and hourly repetition constraints."""
-    if end_minute <= start_minute:
-        raise ValueError("end_minute must be greater than start_minute")
-    duration = end_minute - start_minute
-    in_hour = (start_minute % MINUTES_PER_HOUR) + duration
-    if repeat_hourly and (
-        duration > MAX_HOURLY_DURATION or in_hour > MINUTES_PER_HOUR
-    ):
-        raise ValueError("repeat_hourly slot must fit within one clock hour")
 
 
 def _validate_source_fields(
@@ -108,30 +88,20 @@ class SourceTestRequest(BaseModel):
     podcast_age_filter: PodcastAgeFilter = "all"
 
 
-class ProgramSlotInput(BaseModel):
+class ProgramSlotInput(RadioTimeWindow):
     """Input schema for a scheduled slot inside a program."""
 
     id: str | None = None
     name: str = Field(min_length=1, max_length=120)
     enabled: bool = True
     selection_mode: SelectionMode = "queue"
-    start_minute: int = Field(ge=0, lt=1440)
-    end_minute: int = Field(gt=0, le=1440)
-    repeat_hourly: bool = False
-    weekdays: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
     end_on_episode_conclude: bool = True
     sort_order: int = 0
     source_ids: list[str] = Field(min_length=1)
 
     @model_validator(mode="after")
     def check_slot(self) -> "ProgramSlotInput":
-        """Validate slot timing, weekdays, and unique source_ids."""
-        _validate_slot_minutes(
-            self.start_minute,
-            self.end_minute,
-            self.repeat_hourly,
-        )
-        self.weekdays = validate_weekdays(self.weekdays)
+        """Validate unique source_ids within a slot."""
         if len(set(self.source_ids)) != len(self.source_ids):
             raise ValueError("source_ids must be unique within a slot")
         return self

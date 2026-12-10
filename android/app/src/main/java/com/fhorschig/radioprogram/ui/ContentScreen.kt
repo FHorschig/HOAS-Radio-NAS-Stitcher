@@ -164,6 +164,7 @@ fun buildQuickSlotFromContent(content: Source, sortOrder: Int): ProgramSlotInput
         startMinute = win?.startMinute ?: 420,
         endMinute = win?.endMinute ?: 430,
         repeatHourly = win?.repeatHourly ?: false,
+        repeatUntilMinute = if (win?.repeatHourly == true) win.repeatUntilMinute else null,
         weekdays = (win?.weekdays ?: listOf(0, 1, 2, 3, 4, 5, 6)).sorted(),
         endOnEpisodeConclude = false,
         sortOrder = sortOrder,
@@ -736,18 +737,18 @@ private fun ContentEditorDialog(
                         }
                         if (useWindow) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = startText,
-                                    onValueChange = { startText = it },
-                                    label = { Text(strings.startTime) },
-                                    singleLine = true,
+                                TimePickerField(
+                                    label = strings.startTime,
+                                    valueText = startText,
+                                    onTimeSelected = { startText = it },
+                                    strings = strings,
                                     modifier = Modifier.weight(1f),
                                 )
-                                OutlinedTextField(
-                                    value = endText,
-                                    onValueChange = { endText = it },
-                                    label = { Text(strings.endTime) },
-                                    singleLine = true,
+                                TimePickerField(
+                                    label = strings.endTime,
+                                    valueText = endText,
+                                    onTimeSelected = { endText = it },
+                                    strings = strings,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -763,14 +764,26 @@ private fun ContentEditorDialog(
                                 )
                             }
                             if (repeatHourly) {
-                                OutlinedTextField(
-                                    value = repeatUntilText,
-                                    onValueChange = { repeatUntilText = it },
-                                    label = { Text(strings.radioRepeatUntil) },
-                                    placeholder = { Text("19:00") },
-                                    singleLine = true,
+                                TimePickerField(
+                                    label = strings.radioRepeatUntil,
+                                    valueText = repeatUntilText,
+                                    onTimeSelected = { repeatUntilText = it },
+                                    strings = strings,
                                     modifier = Modifier.fillMaxWidth(),
+                                    optional = true,
+                                    onClear = { repeatUntilText = "" },
                                 )
+                                val uMin = parseEditorTimeMinutes(repeatUntilText)
+                                val sMin = parseEditorTimeMinutes(startText)
+                                if (repeatUntilText.isNotBlank() &&
+                                    (uMin == null || sMin == null || uMin !in sMin..1440)
+                                ) {
+                                    Text(
+                                        text = strings.slotUntilInvalid,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RoseErr,
+                                    )
+                                }
                             }
                             Text(strings.weekdaysLabel, style = MaterialTheme.typography.labelLarge)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

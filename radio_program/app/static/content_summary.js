@@ -120,11 +120,18 @@ export function buildQuickSlotFromContent(content, sortOrder = 0) {
     start_minute: start,
     end_minute: end > start ? end : Math.min(1440, start + 10),
     repeat_hourly: Boolean(w?.repeat_hourly),
+    repeat_until_minute: w?.repeat_hourly
+      ? (w.repeat_until_minute ?? null)
+      : null,
     weekdays: w?.weekdays?.length ? [...w.weekdays] : [0, 1, 2, 3, 4, 5, 6],
     end_on_episode_conclude: true,
     sort_order: sortOrder,
     source_ids: [content.id],
   };
+}
+
+function clampPickerMin(m) {
+  return formatMin(Math.max(0, Math.min(1439, m)));
 }
 
 export function initContentDraft(item, defaultParentId) {
@@ -136,11 +143,11 @@ export function initContentDraft(item, defaultParentId) {
     podcast_order: item?.podcast_order || "newest_first",
     podcast_age_filter: item?.podcast_age_filter || "today",
     hasWindow: Boolean(win),
-    startText: formatMin(win ? win.start_minute : 420),
-    endText: formatMin(win ? win.end_minute : 430),
+    startText: clampPickerMin(win ? win.start_minute : 420),
+    endText: clampPickerMin(win ? win.end_minute : 430),
     repeat_hourly: Boolean(win?.repeat_hourly),
     repeatUntilText: win?.repeat_until_minute != null
-      ? formatMin(win.repeat_until_minute)
+      ? clampPickerMin(win.repeat_until_minute)
       : "",
     weekdays: win?.weekdays?.length
       ? [...win.weekdays]

@@ -32,12 +32,23 @@ __all__ = [
     "fetch_program_summaries",
     "fetch_source",
     "insert_source",
+    "migrate_slot_repeat_until",
     "replace_program_slots",
     "row_to_source",
     "save_fade_settings",
     "set_active_program_row",
     "update_source_row",
 ]
+
+
+def migrate_slot_repeat_until(conn: sqlite3.Connection) -> None:
+    """Add program_slots.repeat_until_minute column idempotently."""
+    rows = conn.execute("PRAGMA table_info(program_slots)").fetchall()
+    cols = {str(r["name"]) for r in rows}
+    if "repeat_until_minute" not in cols:
+        conn.execute(
+            "ALTER TABLE program_slots ADD COLUMN repeat_until_minute INTEGER"
+        )
 
 
 def ensure_sources_exist(
@@ -73,6 +84,9 @@ def _row_to_slot(
 ) -> ProgramSlot:
     """Convert a program_slots row and its joined source IDs to ProgramSlot."""
     slot_id = str(row["id"])
+    hourly = bool(row["repeat_hourly"])
+    raw_until = row["repeat_until_minute"]
+    until = int(raw_until) if hourly and raw_until is not None else None
     return ProgramSlot(
         id=slot_id,
         name=str(row["name"]),
@@ -80,7 +94,8 @@ def _row_to_slot(
         selection_mode=row["selection_mode"],
         start_minute=int(row["start_minute"]),
         end_minute=int(row["end_minute"]),
-        repeat_hourly=bool(row["repeat_hourly"]),
+        repeat_hourly=hourly,
+        repeat_until_minute=until,
         weekdays=json.loads(str(row["weekdays"])),
         end_on_episode_conclude=bool(row["end_on_episode_conclude"]),
         sort_order=int(row["sort_order"]),
@@ -157,11 +172,12 @@ def _insert_slot(
 ) -> None:
     """Insert one program slot and its ordered source mappings."""
     slot_id = slot.id if slot.id else str(uuid.uuid4())
+    until = slot.repeat_until_minute if slot.repeat_hourly else None
     conn.execute(
         "INSERT INTO program_slots (id, program_id, name, enabled, "
-        "selection_mode, start_minute, end_minute, repeat_hourly, weekdays, "
-        "end_on_episode_conclude, sort_order) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "selection_mode, start_minute, end_minute, repeat_hourly, "
+        "repeat_until_minute, weekdays, end_on_episode_conclude, sort_order) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             slot_id,
             program_id,
@@ -171,6 +187,7 @@ def _insert_slot(
             slot.start_minute,
             slot.end_minute,
             int(slot.repeat_hourly),
+            until,
             json.dumps(slot.weekdays),
             int(slot.end_on_episode_conclude),
             slot.sort_order if slot.sort_order else index,

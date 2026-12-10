@@ -71,6 +71,20 @@ pub fn migrate_source_content_columns(conn: &Connection) -> Result<(), CoreError
     Ok(())
 }
 
+pub fn migrate_slot_repeat_until(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(program_slots)")?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    if !cols.contains("repeat_until_minute") {
+        conn.execute(
+            "ALTER TABLE program_slots ADD COLUMN repeat_until_minute INTEGER",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn row_to_source(row: &Row<'_>) -> rusqlite::Result<Source> {
     let raw_type: String = row.get("type")?;
     let raw_order: String = row.get("podcast_order")?;
@@ -244,7 +258,7 @@ pub fn fetch_program_detail_conn(
 
     let mut slot_stmt = conn.prepare(
         "SELECT id, name, enabled, selection_mode, start_minute, end_minute, \
-         repeat_hourly, weekdays, end_on_episode_conclude, sort_order \
+         repeat_hourly, repeat_until_minute, weekdays, end_on_episode_conclude, sort_order \
          FROM program_slots WHERE program_id = ?1 \
          ORDER BY sort_order ASC, start_minute ASC, id ASC",
     )?;
@@ -257,9 +271,10 @@ pub fn fetch_program_detail_conn(
             r.get::<_, i32>(4)?,
             r.get::<_, i32>(5)?,
             r.get::<_, i32>(6)?,
-            r.get::<_, String>(7)?,
-            r.get::<_, i32>(8)?,
+            r.get::<_, Option<i32>>(7)?,
+            r.get::<_, String>(8)?,
             r.get::<_, i32>(9)?,
+            r.get::<_, i32>(10)?,
         ))
     })?;
     let mut slots = Vec::new();
@@ -272,6 +287,7 @@ pub fn fetch_program_detail_conn(
             start_minute,
             end_minute,
             repeat_hourly,
+            repeat_until_minute,
             weekdays_raw,
             end_on_ep,
             sort_order,
@@ -287,6 +303,11 @@ pub fn fetch_program_detail_conn(
             start_minute,
             end_minute,
             repeat_hourly: repeat_hourly != 0,
+            repeat_until_minute: if repeat_hourly != 0 {
+                repeat_until_minute
+            } else {
+                None
+            },
             weekdays,
             end_on_episode_conclude: end_on_ep != 0,
             sort_order,
@@ -471,11 +492,21 @@ pub fn validate_slot_input(slot: &ProgramSlotInput) -> Result<(), CoreError> {
             "end_minute must be in (start_minute, 1440]",
         ));
     }
-    if slot.repeat_hourly && slot.end_minute - slot.start_minute > 60 {
-        return Err(CoreError::validation(
-            "invalid_hourly_duration",
-            "Hourly slot duration cannot exceed 60 minutes",
-        ));
+    if slot.repeat_hourly {
+        if slot.end_minute - slot.start_minute > 60 {
+            return Err(CoreError::validation(
+                "invalid_hourly_duration",
+                "Hourly slot duration cannot exceed 60 minutes",
+            ));
+        }
+        if let Some(until) = slot.repeat_until_minute {
+            if until < slot.start_minute || until > 1440 {
+                return Err(CoreError::validation(
+                    "invalid_repeat_until",
+                    "repeat_until_minute must be in [start_minute, 1440]",
+                ));
+            }
+        }
     }
     if slot.weekdays.is_empty() || slot.weekdays.iter().any(|&d| !(0..=6).contains(&d)) {
         return Err(CoreError::validation(

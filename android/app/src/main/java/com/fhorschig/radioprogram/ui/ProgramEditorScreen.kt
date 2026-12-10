@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -109,7 +109,7 @@ fun ProgramEditorScreen(
             name = name.trim(),
             sourceIds = programSources.toList(),
             crossfadeMs = program.crossfadeMs.coerceIn(0, CrossfadeMath.MAX_CROSSFADE_MS),
-            slots = slots.mapIndexed { idx, s ->
+            slots = sortSlotInputsByStart(slots).mapIndexed { idx, s ->
                 s.copy(sortOrder = idx, weekdays = s.weekdays.sorted())
             },
         )
@@ -270,7 +270,14 @@ fun ProgramEditorScreen(
             }
         }
 
-        itemsIndexed(slots) { idx, slot ->
+        val sortedEntries = slots.withIndex().sortedWith(
+            compareBy<IndexedValue<ProgramSlotInput>> { it.value.startMinute }
+                .thenBy { it.value.endMinute }
+                .thenBy { it.value.name.lowercase() }
+        )
+        items(sortedEntries) { entry ->
+            val idx = entry.index
+            val slot = entry.value
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -289,7 +296,13 @@ fun ProgramEditorScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             val timeRange = "${formatEditorMinutes(slot.startMinute)}–${formatEditorMinutes(slot.endMinute)}"
-                            val freq = if (slot.repeatHourly) " · ${strings.repeatHourly}" else ""
+                            val untilMin = slot.repeatUntilMinute
+                            val freq = when {
+                                !slot.repeatHourly -> ""
+                                untilMin != null ->
+                                    " · ${strings.windowHourlyUntil} ${formatEditorMinutes(untilMin)}"
+                                else -> " · ${strings.windowHourly}"
+                            }
                             val mode = if (slot.selectionMode == SelectionMode.RANDOM) strings.modeRandom else strings.modeQueue
                             Text(
                                 text = "$timeRange$freq · $mode",
@@ -332,6 +345,7 @@ fun ProgramEditorScreen(
             startMinute = 480,
             endMinute = 495,
             repeatHourly = false,
+            repeatUntilMinute = null,
             weekdays = listOf(0, 1, 2, 3, 4, 5, 6),
             endOnEpisodeConclude = true,
             sortOrder = slots.size,
@@ -396,6 +410,9 @@ private fun SlotEditorDialog(
     var startText by remember { mutableStateOf(formatEditorMinutes(initial.startMinute)) }
     var endText by remember { mutableStateOf(formatEditorMinutes(initial.endMinute)) }
     var repeatHourly by remember { mutableStateOf(initial.repeatHourly) }
+    var repeatUntilText by remember {
+        mutableStateOf(initial.repeatUntilMinute?.let(::formatEditorMinutes).orEmpty())
+    }
     var endOnConclude by remember { mutableStateOf(initial.endOnEpisodeConclude) }
     var mode by remember { mutableStateOf(initial.selectionMode) }
     val selectedDays = remember { mutableStateListOf<Int>().apply { addAll(initial.weekdays) } }
@@ -404,8 +421,15 @@ private fun SlotEditorDialog(
 
     val startMin = parseMinutes(startText)
     val endMin = parseMinutes(endText)
+    val untilMin = if (repeatHourly && repeatUntilText.isNotBlank()) {
+        parseMinutes(repeatUntilText)
+    } else {
+        null
+    }
+    val untilValid = !repeatHourly || repeatUntilText.isBlank() ||
+        (untilMin != null && startMin != null && untilMin in startMin..1440)
     val timeValid = startMin != null && endMin != null && endMin > startMin &&
-        (!repeatHourly || (endMin - startMin) <= 60)
+        (!repeatHourly || (endMin - startMin) <= 60) && untilValid
     val formValid = name.isNotBlank() && timeValid && selectedDays.isNotEmpty() && selectedSources.isNotEmpty()
     val dirty = isSlotDraftDirty(
         initial = initial,
@@ -414,6 +438,7 @@ private fun SlotEditorDialog(
         startText = startText,
         endText = endText,
         repeatHourly = repeatHourly,
+        repeatUntilText = repeatUntilText,
         endOnConclude = endOnConclude,
         mode = mode,
         selectedDays = selectedDays.toList(),
@@ -439,18 +464,18 @@ private fun SlotEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = startText,
-                        onValueChange = { startText = it },
-                        label = { Text(strings.startTime) },
-                        singleLine = true,
+                    TimePickerField(
+                        label = strings.startTime,
+                        valueText = startText,
+                        onTimeSelected = { startText = it },
+                        strings = strings,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedTextField(
-                        value = endText,
-                        onValueChange = { endText = it },
-                        label = { Text(strings.endTime) },
-                        singleLine = true,
+                    TimePickerField(
+                        label = strings.endTime,
+                        valueText = endText,
+                        onTimeSelected = { endText = it },
+                        strings = strings,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -469,6 +494,24 @@ private fun SlotEditorDialog(
                 ) {
                     Text(strings.repeatHourly)
                     Switch(checked = repeatHourly, onCheckedChange = { repeatHourly = it })
+                }
+                if (repeatHourly) {
+                    TimePickerField(
+                        label = strings.radioRepeatUntil,
+                        valueText = repeatUntilText,
+                        onTimeSelected = { repeatUntilText = it },
+                        strings = strings,
+                        modifier = Modifier.fillMaxWidth(),
+                        optional = true,
+                        onClear = { repeatUntilText = "" },
+                    )
+                    if (!untilValid) {
+                        Text(
+                            text = strings.slotUntilInvalid,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RoseErr,
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -526,6 +569,7 @@ private fun SlotEditorDialog(
                             startMinute = startMin!!,
                             endMinute = endMin!!,
                             repeatHourly = repeatHourly,
+                            repeatUntilMinute = if (repeatHourly) untilMin else null,
                             weekdays = selectedDays.sorted(),
                             endOnEpisodeConclude = endOnConclude,
                             sortOrder = initial.sortOrder,

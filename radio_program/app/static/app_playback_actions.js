@@ -29,6 +29,9 @@ export function buildPlaybackActions(ctx) {
         state.listening = true;
       }
       render.header();
+      if (state.view === "programs") {
+        render.main();
+      }
     },
     toggleCast: async () => {
       state.castOpen = !state.castOpen;

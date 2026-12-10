@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, Timelike};
+use chrono::{DateTime, Datelike, Duration, FixedOffset};
 
 use crate::models::{ProgramSlot, SlotInstanceKey, SlotMatch};
 use crate::scheduler::{format_dt, make_local_dt, parse_dt, slot_precedence_key};
@@ -17,20 +17,25 @@ pub fn next_slot_start(
     }
     let offset = *after.offset();
     if slot.repeat_hourly {
-        let minute = (slot.start_minute % 60) as u32;
+        let first_min = slot.start_minute;
+        let last_min = slot.repeat_until_minute.unwrap_or(1439).min(1439);
+        if first_min > last_min {
+            return None;
+        }
         for day_off in 0..=SLOT_HORIZON_DAYS {
             let day = after.date_naive() + Duration::days(day_off);
             let wd = day.weekday().num_days_from_monday() as i32;
             if !slot.weekdays.contains(&wd) {
                 continue;
             }
-            let start_h = if day_off == 0 { after.hour() } else { 0 };
-            for hour in start_h..24 {
-                if let Some(cand) = make_local_dt(offset, day, hour, minute) {
+            let mut m = first_min;
+            while m <= last_min {
+                if let Some(cand) = make_local_dt(offset, day, (m / 60) as u32, (m % 60) as u32) {
                     if cand > after && !skipped.contains(&(slot.id.clone(), format_dt(cand))) {
                         return Some(cand);
                     }
                 }
+                m += 60;
             }
         }
         None
@@ -127,7 +132,7 @@ mod tests {
     use super::*;
     use crate::models::SelectionMode;
 
-    fn mk_slot(id: &str, start: i32, end: i32, hourly: bool) -> ProgramSlot {
+    fn mk_slot(id: &str, start: i32, end: i32, hourly: bool, until: Option<i32>) -> ProgramSlot {
         ProgramSlot {
             id: id.into(),
             name: id.into(),
@@ -136,6 +141,7 @@ mod tests {
             start_minute: start,
             end_minute: end,
             repeat_hourly: hourly,
+            repeat_until_minute: until,
             weekdays: vec![0, 1, 2, 3, 4, 5, 6],
             end_on_episode_conclude: true,
             sort_order: 0,
@@ -146,8 +152,8 @@ mod tests {
     #[test]
     fn finds_next_daily_and_hourly_starts_respecting_skips() {
         let now = parse_dt("2026-03-02T07:50:00+01:00").unwrap();
-        let hourly = mk_slot("hr", 0, 5, true);
-        let daily = mk_slot("day", 8 * 60 + 15, 8 * 60 + 30, false);
+        let hourly = mk_slot("hr", 0, 5, true, None);
+        let daily = mk_slot("day", 8 * 60 + 15, 8 * 60 + 30, false, None);
         let empty = HashSet::new();
 
         let next_hr = next_slot_start(&hourly, now, &empty).unwrap();
@@ -167,5 +173,20 @@ mod tests {
         remove_future_skipped_set(&mut skipped, now);
         assert_eq!(count_future_skipped_set(&skipped, now), 0);
         assert_eq!(skipped.len(), 1);
+    }
+
+    #[test]
+    fn next_hourly_slot_respects_start_and_until() {
+        let empty = HashSet::new();
+        let mut s = mk_slot("news", 8 * 60, 8 * 60 + 10, true, Some(18 * 60));
+        s.weekdays = vec![0]; // Mondays only
+
+        let early = parse_dt("2026-03-02T06:50:00+01:00").unwrap();
+        let next_early = next_slot_start(&s, early, &empty).unwrap();
+        assert_eq!(format_dt(next_early), "2026-03-02T08:00:00+01:00");
+
+        let late = parse_dt("2026-03-02T18:05:00+01:00").unwrap();
+        let next_late = next_slot_start(&s, late, &empty).unwrap();
+        assert_eq!(format_dt(next_late), "2026-03-09T08:00:00+01:00");
     }
 }

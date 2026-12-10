@@ -10,9 +10,9 @@ use crate::db_podcast_cache;
 use crate::db_queries::{
     backfill_fade_settings, backfill_program_sources, backfill_seed_urls, ensure_sources_exist,
     fetch_program_detail_conn, fetch_program_sources, fetch_source_conn, is_constraint_err,
-    migrate_source_content_columns, normalize_program_sources, open_connection,
-    replace_program_sources, resolve_and_validate_source_input, row_to_source, seed_if_empty,
-    utc_now_iso, validate_slot_input, SOURCE_SELECT_SQL,
+    migrate_slot_repeat_until, migrate_source_content_columns, normalize_program_sources,
+    open_connection, replace_program_sources, resolve_and_validate_source_input, row_to_source,
+    seed_if_empty, utc_now_iso, validate_slot_input, SOURCE_SELECT_SQL,
 };
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
@@ -55,6 +55,7 @@ impl RadioDb {
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         migrate_source_content_columns(&conn)?;
+        migrate_slot_repeat_until(&conn)?;
         db_history::migrate_song_votes_global(&mut conn)?;
         let now = utc_now_iso();
         seed_if_empty(&conn, &now)?;
@@ -511,8 +512,8 @@ impl RadioDb {
             tx.execute(
                 "INSERT INTO program_slots (id, program_id, name, enabled, \
                  selection_mode, start_minute, end_minute, repeat_hourly, \
-                 weekdays, end_on_episode_conclude, sort_order) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 repeat_until_minute, weekdays, end_on_episode_conclude, sort_order) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     slot_id,
                     program_id,
@@ -522,6 +523,11 @@ impl RadioDb {
                     slot.start_minute,
                     slot.end_minute,
                     i32::from(slot.repeat_hourly),
+                    if slot.repeat_hourly {
+                        slot.repeat_until_minute
+                    } else {
+                        None
+                    },
                     weekdays_json,
                     i32::from(slot.end_on_episode_conclude),
                     sort_order
@@ -940,6 +946,7 @@ mod tests {
                         start_minute: 480,
                         end_minute: 495,
                         repeat_hourly: false,
+                        repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 0,
@@ -1964,6 +1971,90 @@ mod tests {
 
         let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
         assert_eq!(db.get_vote_state("keep.mp3".into()).unwrap().like_count, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn slot_repeat_until_migrates_legacy_db_and_persists() {
+        let path = std::env::temp_dir().join(format!(
+            "radio_core_test_slot_until_mig_{}.db",
+            Uuid::new_v4()
+        ));
+        let conn = open_connection(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sources (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 type TEXT NOT NULL,
+                 url TEXT,
+                 path TEXT,
+                 podcast_order TEXT NOT NULL DEFAULT 'newest_first',
+                 podcast_age_filter TEXT NOT NULL DEFAULT 'all',
+                 parent_source_id TEXT,
+                 content_config TEXT,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE programs (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 default_source_id TEXT NOT NULL,
+                 fallback_source_id TEXT NOT NULL,
+                 crossfade_ms INTEGER NOT NULL DEFAULT 500,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE program_slots (
+                 id TEXT PRIMARY KEY,
+                 program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+                 name TEXT NOT NULL,
+                 enabled INTEGER NOT NULL DEFAULT 1,
+                 selection_mode TEXT NOT NULL DEFAULT 'queue',
+                 start_minute INTEGER NOT NULL,
+                 end_minute INTEGER NOT NULL,
+                 repeat_hourly INTEGER NOT NULL DEFAULT 0,
+                 weekdays TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]',
+                 end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,
+                 sort_order INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO sources VALUES ('nas_default','NAS','file',NULL,'','newest_first','all',NULL,NULL,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO sources VALUES ('br3_live','BR3','radio','https://ex.com/b3',NULL,'newest_first','all',NULL,NULL,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO programs VALUES ('standardprogramm','Std','nas_default','br3_live',500,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO program_slots VALUES ('legacy-slot','standardprogramm','Legacy',1,'queue',0,5,1,'[0,1,2,3,4]',1,0);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        let before = db.get_program("standardprogramm".into()).unwrap();
+        assert_eq!(before.slots.len(), 1);
+        assert_eq!(before.slots[0].repeat_until_minute, None);
+
+        let updated = db
+            .update_program(
+                "standardprogramm".into(),
+                ProgramUpdateInput {
+                    name: "Std".into(),
+                    source_ids: vec!["nas_default".into(), "br3_live".into()],
+                    crossfade_ms: 500,
+                    slots: vec![ProgramSlotInput {
+                        id: Some("hourly-slot".into()),
+                        name: "Hourly".into(),
+                        enabled: true,
+                        selection_mode: SelectionMode::Queue,
+                        start_minute: 8 * 60,
+                        end_minute: 8 * 60 + 10,
+                        repeat_hourly: true,
+                        repeat_until_minute: Some(18 * 60),
+                        weekdays: vec![0, 1, 2, 3, 4],
+                        end_on_episode_conclude: true,
+                        sort_order: 0,
+                        source_ids: vec!["br3_live".into()],
+                    }],
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.slots[0].repeat_until_minute, Some(18 * 60));
         let _ = std::fs::remove_file(path);
     }
 }

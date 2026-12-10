@@ -1,7 +1,7 @@
 import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { importIcon } from "./icons.js";
+import { importIcon, pauseIcon, playIcon } from "./icons.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 import { newProgramSnapshot } from "./unsaved.js";
 
@@ -74,7 +74,13 @@ export function renderProgramsView(root, state, actions) {
     ])
   );
   const cards = state.programs.map((prog) =>
-    renderProgramCard(prog, prog.id === state.activeProgramId, srcMap, actions)
+    renderProgramCard(
+      prog,
+      prog.id === state.activeProgramId,
+      Boolean(state.listening),
+      srcMap,
+      actions
+    )
   );
   root.appendChild(el("div", { className: "card-grid" }, cards));
 }
@@ -90,7 +96,30 @@ function resolveCardChain(prog) {
   return out.filter(Boolean);
 }
 
-function renderProgramCard(prog, isActive, srcMap, actions) {
+function buildActiveActionBtn(isActive, listening, progId, actions) {
+  if (!isActive) {
+    return el("button", {
+      className: "btn-primary",
+      text: t("activate"),
+      onClick: () => actions.activateProgram(progId),
+    });
+  }
+  const label = listening ? t("pause_listen") : t("listen");
+  return el("button", {
+    className: listening
+      ? "btn-primary btn-active active-listen-btn"
+      : "btn-primary active-listen-btn",
+    title: label,
+    "aria-label": label,
+    "aria-pressed": String(listening),
+    onClick: actions.toggleListen,
+  }, [
+    listening ? pauseIcon() : playIcon(),
+    el("span", { text: label }),
+  ]);
+}
+
+function renderProgramCard(prog, isActive, listening, srcMap, actions) {
   const chain = resolveCardChain(prog);
   const defName = srcMap.get(chain[0]) || chain[0] || "";
   const fbChain = chain
@@ -119,12 +148,7 @@ function renderProgramCard(prog, isActive, srcMap, actions) {
       text: t("slot_count", { count: prog.slot_count }),
     }),
     el("div", { className: "card-actions" }, [
-      el("button", {
-        className: isActive ? "" : "btn-primary",
-        disabled: isActive,
-        text: t("activate"),
-        onClick: () => actions.activateProgram(prog.id),
-      }),
+      buildActiveActionBtn(isActive, listening, prog.id, actions),
       el("button", {
         text: t("edit"),
         onClick: () => actions.openProgram(prog.id),
