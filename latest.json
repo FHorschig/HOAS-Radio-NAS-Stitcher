@@ -1,9 +1,9 @@
 {
-  "versionCode": 24,
-  "versionName": "1.6.0",
-  "apkFile": "RadioProgram-v1.6.0-debug.apk",
-  "sha256": "878b5f046a5e497e348558e2873afcb2dcdee483baf8ec2090e28d4902f7f951",
-  "sizeBytes": 35797780,
-  "commit": "465da55",
-  "notes": "UX & Cast latency release: sorted slot list, hourly repeat-until, Material 3 24h time pickers with 24:00 end-of-day toggle, Listen/Pause moved onto active program card, fast Cast startup (prewarm + MP3 pre-roll), and post-review fixes."
+  "versionCode": 25,
+  "versionName": "1.6.1",
+  "apkFile": "RadioProgram-v1.6.1-debug.apk",
+  "sha256": "7cda1a55f78aa349780ea6e076bca9df47b042cbba7a1241b5ed49feac8a7633",
+  "sizeBytes": 36384555,
+  "commit": "51476e7",
+  "notes": "UX & icon polish release: collapsible source pickers on existing programs/populated slots, empty default slot drafts, scroll-preserving tree & episode pickers with icon-only expand/collapse toggle, full-width 2-row Up Next queue without index numbers, compact icon action buttons, and post-review fixes."
 }
