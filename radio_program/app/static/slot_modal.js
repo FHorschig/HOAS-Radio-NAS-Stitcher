@@ -31,7 +31,7 @@ export function renderSlotModal(root, state, actions) {
       buildNameEnabledRow(draft),
       buildTimeInputsRow(draft),
       buildModeRow(draft, rerender),
-      buildSourcesSection(draft, state.sources, actions, rerender),
+      buildSourcesSection(draft, state.sources, rerender),
       buildHourlyRow(draft, rerender),
       buildWeekdaysRow(draft, rerender),
       hasPod ? buildEndOnEpCheckbox(draft) : null,

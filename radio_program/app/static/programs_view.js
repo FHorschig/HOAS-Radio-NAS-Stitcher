@@ -4,6 +4,7 @@ import { t } from "./i18n.js";
 import { exportIcon, importIcon, pauseIcon, playIcon } from "./icons.js";
 import {
   addIcon,
+  cardIconBtn,
   checkCircleIcon,
   deleteIcon,
   editIcon,
@@ -105,14 +106,6 @@ function resolveCardChain(prog) {
     out.push(prog.fallback_source_id);
   }
   return out.filter(Boolean);
-}
-
-function cardIconBtn(svg, label, onClick, cls = "header-icon-btn") {
-  return el(
-    "button",
-    { className: cls, title: label, "aria-label": label, onClick },
-    [svg]
-  );
 }
 
 function buildActiveActionBtn(isActive, listening, progId, actions) {

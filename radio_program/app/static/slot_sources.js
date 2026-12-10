@@ -3,7 +3,7 @@ import { t } from "./i18n.js";
 import { defaultSourceFilter } from "./source_filter.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 
-export function buildSourcesSection(draft, sources, _actions, rerender) {
+export function buildSourcesSection(draft, sources, rerender) {
   draft._picker = draft._picker || defaultSourceFilter();
   const byType = new Map(sources.map((s) => [s.id, s.type]));
   let hadPod = draft.source_ids.some((id) => byType.get(id) === "podcast");

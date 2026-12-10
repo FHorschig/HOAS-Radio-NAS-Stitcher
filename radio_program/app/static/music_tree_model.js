@@ -157,3 +157,15 @@ export function setAllExpanded(node, expandedSet, open) {
     setAllExpanded(child, expandedSet, open);
   }
 }
+
+export function hasAnyExpandedDir(node, expandedSet) {
+  for (const child of node.dirs.values()) {
+    if (
+      expandedSet.has(child.path) ||
+      hasAnyExpandedDir(child, expandedSet)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

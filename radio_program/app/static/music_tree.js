@@ -10,6 +10,7 @@ import {
   countSelectedFiles,
   dirSelectionState,
   filterTreeNode,
+  hasAnyExpandedDir,
   isFileSelected,
   setAllExpanded,
   sortTreeItems,
@@ -30,7 +31,7 @@ export function buildMusicTree(opts) {
         type: "button",
         className: "header-icon-btn",
         onClick: () => {
-          if (ui.expanded.size > 0) {
+          if (hasAnyExpandedDir(fullRoot, ui.expanded)) {
             ui.expanded.clear();
           } else {
             setAllExpanded(fullRoot, ui.expanded, true);
@@ -93,7 +94,7 @@ function syncExpandToggle(ctx) {
   if (!ctx.toggleBtn) {
     return;
   }
-  const anyOpen = ctx.ui.expanded.size > 0;
+  const anyOpen = hasAnyExpandedDir(ctx.fullRoot, ctx.ui.expanded);
   const lbl = t(anyOpen ? "collapse_all" : "expand_all");
   ctx.toggleBtn.title = lbl;
   ctx.toggleBtn.setAttribute("aria-label", lbl);

@@ -102,15 +102,16 @@ fun UpcomingSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (skippedCount > 0) {
-                        IconButton(onClick = onRestoreSkipped) {
-                            BadgedBox(
-                                badge = {
-                                    Badge { Text("$skippedCount") }
-                                },
-                            ) {
+                        BadgedBox(
+                            badge = {
+                                Badge { Text("$skippedCount") }
+                            },
+                        ) {
+                            IconButton(onClick = onRestoreSkipped) {
                                 Icon(
                                     Icons.Default.Restore,
-                                    contentDescription = "${strings.upcomingRestoreSkipped} ($skippedCount)",
+                                    contentDescription =
+                                        "${strings.upcomingRestoreSkipped} ($skippedCount)",
                                 )
                             }
                         }

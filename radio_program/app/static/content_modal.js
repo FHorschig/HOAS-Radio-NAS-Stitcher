@@ -44,6 +44,7 @@ export function renderContentFormModal(root, state, actions) {
     ]);
     const parentSel = makeSelect(parentPairs, draft.parent_source_id, (v) => {
       draft.parent_source_id = v;
+      modal.treeUi = null;
       modal.loadError = "";
       redraw();
       maybeAutoload(rootMap.get(v), draft, modal, loadEps, loadFiles);

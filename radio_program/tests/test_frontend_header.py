@@ -303,14 +303,19 @@ def test_web_collapsible_picker_and_tree_scroll() -> None:
     slot_src = (STATIC / "slot_sources.js").read_text(encoding="utf-8")
     act_js = (STATIC / "app_actions.js").read_text(encoding="utf-8")
     tree_js = (STATIC / "music_tree.js").read_text(encoding="utf-8")
+    pod_js = (STATIC / "podcast_content_editor.js").read_text(encoding="utf-8")
     assert "innerHTML" not in icons_act and "openSourceForm" not in ed_js
     assert (
         "openSourceForm" not in slot_src and "collapsiblePicker: true" in ed_js
     )
+    assert "initialPickerOpen: !draft.source_ids.length" in slot_src
     assert "initialPickerOpen: false" in ed_js and "source_ids: []" in act_js
     assert "replaceChildren" in tree_js and "prevScroll" in tree_js
+    assert "replaceChildren" in pod_js and "prevScroll" in pod_js
     assert (
-        "unfoldMoreIcon" in tree_js and 'text: t("expand_all")' not in tree_js
+        "hasAnyExpandedDir" in tree_js
+        and "unfoldMoreIcon" in tree_js
+        and 'text: t("expand_all")' not in tree_js
     )
 
 
@@ -335,7 +340,11 @@ def test_android_collapsible_picker_queue_tree_and_icons() -> None:
     assert "buildEmptySlotDraft(" in ed_kt
     assert "sources.firstOrNull()?.id" not in ed_kt
     assert "initialPickerExpanded = false" in ed_kt
+    assert "initialPickerExpanded = initial.sourceIds.isEmpty()" in ed_kt
     assert "UnfoldMore" in tree_kt and "UnfoldLess" in tree_kt
     assert "TextButton" not in tree_kt
     assert "#${entry.index}" not in up_kt and "FilledTonalIconButton" in up_kt
+    assert up_kt.index("BadgedBox(") < up_kt.index(
+        "IconButton(onClick = onRestoreSkipped)"
+    )
     assert strings_kt.count("close =") == EXPECTED_LANG_COUNT

@@ -894,6 +894,7 @@ private fun ContentEditorDialog(
                                     )
                                 }
                             }
+                            val episodeScrollState = rememberScrollState()
                             val visibleEps = remember(episodes, episodeSearch) {
                                 val q = episodeSearch.trim().lowercase()
                                 if (q.isEmpty()) episodes
@@ -925,7 +926,7 @@ private fun ContentEditorDialog(
                                     else -> Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .verticalScroll(rememberScrollState()),
+                                            .verticalScroll(episodeScrollState),
                                     ) {
                                         visibleEps.forEach { ep ->
                                             val checked = ep.guid in selectedGuids

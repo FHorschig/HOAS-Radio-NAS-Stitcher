@@ -1,4 +1,13 @@
+import { el } from "./dom.js";
 import { makeIconSvg, svgNode } from "./icons.js";
+
+export function cardIconBtn(svg, label, onClick, cls = "header-icon-btn") {
+  return el(
+    "button",
+    { className: cls, title: label, "aria-label": label, onClick },
+    [svg]
+  );
+}
 
 function pathIcon(d) {
   return makeIconSvg([svgNode("path", { d })]);

@@ -7,6 +7,7 @@ import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import {
   addIcon,
+  cardIconBtn,
   deleteIcon,
   downloadIcon,
   editIcon,
@@ -62,14 +63,6 @@ function populateContentGrid(listRoot, state, filter, actions) {
   for (const item of shown) {
     listRoot.appendChild(renderContentCard(item, srcMap, actions));
   }
-}
-
-function cardIconBtn(svg, label, onClick, cls = "header-icon-btn") {
-  return el(
-    "button",
-    { className: cls, title: label, "aria-label": label, onClick },
-    [svg]
-  );
 }
 
 function renderContentCard(item, srcMap, actions) {
