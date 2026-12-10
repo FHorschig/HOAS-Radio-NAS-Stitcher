@@ -1,9 +1,9 @@
 {
-  "versionCode": 20,
-  "versionName": "1.3.0",
-  "apkFile": "RadioProgram-v1.3.0-debug.apk",
-  "sha256": "1cd1658bffe335bb588a3d8772dac026680daaff8d91aef0288d16abaf3b9282",
-  "sizeBytes": 35063193,
-  "commit": "481c358",
-  "notes": "Resolves all 21 backlog findings: pre-trigger abort/pause recovery, gapless EOF tail preservation, DB cache & v1 fade migration, Settings/Editor navigation cleanup, and scoped program/sources exports."
+  "versionCode": 21,
+  "versionName": "1.4.0",
+  "apkFile": "RadioProgram-v1.4.0-debug.apk",
+  "sha256": "6f58dcfbef10e8b6001140107951793821e444cb37bd37ca3be9760406174515",
+  "sizeBytes": 35479153,
+  "commit": "fc20ad2",
+  "notes": "Weighted shuffling with global 7-day decaying hotness, repeatable likes with dynamic thumb scaling, non-skipping dislikes, and live queue mutation."
 }
