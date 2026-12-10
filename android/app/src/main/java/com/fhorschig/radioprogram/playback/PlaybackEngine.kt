@@ -820,6 +820,7 @@ class PlaybackEngine(
             if (historyRecorded) return
             if (shouldCompletePodcast(elapsed, duration, false)) {
                 historyRecorded = true
+                cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)
                 persistPlayedItem(prog.id, cur)
             } else if (elapsed >= 2.0 && abs(elapsed - lastPodcastProgressFlushSec) >= PODCAST_PROGRESS_FLUSH_SEC) {
                 val ep = cur.episode ?: return
@@ -851,7 +852,10 @@ class PlaybackEngine(
         val elapsed = computeElapsedSec(cur)
         val dur = cur.durationSec ?: playerDurationSec()
         if (cur.source.sourceType == SourceType.PODCAST) {
-            if (historyRecorded) return
+            if (historyRecorded) {
+                cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)
+                return
+            }
             if (shouldCompletePodcast(elapsed, dur, cleanEof)) {
                 historyRecorded = true
                 cacheCoordinator?.markPendingAutoDelete(cur.source, cur.episode)

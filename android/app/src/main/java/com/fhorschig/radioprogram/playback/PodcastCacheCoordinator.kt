@@ -6,6 +6,7 @@ import android.util.Log
 import com.fhorschig.radioprogram.media.HttpFetcher
 import com.fhorschig.radioprogram.media.PodcastEpisodeCache
 import com.fhorschig.radioprogram.media.PodcastPrecacheResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,6 +67,7 @@ class PodcastCacheCoordinator(
                         it.contentConfig?.precacheEpisodes == true
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 Log.w(TAG, "Failed listing precache podcast contents", err)
             }.getOrDefault(emptyList())
         }
@@ -73,6 +75,7 @@ class PodcastCacheCoordinator(
             runCatching {
                 syncContent(content, bypassCache = false, allowMetered = false)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 Log.w(TAG, "Background podcast precache failed for ${content.name}", err)
             }
         }
@@ -93,7 +96,10 @@ class PodcastCacheCoordinator(
         val parent = withContext(Dispatchers.IO) {
             val pid = content.parentSourceId ?: return@withContext null
             runCatching { core.getSource(pid) }
-                .onFailure { err -> Log.w(TAG, "Failed loading parent source $pid", err) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed loading parent source $pid", err)
+                }
                 .getOrNull()
         } ?: return PodcastPrecacheResult(0, 0, 0)
         val url = parent.url ?: return PodcastPrecacheResult(0, 0, 0)
@@ -111,6 +117,7 @@ class PodcastCacheCoordinator(
             runCatching {
                 syncContent(content, bypassCache = true, allowMetered = false)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 Log.w(TAG, "Scheduled podcast precache failed for ${content.name}", err)
             }
         }
@@ -144,6 +151,7 @@ class PodcastCacheCoordinator(
                 runCatching {
                     cache.deleteIfAutoEnabled(sourceId, guid)
                 }.onFailure { err ->
+                    if (err is CancellationException) throw err
                     Log.w(TAG, "Auto-delete failed for $sourceId/$guid", err)
                 }
             }
@@ -155,6 +163,7 @@ class PodcastCacheCoordinator(
             runCatching {
                 cache.sweepPlayedIfEnabled(exclude)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 Log.w(TAG, "Played podcast cache sweep failed", err)
             }.getOrDefault(0 to 0L)
         }

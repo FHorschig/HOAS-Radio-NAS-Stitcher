@@ -45,9 +45,6 @@ class UpcomingService:
 
     async def get_upcoming(self, limit: int = 30) -> UpcomingResponse:
         """Compute current playback and next N scheduled entries cleanly."""
-        await self._ctx.planner.vote_sync.sync_if_stale(
-            self._ctx.clocks.now_fn().isoformat()
-        )
         program = await self._ctx.db.run(self._ctx.db.get_active_program)
         sources = await load_program_sources(self._ctx.db, program)
         inputs = await fetch_inputs(
@@ -70,6 +67,8 @@ class UpcomingService:
     ) -> list[str]:
         """Snapshot upcoming file paths under lock off event loop."""
         async with self._ctx.lock:
+            now_iso = self._ctx.clocks.now_fn().isoformat()
+            await self._ctx.planner.vote_sync.sync_if_stale(now_iso)
             peeked = await asyncio.to_thread(
                 peek_all, self._ctx, program_id, files_by_src, limit
             )

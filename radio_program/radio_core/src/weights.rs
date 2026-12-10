@@ -541,7 +541,13 @@ fn rebalance_neutral_copies(
         keep
     });
     let boundary = queue.last().map(String::as_str).or(last);
-    if tail.len() > 1 {
+    if tail.len() == 1 && boundary == Some(tail[0].as_str()) {
+        if boundary != Some(file_path) {
+            tail.insert(0, file_path.to_string());
+        } else if in_head {
+            tail.clear();
+        }
+    } else if tail.len() > 1 {
         repair_no_adjacent(&mut tail, boundary, rng);
     }
     queue.extend(tail);
@@ -961,6 +967,28 @@ mod tests {
         );
         for pair in queue.windows(2) {
             assert_ne!(pair[0], pair[1]);
+        }
+    }
+
+    #[test]
+    fn clearing_like_on_short_tail_preserves_non_adjacency() {
+        let now = base_time();
+        let mut known: HashSet<String> = (0..8).map(|i| format!("o{i}.mp3")).collect();
+        known.insert("x.mp3".to_string());
+        known.insert("fp.mp3".to_string());
+        let mut queue = vec![
+            "x.mp3".to_string(),
+            "fp.mp3".to_string(),
+            "x.mp3".to_string(),
+            "fp.mp3".to_string(),
+            "x.mp3".to_string(),
+        ];
+        let mut deck = Vec::new();
+        let mut rng = StdRng::seed_from_u64(99);
+        let cleared = apply_vote_transition(None, "fp.mp3", 0, now);
+        mutate_queue_for_vote(&mut queue, &mut deck, &known, &cleared, None, now, &mut rng);
+        for pair in queue.windows(2) {
+            assert_ne!(pair[0], pair[1], "adjacent repeat in {queue:?}");
         }
     }
 }

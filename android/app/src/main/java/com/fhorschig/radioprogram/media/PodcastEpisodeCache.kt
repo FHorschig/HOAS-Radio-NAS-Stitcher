@@ -1,6 +1,7 @@
 package com.fhorschig.radioprogram.media
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import uniffi.radio_core.CachedPodcastEpisode
@@ -62,7 +63,10 @@ class PodcastEpisodeCache(
         }
         val historyId = content.parentSourceId?.takeIf { it.isNotBlank() } ?: parent.id
         val playedGuids = runCatching { core.getAllPlayedGuids(historyId) }
-            .onFailure { err -> Log.w(TAG, "Failed loading played GUIDs for $historyId", err) }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Failed loading played GUIDs for $historyId", err)
+            }
             .getOrDefault(emptyList())
         val nowIso = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
         val matching = filterContentEpisodes(episodes, content, playedGuids, nowIso)
@@ -74,6 +78,9 @@ class PodcastEpisodeCache(
             cacheDir.mkdirs()
             var usedBytes = runCatching {
                 core.listCachedPodcastEpisodes().sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Failed calculating cached podcast bytes", err)
             }.getOrDefault(0L)
             var downloaded = 0
             var alreadyCached = 0
@@ -92,7 +99,10 @@ class PodcastEpisodeCache(
                 val dest = File(cacheDir, fileName)
                 val cap = minOf(maxEpisodeBytes, remaining)
                 val bytes = runCatching { downloader.downloadToFile(ep.url, dest, cap) }
-                    .onFailure { err -> Log.w(TAG, "Download error for ${ep.guid}: ${err.message}", err) }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Download error for ${ep.guid}: ${err.message}", err)
+                    }
                     .getOrNull()
                 if (bytes != null && bytes > 0L) {
                     core.upsertCachedPodcastEpisode(

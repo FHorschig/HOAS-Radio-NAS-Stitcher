@@ -227,6 +227,12 @@ fun RadioApp(container: AppContainer) {
         reloadAll()
     }
 
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == 4) {
+            cacheUi.refreshFromDb()
+        }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->

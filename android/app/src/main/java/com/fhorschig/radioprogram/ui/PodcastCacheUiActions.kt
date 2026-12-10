@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.playback.PlaybackEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -50,10 +51,14 @@ class PodcastCacheUiController(
 
     suspend fun refreshFromDb() {
         val loadedAutoDel = withContext(Dispatchers.IO) {
-            runCatching { core.getAutoDeletePlayedEpisodes() }.getOrDefault(false)
+            runCatching { core.getAutoDeletePlayedEpisodes() }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(false)
         }
         val loadedEps = withContext(Dispatchers.IO) {
-            runCatching { core.listCachedPodcastEpisodes() }.getOrDefault(emptyList())
+            runCatching { core.listCachedPodcastEpisodes() }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrDefault(emptyList())
         }
         applyLoaded(loadedAutoDel, loadedEps)
     }
@@ -69,7 +74,10 @@ class PodcastCacheUiController(
                     engine.sweepPlayedPodcastCache()
                 }
                 refreshFromDb()
-            }.onFailure(onError)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                onError(err)
+            }
         }
     }
 
@@ -87,7 +95,10 @@ class PodcastCacheUiController(
                         res.cachedCount,
                     ),
                 )
-            }.onFailure(onError)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                onError(err)
+            }
         }
     }
 
