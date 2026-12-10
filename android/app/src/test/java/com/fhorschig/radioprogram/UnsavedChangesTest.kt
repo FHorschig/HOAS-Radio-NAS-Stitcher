@@ -1,16 +1,19 @@
 package com.fhorschig.radioprogram
 
 import com.fhorschig.radioprogram.ui.clampPickerMinutes
+import com.fhorschig.radioprogram.ui.formatEditorMinutes
 import com.fhorschig.radioprogram.ui.isContentDraftDirty
 import com.fhorschig.radioprogram.ui.isNewProgramDraftDirty
 import com.fhorschig.radioprogram.ui.isProgramEditorDirty
 import com.fhorschig.radioprogram.ui.isSettingsDirty
 import com.fhorschig.radioprogram.ui.isSlotDraftDirty
 import com.fhorschig.radioprogram.ui.isSourceDraftDirty
+import com.fhorschig.radioprogram.ui.parseEditorTimeMinutes
 import com.fhorschig.radioprogram.ui.sortSlotInputsByStart
 import com.fhorschig.radioprogram.ui.toSlotInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.radio_core.ContentConfig
@@ -296,6 +299,53 @@ class UnsavedChangesTest {
                 startText = "08:00",
                 endText = "08:10",
                 repeatHourly = true,
+                repeatUntilText = "",
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+    }
+
+    @Test
+    fun midnight2400FormattingAndParsingWorkCorrectly() {
+        assertEquals("00:00", formatEditorMinutes(0))
+        assertEquals("24:00", formatEditorMinutes(1440))
+        assertEquals(0, parseEditorTimeMinutes("00:00"))
+        assertEquals(1439, parseEditorTimeMinutes("23:59"))
+        assertEquals(1440, parseEditorTimeMinutes("24:00"))
+        assertNull(parseEditorTimeMinutes("24:01"))
+
+        val eodSlot = mkSlot(
+            id = "eod",
+            name = "Late",
+            startMinute = 1439,
+            endMinute = 1440,
+        ).toSlotInput()
+        assertFalse(
+            isSlotDraftDirty(
+                initial = eodSlot,
+                name = "Late",
+                enabled = true,
+                startText = "23:59",
+                endText = "24:00",
+                repeatHourly = false,
+                repeatUntilText = "",
+                endOnConclude = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+        assertTrue(
+            isSlotDraftDirty(
+                initial = eodSlot,
+                name = "Late",
+                enabled = true,
+                startText = "23:59",
+                endText = "23:59",
+                repeatHourly = false,
                 repeatUntilText = "",
                 endOnConclude = true,
                 mode = SelectionMode.QUEUE,

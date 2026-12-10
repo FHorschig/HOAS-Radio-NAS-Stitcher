@@ -261,9 +261,16 @@ def test_web_slot_list_time_picker_and_hourly_until_ui() -> None:
     )
     assert '"24:00"' in slot_time_js and ".timeline-canvas" not in css
     assert ".slot-list-panel" in css and "body.is-dragging" in css
-    for key in ("no_slots_hint:", "slot_until_invalid:", "clear_time:"):
-        assert key in (STATIC / "i18n_de.js").read_text(encoding="utf-8")
-        assert key in (STATIC / "i18n_en.js").read_text(encoding="utf-8")
+    de_js = (STATIC / "i18n_de.js").read_text(encoding="utf-8")
+    en_js = (STATIC / "i18n_en.js").read_text(encoding="utf-8")
+    for key in (
+        "no_slots_hint:",
+        "slot_until_invalid:",
+        "clear_time:",
+        "end_of_day_title:",
+    ):
+        assert key in de_js and key in en_js
+    assert "stop_listen:" not in de_js and "stop_listen:" not in en_js
 
 
 def test_android_slot_list_time_picker_parity() -> None:

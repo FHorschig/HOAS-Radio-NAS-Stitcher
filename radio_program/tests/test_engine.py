@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from app.engine_encoder import (
 from app.engine_mixer import PcmMixer
 from app.engine_proc import InputWorker
 from app.engine_state import EngineConfig, RetryConfig
+from app.engine_wiring import sync_encoder_preroll
 from app.errors import ApiError
 from app.models import (
     ProgramCreate,
@@ -683,12 +685,41 @@ async def test_stream_engine_prewarm_and_idle_shutdown(
         await eng.shutdown()
 
 
+def _raise_busy(calls: list[str], tag: str) -> Callable[..., None]:
+    """Return a stub that records tag then raises sqlite3.OperationalError."""
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        calls.append(tag)
+        raise sqlite3.OperationalError("busy")
+
+    return _fail
+
+
+async def _wait_until(pred: Callable[[], bool]) -> None:
+    """Poll predicate until true inside test timeout."""
+    for _ in range(PROBE_WAIT_TRIES):
+        if pred():
+            return
+        await asyncio.sleep(0.01)
+
+
+def _patch_sqlite_busy(
+    monkeypatch: pytest.MonkeyPatch, db: Database, calls: list[str]
+) -> None:
+    """Stub probe upsert and music history increment to raise busy errors."""
+    monkeypatch.setattr(db.metadata, "upsert", _raise_busy(calls, "upsert"))
+    monkeypatch.setattr(
+        db.history, "increment_music", _raise_busy(calls, "history")
+    )
+
+
 async def test_probe_sqlite_error_does_not_leak_worker_on_teardown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SQLite failure inside async duration probe still stops FFmpeg."""
+    """SQLite failures in probe and teardown still stop FFmpeg workers."""
     spawned: list[FakeProcess] = []
+    calls: list[str] = []
     clock = _Clock(berlin_dt(2026, 3, 2, 12, 0))
     _seed_nas(tmp_path, ["song.mp3"])
     tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=RSS_EMPTY))
@@ -696,11 +727,55 @@ async def test_probe_sqlite_error_does_not_leak_worker_on_teardown(
         db, eng = _make_engine(
             tmp_path, client, _make_pcm_factory(spawned), clock
         )
-        monkeypatch.setattr(
-            db.metadata,
-            "get",
-            lambda _p: (_ for _ in ()).throw(sqlite3.OperationalError("busy")),
-        )
+        _patch_sqlite_busy(monkeypatch, db, calls)
         gen = await _start_stream(eng)
+        await wait_playing(eng)
+        await _wait_until(lambda: "upsert" in calls)
+        clock.offset += 120.0
         await _close_stream(eng, gen)
-        assert spawned and all(p.terminated for p in spawned)
+        assert (
+            any(p.stdin is None for p in spawned)
+            and "upsert" in calls
+            and "history" in calls
+            and all(p.terminated for p in spawned)
+        )
+
+
+def test_mp3_preroll_padding_mpeg2_and_short_buffer() -> None:
+    """Pre-roll sync handles short buffers, padding bit, MPEG-2, and tails."""
+    short = b"\xff\xfb\x90\x00" + b"\x11" * PREROLL_GARBAGE_LEN
+    assert extract_mp3_preroll(short) == b""
+    padded = b"\xff\xfb\x92\x00" + b"p" * (FAKE_MP3_BODY_LEN + 1)
+    assert extract_mp3_preroll(b"\x00\x01" + padded * 2) == padded * 2
+    mpeg2 = b"\xff\xf3\xc0\x00" + b"m" * FAKE_MP3_BODY_LEN
+    assert extract_mp3_preroll(b"\xaa" + mpeg2 * 2) == mpeg2 * 2
+    valid = b"\xff\xfb\x90\x00" + b"a" * FAKE_MP3_BODY_LEN
+    assert extract_mp3_preroll(b"\x00" + valid + b"\xff\xfb") == (
+        valid + b"\xff\xfb"
+    )
+
+
+async def _feed_preroll(
+    enc: OutputEncoder, proc: FakeProcess, payload: bytes
+) -> None:
+    """Feed encoded MP3 bytes while pre-roll recording is active."""
+    sync_encoder_preroll("playing", True, enc)
+    assert proc.stdout is not None
+    proc.stdout.feed_data(payload)
+    await asyncio.sleep(0.02)
+
+
+async def test_sync_encoder_preroll_clears_on_crossfade_and_error() -> None:
+    """sync_encoder_preroll clears buffer on crossfade disable and error."""
+    enc_procs: list[FakeProcess] = []
+    enc = OutputEncoder(_fake_enc_spawn(enc_procs))  # type: ignore[arg-type]
+    valid = b"\xff\xfb\x90\x00" + b"a" * FAKE_MP3_BODY_LEN
+    await enc.ensure_started()
+    await _feed_preroll(enc, enc_procs[0], valid * 2)
+    assert not enc.register_client().empty()
+    sync_encoder_preroll("playing", False, enc)
+    assert enc.register_client().empty()
+    await _feed_preroll(enc, enc_procs[0], valid * 2)
+    sync_encoder_preroll("error", False, enc)
+    assert enc.register_client().empty()
+    await enc.stop()

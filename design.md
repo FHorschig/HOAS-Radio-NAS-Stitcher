@@ -516,7 +516,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   - Renders a clean, natively scrolling vertical list of program slots sorted by `(start_minute, end_minute, name)` (no nested scroll container or touch-blocking drag canvas so mobile Home Assistant Ingress scrolling is smooth).
   - **Add Slot (`+ Slot hinzufügen` / `+ Add slot`)** button opens the **Slot Inspector modal**; tapping any slot card edits it, and the inline **Delete** action removes it.
   - **Slot Inspector modal (`slot_modal.js` + `slot_time.js`, Android `TimePickerField` + `SlotEditorDialog`):**
-    - Canonical native time pickers: HTML5 `<input type="time">` on Web (clamping `1440` display to `23:59` if loaded) and Material 3 built-in `TimePicker` dialogs (`is24Hour = true`) on Android.
+    - Canonical native 24h time pickers: HTML5 `<input type="time">` on Web and Material 3 built-in `TimePicker` dialogs (`is24Hour = true`) on Android, paired with a `"24:00"` end-of-day toggle for end times (start and `repeat_until` pickers stay within `00:00`–`23:59`).
     - Slot Name, Enabled toggle, Start & End time pickers.
     - **Source Collection & Mode:** **Queue** (`queue`) vs. **Random** (`random`) multi-source ordered list (`≥1` unique source, inline **+ Add Source**).
     - **Repeat every hour** (`Stündlich wiederholen`) checkbox (enforces duration `1..60` min) + optional **Repeat until** (`Wiederholen bis (optional)`, `repeat_until_minute`) time picker with a clear button (`×`).

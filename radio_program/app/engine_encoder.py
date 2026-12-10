@@ -93,7 +93,7 @@ def _is_synced_at(buf: bytes | bytearray, idx: int) -> bool:
     nxt = idx + flen
     if nxt + MPEG_HEADER_LEN <= len(buf):
         return _mp3_frame_len(buf, nxt) is not None
-    return True
+    return nxt <= len(buf)
 
 
 def extract_mp3_preroll(buf: bytes | bytearray) -> bytes:
@@ -142,6 +142,8 @@ class OutputEncoder:
 
     def set_preroll_enabled(self, enabled: bool) -> None:
         """Enable or disable recording real-audio pre-roll chunks."""
+        if not enabled and self._preroll_enabled:
+            self._preroll.clear()
         self._preroll_enabled = enabled
 
     def clear_preroll(self) -> None:
