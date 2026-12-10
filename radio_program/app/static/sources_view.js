@@ -4,6 +4,12 @@ import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { exportIcon } from "./icons.js";
 import {
+  addIcon,
+  deleteIcon,
+  editIcon,
+  playlistAddIcon,
+} from "./icons_actions.js";
+import {
   buildRescanButton, buildSourceFilterBar, defaultSourceFilter,
   filterAndSortSources, sourceTypeLabel,
 } from "./source_filter.js";
@@ -38,11 +44,16 @@ export function renderSourcesView(root, state, actions) {
           },
           [exportIcon()]
         ),
-        el("button", {
-          className: "btn-primary",
-          text: t("add_source"),
-          onClick: () => actions.openSourceForm(null),
-        }),
+        el(
+          "button",
+          {
+            className: "header-icon-btn btn-primary",
+            title: t("add_source"),
+            "aria-label": t("add_source"),
+            onClick: () => actions.openSourceForm(null),
+          },
+          [addIcon()]
+        ),
       ]),
     ])
   );
@@ -72,21 +83,44 @@ function buildSourceCard(src, childCount, actions) {
   const sub = detail
     ? `${sourceTypeLabel(src.type)} · ${detail}`
     : sourceTypeLabel(src.type);
-  const btns = src.type === "file" ? [buildRescanButton(src)] : [];
+  const statusEl = el("div", { className: "badge", hidden: true });
+  const onRescan = (ok, msg) => {
+    statusEl.className = ok ? "badge badge-ok" : "badge badge-err";
+    statusEl.textContent = msg;
+    statusEl.hidden = false;
+  };
+  const btns = src.type === "file" ? [buildRescanButton(src, onRescan)] : [];
   btns.push(
-    el("button", {
-      text: t("add_content_short"),
-      onClick: () => actions.openContentForm(null, src.id),
-    }),
-    el("button", {
-      text: t("edit"),
-      onClick: () => actions.openSourceForm(src),
-    }),
-    el("button", {
-      className: "btn-danger",
-      text: t("delete"),
-      onClick: () => actions.deleteSource(src),
-    })
+    el(
+      "button",
+      {
+        className: "header-icon-btn",
+        title: t("add_content_short"),
+        "aria-label": t("add_content_short"),
+        onClick: () => actions.openContentForm(null, src.id),
+      },
+      [playlistAddIcon()]
+    ),
+    el(
+      "button",
+      {
+        className: "header-icon-btn",
+        title: t("edit"),
+        "aria-label": t("edit"),
+        onClick: () => actions.openSourceForm(src),
+      },
+      [editIcon()]
+    ),
+    el(
+      "button",
+      {
+        className: "header-icon-btn btn-danger",
+        title: t("delete"),
+        "aria-label": t("delete"),
+        onClick: () => actions.deleteSource(src),
+      },
+      [deleteIcon()]
+    )
   );
   return el("article", { className: "card" }, [
     el("div", { className: "toolbar" }, [
@@ -99,6 +133,7 @@ function buildSourceCard(src, childCount, actions) {
         : null,
     ]),
     el("div", { className: "muted list-sub", text: sub }),
+    statusEl,
     el("div", { className: "card-actions" }, btns),
   ]);
 }

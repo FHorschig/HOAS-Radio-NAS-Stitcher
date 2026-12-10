@@ -255,12 +255,19 @@ body.is-dragging, body.is-dragging * {
   cursor: grabbing !important;
   user-select: none;
 }
-.active-listen-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.picker-toggle-row { justify-content: flex-end; }
+.picker-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.active-listen-btn svg { width: 16px; height: 16px; display: block; }
+.picker-panel[hidden] { display: none; }
+.icon-btn-count {
+  margin-left: 4px;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+.btn-icon svg { width: 16px; height: 16px; display: block; }
 .modal-root {
   position: fixed;
   inset: 0;
@@ -398,9 +405,8 @@ body.is-dragging, body.is-dragging * {
 }
 .upcoming-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -409,47 +415,44 @@ body.is-dragging, body.is-dragging * {
 .upcoming-row-cur {
   background: rgba(15, 23, 42, 0.7);
 }
-.upcoming-left {
+.upcoming-row-top {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
-  flex-shrink: 0;
-}
-.upcoming-idx {
-  width: 28px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-.upcoming-time-col {
-  display: flex;
-  flex-direction: column;
-  min-width: 66px;
+  min-width: 0;
+  width: 100%;
 }
 .upcoming-time {
+  flex-shrink: 0;
   font-weight: 600;
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
-}
-.upcoming-dur {
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-}
-.upcoming-main {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  color: var(--accent);
 }
 .upcoming-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
   font-weight: 600;
   font-size: 0.92rem;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.upcoming-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.upcoming-dur-badge {
+  font-variant-numeric: tabular-nums;
 }
 .upcoming-sub {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -460,6 +463,7 @@ body.is-dragging, body.is-dragging * {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 .btn-icon {
   padding: 4px 7px;

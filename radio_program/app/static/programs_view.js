@@ -1,7 +1,13 @@
 import { api } from "./api.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { importIcon, pauseIcon, playIcon } from "./icons.js";
+import { exportIcon, importIcon, pauseIcon, playIcon } from "./icons.js";
+import {
+  addIcon,
+  checkCircleIcon,
+  deleteIcon,
+  editIcon,
+} from "./icons_actions.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 import { newProgramSnapshot } from "./unsaved.js";
 
@@ -65,11 +71,16 @@ export function renderProgramsView(root, state, actions) {
       el("div", { className: "row" }, [
         fileIn,
         importBtn,
-        el("button", {
-          className: "btn-primary",
-          text: t("new_program"),
-          onClick: () => actions.openNewProgramModal(),
-        }),
+        el(
+          "button",
+          {
+            className: "header-icon-btn btn-primary",
+            title: t("new_program"),
+            "aria-label": t("new_program"),
+            onClick: () => actions.openNewProgramModal(),
+          },
+          [addIcon()]
+        ),
       ]),
     ])
   );
@@ -96,27 +107,37 @@ function resolveCardChain(prog) {
   return out.filter(Boolean);
 }
 
+function cardIconBtn(svg, label, onClick, cls = "header-icon-btn") {
+  return el(
+    "button",
+    { className: cls, title: label, "aria-label": label, onClick },
+    [svg]
+  );
+}
+
 function buildActiveActionBtn(isActive, listening, progId, actions) {
   if (!isActive) {
-    return el("button", {
-      className: "btn-primary",
-      text: t("activate"),
-      onClick: () => actions.activateProgram(progId),
-    });
+    return cardIconBtn(
+      checkCircleIcon(),
+      t("activate"),
+      () => actions.activateProgram(progId),
+      "header-icon-btn btn-primary"
+    );
   }
   const label = listening ? t("pause_listen") : t("listen");
-  return el("button", {
-    className: listening
-      ? "btn-primary btn-active active-listen-btn"
-      : "btn-primary active-listen-btn",
-    title: label,
-    "aria-label": label,
-    "aria-pressed": String(listening),
-    onClick: actions.toggleListen,
-  }, [
-    listening ? pauseIcon() : playIcon(),
-    el("span", { text: label }),
-  ]);
+  return el(
+    "button",
+    {
+      className: listening
+        ? "header-icon-btn btn-primary btn-active"
+        : "header-icon-btn btn-primary",
+      title: label,
+      "aria-label": label,
+      "aria-pressed": String(listening),
+      onClick: actions.toggleListen,
+    },
+    [listening ? pauseIcon() : playIcon()]
+  );
 }
 
 function renderProgramCard(prog, isActive, listening, srcMap, actions) {
@@ -149,19 +170,16 @@ function renderProgramCard(prog, isActive, listening, srcMap, actions) {
     }),
     el("div", { className: "card-actions" }, [
       buildActiveActionBtn(isActive, listening, prog.id, actions),
-      el("button", {
-        text: t("edit"),
-        onClick: () => actions.openProgram(prog.id),
-      }),
-      el("button", {
-        text: t("export_short"),
-        onClick: () => triggerDownload(api.exportConfigUrl(prog.id)),
-      }),
-      el("button", {
-        className: "btn-danger",
-        text: t("delete"),
-        onClick: () => actions.deleteProgram(prog),
-      }),
+      cardIconBtn(editIcon(), t("edit"), () => actions.openProgram(prog.id)),
+      cardIconBtn(exportIcon(), t("export_short"), () =>
+        triggerDownload(api.exportConfigUrl(prog.id))
+      ),
+      cardIconBtn(
+        deleteIcon(),
+        t("delete"),
+        () => actions.deleteProgram(prog),
+        "header-icon-btn btn-danger"
+      ),
     ]),
   ]);
 }

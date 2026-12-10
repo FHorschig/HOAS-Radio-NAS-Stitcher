@@ -495,37 +495,35 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 
 #### 1. Persistent Header (Visible on ALL Screens)
 - **Left:** App brand + clickable **Active Program** pill (navigates to Program List or opens Active Program).
-- **Center:** **Now Playing** readout — shows `Ruhezustand` / `Dormant` or active **Song / Episode / Station** title (+ slot/fallback indicator) alongside contextual action controls:
+- **Center:** **Now Playing** readout — shows `Ruhezustand` / `Dormant` or active **Song / Episode / Station** title (+ slot/fallback indicator) alongside contextual icon controls:
   - **👍 / 👎 vote buttons:** Shown **only when `can_vote == true`** (local NAS music file, global across programs). 👍 always submits `+1` (stacking hotness up to `4.0`) and scales visually (`1.0×` when `current_vote != 1`, and `1.08 + 0.10 * clamp(current_hotness, 0.0, 4.0)` = `1.08×..1.48×` when `current_vote == 1`); 👎 submits `-1` when neutral/liked and `0` to undo when active, keeping the current track playing.
-  - **Skip Song (`Titel überspringen` / `Skip song`):** Shown **only when `can_skip_song == true`** (local NAS music active); calls `POST ./api/stream/skip-song`.
-  - **Skip Slot (`Slot überspringen` / `Skip slot`):** Shown **only when `can_skip_slot == true`** (hidden completely when no slot is active); calls `POST ./api/stream/skip-slot`.
-- **Right:**
-  - **Cast button** (opens popover listing Cast receivers & Speaker Groups from `./api/cast/devices`, showing active `is_casting_us` indicator, one-click **Cast** / **Stop**, and a Refresh button).
-  - **Language toggle (`DE | EN`)** — switches all UI text immediately and saves to SQLite.
+  - **Skip Song / Skip Slot:** Compact icon buttons shown contextually (`can_skip_song` / `can_skip_slot`), maximizing space for the active title.
+- **Right:** Icon controls for **Queue / Up Next** (clicking opens the 2-row queue drawer showing timestamp + full-width title on row 1, duration/source/slot badges and reorder/skip icons on row 2, with no `#N` numbers), **Cast**, and **Language (`DE | EN`)**.
 
 #### 2. Main Screen: Program Selection
 - Displays all saved programs as cards, highlighting the **currently active program**.
-- Actions on each card:
-  - **Active program card:** Browser preview **Listen / Pause** (`Anhören` / `Pause`) button directly on the card (`audio.src = './stream.mp3?t=' + Date.now()`; stopping runs `audio.pause(); audio.removeAttribute('src'); audio.load();`), plus **Edit**, **Export**, and **Delete**.
-  - **Inactive program cards:** **Activate / Select**, **Edit** (opens Program Editor), **Export**, and **Delete**.
-- Top actions: **+ New Program** and **Import JSON** (Sources and Content live on their own bottom-navigation tabs).
+- Actions on each card (compact icon buttons to maximize readability):
+  - **Active program card:** Browser preview **Listen / Pause** (`Anhören` / `Pause`) icon button directly on the card (`audio.src = './stream.mp3?t=' + Date.now()`; stopping runs `audio.pause(); audio.removeAttribute('src'); audio.load();`), plus **Edit**, **Export**, and **Delete** icons.
+  - **Inactive program cards:** **Activate**, **Edit**, **Export**, and **Delete** icons.
+- Top icon actions: **+ New Program** and **Import JSON** (Sources and Content live on their own bottom-navigation tabs).
 
 #### 3. Program Editor Screen (Create / Edit Program + Sorted Schedule List)
-- **Program Settings:** Name and ordered **Music / Fallback Sources** chain (index 0 = default, index 1+ = fallback chain), plus inline **+ Add Source** button.
+- **Program Settings:** Name and ordered **Music / Fallback Sources** chain (index 0 = default, index 1+ = fallback chain). For existing programs, the candidate search, filters, and source list start collapsed behind an inline **`+` / `×` icon toggle** so scheduled slots stay prominent.
 - **Sorted Slot Schedule (`slot_list.js` + `slot_time.js`):**
   - Renders a clean, natively scrolling vertical list of program slots sorted by `(start_minute, end_minute, name)` (no nested scroll container or touch-blocking drag canvas so mobile Home Assistant Ingress scrolling is smooth).
-  - **Add Slot (`+ Slot hinzufügen` / `+ Add slot`)** button opens the **Slot Inspector modal**; tapping any slot card edits it, and the inline **Delete** action removes it.
+  - **Add Slot (`+` icon)** opens the **Slot Inspector modal** with an empty name and empty `source_ids` (no pre-selected default source such as `0630`); tapping any slot card edits it, and the inline trash icon removes it.
   - **Slot Inspector modal (`slot_modal.js` + `slot_time.js`, Android `TimePickerField` + `SlotEditorDialog`):**
     - Canonical native 24h time pickers: HTML5 `<input type="time">` on Web and Material 3 built-in `TimePicker` dialogs (`is24Hour = true`) on Android, paired with a `"24:00"` end-of-day toggle for end times (start and `repeat_until` pickers stay within `00:00`–`23:59`).
     - Slot Name, Enabled toggle, Start & End time pickers.
-    - **Source Collection & Mode:** **Queue** (`queue`) vs. **Random** (`random`) multi-source ordered list (`≥1` unique source, inline **+ Add Source**).
+    - **Source Collection & Mode:** **Queue** (`queue`) vs. **Random** (`random`) multi-source ordered list (`≥1` unique source; search/filter/candidate list collapsible behind `+` / `×`).
     - **Repeat every hour** (`Stündlich wiederholen`) checkbox (enforces duration `1..60` min) + optional **Repeat until** (`Wiederholen bis (optional)`, `repeat_until_minute`) time picker with a clear button (`×`).
     - Weekday pills (`Mo`–`So` / `Mon`–`Sun`).
     - **End slot when episode concludes** (`end_on_episode_conclude`, shown when at least one Podcast source is selected).
     - Delete Slot button.
 
-#### 4. Shared Add / Edit Source Modal (Accessible from Main Page & Program Editor)
+#### 4. Shared Add / Edit Source & Content Modals
 - Source Type selector: **Radio** (`url`), **Datei / NAS-Ordner** / **File / NAS Folder** (relative folder dropdown from `./api/media-folders`), or **Podcast** (`url`, **Reihenfolge / Order**: `Älteste zuerst` / `Neueste zuerst`, **Zeitraum / Date Filter**: `Heute` / `Diese Woche` / `Dieser Monat` / `Dieses Jahr` / `Alle`).
+- Content music tree & episode lists preserve scroll position when toggling selection checkboxes and expose a single icon-only expand/collapse toggle (`UnfoldMore` / `UnfoldLess`).
 - **Test Source** (`Quelle testen`) button (`POST ./api/sources/test`) formatting the structured `preview` object via `i18n.js` (file count, matched episode count, and next episode title & publish date).
 
 ---

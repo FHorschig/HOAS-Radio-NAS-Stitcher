@@ -26,7 +26,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,15 +62,20 @@ import uniffi.radio_core.ProgramUpdateInput
 import uniffi.radio_core.SelectionMode
 import uniffi.radio_core.Source
 
-private fun parseMinutes(text: String): Int? {
-    val parts = text.trim().split(":")
-    if (parts.size != 2) return null
-    val h = parts[0].toIntOrNull() ?: return null
-    val m = parts[1].toIntOrNull() ?: return null
-    if (h == 24 && m == 0) return 1440
-    if (h !in 0..23 || m !in 0..59) return null
-    return h * 60 + m
-}
+internal fun buildEmptySlotDraft(sortOrder: Int): ProgramSlotInput = ProgramSlotInput(
+    id = null,
+    name = "",
+    enabled = true,
+    selectionMode = SelectionMode.QUEUE,
+    startMinute = 480,
+    endMinute = 495,
+    repeatHourly = false,
+    repeatUntilMinute = null,
+    weekdays = listOf(0, 1, 2, 3, 4, 5, 6),
+    endOnEpisodeConclude = true,
+    sortOrder = sortOrder,
+    sourceIds = emptyList(),
+)
 
 @Composable
 fun ProgramEditorScreen(
@@ -194,12 +200,11 @@ fun ProgramEditorScreen(
                         }
                     }
                 }
-                Button(
+                FilledIconButton(
                     enabled = canSave,
                     onClick = { onSave(program.id, buildUpdateInput()) },
                 ) {
-                    Icon(Icons.Default.Save, contentDescription = null)
-                    Text(" ${strings.save}")
+                    Icon(Icons.Default.Save, contentDescription = strings.save)
                 }
             }
         }
@@ -234,6 +239,9 @@ fun ProgramEditorScreen(
                         allSources = sources,
                         selectedIds = programSources,
                         showDefaultFallbackBadges = true,
+                        collapsiblePicker = true,
+                        initialPickerExpanded = false,
+                        pickerToggleKey = program.id,
                     )
                 }
             }
@@ -250,12 +258,11 @@ fun ProgramEditorScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                FilledTonalButton(
+                FilledTonalIconButton(
                     onClick = { addingSlot = true },
                     enabled = sources.isNotEmpty(),
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Text(" ${strings.addSlot}")
+                    Icon(Icons.Default.Add, contentDescription = strings.addSlot)
                 }
             }
         }
@@ -337,24 +344,10 @@ fun ProgramEditorScreen(
     }
 
     if (addingSlot) {
-        val defaultSlot = ProgramSlotInput(
-            id = null,
-            name = "",
-            enabled = true,
-            selectionMode = SelectionMode.QUEUE,
-            startMinute = 480,
-            endMinute = 495,
-            repeatHourly = false,
-            repeatUntilMinute = null,
-            weekdays = listOf(0, 1, 2, 3, 4, 5, 6),
-            endOnEpisodeConclude = true,
-            sortOrder = slots.size,
-            sourceIds = listOfNotNull(sources.firstOrNull()?.id),
-        )
         SlotEditorDialog(
             strings = strings,
             title = strings.addSlot,
-            initial = defaultSlot,
+            initial = buildEmptySlotDraft(slots.size),
             sources = sources,
             onDismiss = { addingSlot = false },
             onConfirm = { newSlot ->
@@ -419,10 +412,10 @@ private fun SlotEditorDialog(
     val selectedSources = remember { mutableStateListOf<String>().apply { addAll(initial.sourceIds) } }
     var showDiscardConfirm by remember { mutableStateOf(false) }
 
-    val startMin = parseMinutes(startText)
-    val endMin = parseMinutes(endText)
+    val startMin = parseEditorTimeMinutes(startText)
+    val endMin = parseEditorTimeMinutes(endText)
     val untilMin = if (repeatHourly && repeatUntilText.isNotBlank()) {
-        parseMinutes(repeatUntilText)
+        parseEditorTimeMinutes(repeatUntilText)
     } else {
         null
     }
@@ -554,6 +547,9 @@ private fun SlotEditorDialog(
                     allSources = sources,
                     selectedIds = selectedSources,
                     showDefaultFallbackBadges = mode == SelectionMode.QUEUE,
+                    collapsiblePicker = true,
+                    initialPickerExpanded = initial.sourceIds.isEmpty(),
+                    pickerToggleKey = initial.id ?: "new-slot",
                 )
             }
         },

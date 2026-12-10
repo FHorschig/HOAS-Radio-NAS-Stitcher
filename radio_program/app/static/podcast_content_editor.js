@@ -1,5 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { refreshIcon } from "./icons_actions.js";
 import { makeSelect } from "./source_filter.js";
 
 export function buildPodcastContentEditor(draft, modal, loadEps, rerender) {
@@ -91,10 +92,17 @@ function buildEpisodeChecklist(draft, modal, loadEps) {
           draw();
         },
       }),
-      el("button", {
-        text: t("refresh_short"),
-        onClick: () => loadEps(true),
-      }),
+      el(
+        "button",
+        {
+          type: "button",
+          className: "header-icon-btn",
+          title: t("refresh_short"),
+          "aria-label": t("refresh_short"),
+          onClick: () => loadEps(true),
+        },
+        [refreshIcon()]
+      ),
     ]),
     countEl,
     listEl,
@@ -102,7 +110,9 @@ function buildEpisodeChecklist(draft, modal, loadEps) {
 }
 
 function renderEpisodeRows(draft, modal, eps, listEl, countEl) {
-  clearEl(listEl);
+  const prevScroll = listEl.scrollTop || 0;
+  const modalBox = listEl.closest?.(".modal-box");
+  const prevModal = modalBox ? modalBox.scrollTop : 0;
   const q = (modal.epQuery || "").trim().toLowerCase();
   const sel = new Set(draft.episode_guids);
   countEl.textContent = t("episodes_selected_count", {
@@ -112,6 +122,7 @@ function renderEpisodeRows(draft, modal, eps, listEl, countEl) {
   const shown = q
     ? eps.filter((ep) => ep.title.toLowerCase().includes(q))
     : eps;
+  const frag = document.createDocumentFragment();
   for (const ep of shown) {
     const cb = el("input", {
       type: "checkbox",
@@ -130,7 +141,7 @@ function renderEpisodeRows(draft, modal, eps, listEl, countEl) {
       },
     });
     const dt = ep.published_at ? ep.published_at.slice(0, 10) : "";
-    listEl.appendChild(
+    frag.appendChild(
       el("label", { className: "list-item ep-row" }, [
         cb,
         el("div", { className: "list-item-main" }, [
@@ -140,4 +151,12 @@ function renderEpisodeRows(draft, modal, eps, listEl, countEl) {
       ])
     );
   }
+  if (listEl.replaceChildren) {
+    listEl.replaceChildren(frag);
+  } else {
+    clearEl(listEl);
+    listEl.appendChild(frag);
+  }
+  listEl.scrollTop = prevScroll;
+  if (modalBox) modalBox.scrollTop = prevModal;
 }

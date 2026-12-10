@@ -7,6 +7,7 @@ import com.fhorschig.radioprogram.ui.MusicTreeSort
 import com.fhorschig.radioprogram.ui.VisibleTreeRow
 import com.fhorschig.radioprogram.ui.buildMusicDirTree
 import com.fhorschig.radioprogram.ui.buildQuickSlotFromContent
+import com.fhorschig.radioprogram.ui.computeExpandAllTarget
 import com.fhorschig.radioprogram.ui.countSelectedMusicFiles
 import com.fhorschig.radioprogram.ui.dirSelectionState
 import com.fhorschig.radioprogram.ui.filterMusicTree
@@ -150,5 +151,14 @@ class MusicPlaylistTreeTest {
         assertEquals(1140, slot.repeatUntilMinute)
         assertEquals(listOf("c-news"), slot.sourceIds)
         assertEquals(2, slot.sortOrder)
+    }
+
+    @Test
+    fun expandAllToggleSwitchesBetweenExpandAndCollapse() {
+        val dirs = listOf("rock", "rock/live", "jazz")
+        assertTrue(computeExpandAllTarget(dirs, emptyMap()))
+        assertTrue(computeExpandAllTarget(dirs, mapOf("rock" to false)))
+        assertFalse(computeExpandAllTarget(dirs, mapOf("rock" to true)))
+        assertFalse(computeExpandAllTarget(dirs, dirs.associateWith { true }))
     }
 }

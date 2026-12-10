@@ -3,7 +3,7 @@ import { t } from "./i18n.js";
 import { defaultSourceFilter } from "./source_filter.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 
-export function buildSourcesSection(draft, sources, actions, rerender) {
+export function buildSourcesSection(draft, sources, _actions, rerender) {
   draft._picker = draft._picker || defaultSourceFilter();
   const byType = new Map(sources.map((s) => [s.id, s.type]));
   let hadPod = draft.source_ids.some((id) => byType.get(id) === "podcast");
@@ -12,6 +12,8 @@ export function buildSourcesSection(draft, sources, actions, rerender) {
     sources,
     filter: draft._picker,
     showRoleBadges: draft.selection_mode === "queue",
+    collapsiblePicker: true,
+    initialPickerOpen: !draft.source_ids.length,
     onChange: () => {
       const hasPod = draft.source_ids.some(
         (id) => byType.get(id) === "podcast"
@@ -25,11 +27,5 @@ export function buildSourcesSection(draft, sources, actions, rerender) {
   return el("div", { className: "field" }, [
     el("label", { text: t("slot_sources") }),
     listWrap,
-    el("div", { className: "row" }, [
-      el("button", {
-        text: t("add_source"),
-        onClick: () => actions.openSourceForm(null),
-      }),
-    ]),
   ]);
 }

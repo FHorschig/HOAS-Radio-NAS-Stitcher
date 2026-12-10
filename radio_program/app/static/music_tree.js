@@ -1,6 +1,11 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import {
+  refreshIcon,
+  unfoldLessIcon,
+  unfoldMoreIcon,
+} from "./icons_actions.js";
+import {
   buildDirTree,
   countSelectedFiles,
   dirSelectionState,
@@ -20,15 +25,37 @@ export function buildMusicTree(opts) {
   const fullRoot = buildDirTree(files);
   const countEl = el("div", { className: "muted" });
   const listEl = el("div", { className: "music-tree-list" });
-  const ctx = { files, cfg, ui, fullRoot, countEl, listEl, onChange };
+  const toggleBtn = fullRoot.dirs.size
+    ? el("button", {
+        type: "button",
+        className: "header-icon-btn",
+        onClick: () => {
+          if (ui.expanded.size > 0) {
+            ui.expanded.clear();
+          } else {
+            setAllExpanded(fullRoot, ui.expanded, true);
+          }
+          redraw();
+        },
+      })
+    : null;
+  const ctx = {
+    files, cfg, ui, fullRoot, countEl, listEl, toggleBtn, onChange,
+  };
   const redraw = () => renderTreeBody(ctx);
+  const bar = buildTreeToolbar(ctx, onRefresh, redraw);
+  redraw();
+  return el("div", { className: "music-tree" }, [bar, countEl, listEl]);
+}
+
+function buildTreeToolbar(ctx, onRefresh, redraw) {
   const searchIn = el("input", {
     type: "search",
     className: "filter-search",
-    value: ui.query || "",
+    value: ctx.ui.query || "",
     placeholder: t("search_music_files"),
     onInput: (e) => {
-      ui.query = e.target.value;
+      ctx.ui.query = e.target.value;
       redraw();
     },
   });
@@ -38,39 +65,48 @@ export function buildMusicTree(opts) {
       ["name_desc", t("sort_name_desc")],
       ["selected", t("sort_selected_first")],
     ],
-    ui.sort || "name_asc",
+    ctx.ui.sort || "name_asc",
     (v) => {
-      ui.sort = v;
+      ctx.ui.sort = v;
       redraw();
     }
   );
-  const bar = el("div", { className: "filter-bar" }, [
-    searchIn,
-    sortSel,
-    el("button", {
-      text: t("expand_all"),
-      onClick: () => {
-        setAllExpanded(fullRoot, ui.expanded, true);
-        redraw();
-      },
-    }),
-    el("button", {
-      text: t("collapse_all"),
-      onClick: () => {
-        ui.expanded.clear();
-        redraw();
-      },
-    }),
-    onRefresh
-      ? el("button", { text: t("refresh_short"), onClick: onRefresh })
-      : null,
+  const refreshBtn = onRefresh
+    ? el(
+        "button",
+        {
+          type: "button",
+          className: "header-icon-btn",
+          title: t("refresh_short"),
+          "aria-label": t("refresh_short"),
+          onClick: onRefresh,
+        },
+        [refreshIcon()]
+      )
+    : null;
+  return el("div", { className: "filter-bar" }, [
+    searchIn, sortSel, ctx.toggleBtn, refreshBtn,
   ]);
-  redraw();
-  return el("div", { className: "music-tree" }, [bar, countEl, listEl]);
 }
 
-function renderTreeBody(ctx) {
-  clearEl(ctx.listEl);
+function syncExpandToggle(ctx) {
+  if (!ctx.toggleBtn) {
+    return;
+  }
+  const anyOpen = ctx.ui.expanded.size > 0;
+  const lbl = t(anyOpen ? "collapse_all" : "expand_all");
+  ctx.toggleBtn.title = lbl;
+  ctx.toggleBtn.setAttribute("aria-label", lbl);
+  ctx.toggleBtn.setAttribute("aria-pressed", String(anyOpen));
+  clearEl(ctx.toggleBtn);
+  ctx.toggleBtn.appendChild(anyOpen ? unfoldLessIcon() : unfoldMoreIcon());
+}
+
+export function renderTreeBody(ctx) {
+  syncExpandToggle(ctx);
+  const prevScroll = ctx.listEl.scrollTop || 0;
+  const modalBox = ctx.listEl.closest?.(".modal-box");
+  const prevModal = modalBox ? modalBox.scrollTop : 0;
   const selCount = countSelectedFiles(ctx.files, ctx.cfg);
   ctx.countEl.textContent = t("music_selected_count", {
     selected: selCount,
@@ -78,32 +114,43 @@ function renderTreeBody(ctx) {
   });
   const q = (ctx.ui.query || "").trim().toLowerCase();
   const shown = filterTreeNode(ctx.fullRoot, q);
+  const frag = document.createDocumentFragment();
   if (!shown || (!shown.dirs.size && !shown.files.length)) {
-    ctx.listEl.appendChild(
+    frag.appendChild(
       el("div", { className: "muted", text: t("no_matching_files") })
     );
-    return;
+  } else {
+    appendChildren(ctx, shown, 0, Boolean(q), frag);
   }
-  appendChildren(ctx, shown, 0, Boolean(q));
+  if (ctx.listEl.replaceChildren) {
+    ctx.listEl.replaceChildren(frag);
+  } else {
+    clearEl(ctx.listEl);
+    ctx.listEl.appendChild(frag);
+  }
+  ctx.listEl.scrollTop = prevScroll;
+  if (modalBox) {
+    modalBox.scrollTop = prevModal;
+  }
 }
 
-function appendChildren(ctx, node, depth, forceOpen) {
+function appendChildren(ctx, node, depth, forceOpen, target) {
   const dirs = sortTreeItems([...node.dirs.values()], ctx.ui.sort, (d) => {
     const st = dirSelectionState(d, ctx.cfg);
     return st.checked || st.partial;
   });
   for (const d of dirs) {
     const open = forceOpen || ctx.ui.expanded.has(d.path);
-    ctx.listEl.appendChild(renderDirRow(ctx, d, depth, open));
+    target.appendChild(renderDirRow(ctx, d, depth, open));
     if (open) {
-      appendChildren(ctx, d, depth + 1, forceOpen);
+      appendChildren(ctx, d, depth + 1, forceOpen, target);
     }
   }
   const files = sortTreeItems(node.files, ctx.ui.sort, (f) =>
     isFileSelected(f.path, ctx.cfg)
   );
   for (const f of files) {
-    ctx.listEl.appendChild(renderFileRow(ctx, f, depth));
+    target.appendChild(renderFileRow(ctx, f, depth));
   }
 }
 

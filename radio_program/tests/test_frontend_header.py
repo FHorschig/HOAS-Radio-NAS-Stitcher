@@ -283,3 +283,59 @@ def test_android_slot_list_time_picker_parity() -> None:
     assert "sortSlotInputsByStart" in ed_kt and "repeatUntilMinute" in ed_kt
     assert strings_kt.count("slotUntilInvalid =") == EXPECTED_LANG_COUNT
     assert strings_kt.count("endOfDay24 =") == EXPECTED_LANG_COUNT
+
+
+def test_web_collapsible_picker_and_tree_scroll() -> None:
+    """Assert Web collapsible picker, empty slot draft, and tree scroll/icon."""
+    icons_act = (STATIC / "icons_actions.js").read_text(encoding="utf-8")
+    for fn in (
+        "unfoldMoreIcon",
+        "unfoldLessIcon",
+        "skipNextIcon",
+        "fastForwardIcon",
+        "addIcon",
+        "editIcon",
+        "deleteIcon",
+        "checkCircleIcon",
+    ):
+        assert f"export function {fn}" in icons_act
+    ed_js = (STATIC / "editor_view.js").read_text(encoding="utf-8")
+    slot_src = (STATIC / "slot_sources.js").read_text(encoding="utf-8")
+    act_js = (STATIC / "app_actions.js").read_text(encoding="utf-8")
+    tree_js = (STATIC / "music_tree.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in icons_act and "openSourceForm" not in ed_js
+    assert (
+        "openSourceForm" not in slot_src and "collapsiblePicker: true" in ed_js
+    )
+    assert "initialPickerOpen: false" in ed_js and "source_ids: []" in act_js
+    assert "replaceChildren" in tree_js and "prevScroll" in tree_js
+    assert (
+        "unfoldMoreIcon" in tree_js and 'text: t("expand_all")' not in tree_js
+    )
+
+
+def test_web_queue_layout_and_header_icons() -> None:
+    """Assert Web 2-row timestamp queue without #N and icon action bars."""
+    up_js = (STATIC / "upcoming_modal.js").read_text(encoding="utf-8")
+    hdr_js = (STATIC / "header.js").read_text(encoding="utf-8")
+    progs_js = (STATIC / "programs_view.js").read_text(encoding="utf-8")
+    assert "upcoming-idx" not in up_js
+    assert "upcoming-row-top" in up_js and "upcoming-row-bottom" in up_js
+    assert "skipNextIcon()" in hdr_js and "fastForwardIcon()" in hdr_js
+    assert "checkCircleIcon()" in progs_js and "text: label" not in progs_js
+
+
+def test_android_collapsible_picker_queue_tree_and_icons() -> None:
+    """Assert Android collapsible picker, empty slot draft, and icons."""
+    ui_dir = STRINGS_KT.parent.parent / "ui"
+    ed_kt = (ui_dir / "ProgramEditorScreen.kt").read_text(encoding="utf-8")
+    tree_kt = (ui_dir / "MusicPlaylistTree.kt").read_text(encoding="utf-8")
+    up_kt = (ui_dir / "UpcomingSheet.kt").read_text(encoding="utf-8")
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+    assert "buildEmptySlotDraft(" in ed_kt
+    assert "sources.firstOrNull()?.id" not in ed_kt
+    assert "initialPickerExpanded = false" in ed_kt
+    assert "UnfoldMore" in tree_kt and "UnfoldLess" in tree_kt
+    assert "TextButton" not in tree_kt
+    assert "#${entry.index}" not in up_kt and "FilledTonalIconButton" in up_kt
+    assert strings_kt.count("close =") == EXPECTED_LANG_COUNT

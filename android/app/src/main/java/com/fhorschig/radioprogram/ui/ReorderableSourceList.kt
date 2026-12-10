@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -118,8 +119,14 @@ fun ReorderableSourceList(
     selectedIds: MutableList<String>,
     showDefaultFallbackBadges: Boolean,
     modifier: Modifier = Modifier,
+    collapsiblePicker: Boolean = false,
+    initialPickerExpanded: Boolean = !collapsiblePicker,
+    pickerToggleKey: Any? = Unit,
 ) {
     val sourceById = remember(allSources) { allSources.associateBy { it.id } }
+    var pickerExpanded by remember(pickerToggleKey, collapsiblePicker, initialPickerExpanded) {
+        mutableStateOf(initialPickerExpanded)
+    }
     var search by remember { mutableStateOf("") }
     var filterType by remember { mutableStateOf<SourceType?>(null) }
     var pickerScope by remember { mutableStateOf(PickerScope.ALL) }
@@ -329,156 +336,172 @@ fun ReorderableSourceList(
             }
         }
 
-        HorizontalDivider(color = SlateBorder)
-
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            placeholder = { Text(strings.searchPlaceholder) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = {
-                if (search.isNotEmpty()) {
-                    IconButton(onClick = { search = "" }) {
-                        Icon(Icons.Default.Close, contentDescription = null)
-                    }
+        if (collapsiblePicker) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                FilledTonalIconButton(onClick = { pickerExpanded = !pickerExpanded }) {
+                    Icon(
+                        imageVector = if (pickerExpanded) Icons.Default.Close else Icons.Default.Add,
+                        contentDescription = if (pickerExpanded) strings.close else strings.addSource,
+                    )
                 }
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(
-                selected = pickerScope == PickerScope.ALL,
-                onClick = { pickerScope = PickerScope.ALL },
-                label = { Text(strings.scopeAll) },
-            )
-            FilterChip(
-                selected = pickerScope == PickerScope.CONTENT,
-                onClick = { pickerScope = PickerScope.CONTENT },
-                label = { Text(strings.scopeContent) },
-            )
-            FilterChip(
-                selected = pickerScope == PickerScope.SOURCES,
-                onClick = { pickerScope = PickerScope.SOURCES },
-                label = { Text(strings.scopeSources) },
-            )
+            }
         }
 
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(
-                selected = filterType == null,
-                onClick = { filterType = null },
-                label = { Text(strings.allTypes) },
-            )
-            FilterChip(
-                selected = filterType == SourceType.FILE,
-                onClick = { filterType = SourceType.FILE },
-                label = { Text(strings.typeFile) },
-            )
-            FilterChip(
-                selected = filterType == SourceType.RADIO,
-                onClick = { filterType = SourceType.RADIO },
-                label = { Text(strings.typeRadio) },
-            )
-            FilterChip(
-                selected = filterType == SourceType.PODCAST,
-                onClick = { filterType = SourceType.PODCAST },
-                label = { Text(strings.typePodcast) },
-            )
-        }
+        if (!collapsiblePicker || pickerExpanded) {
+            HorizontalDivider(color = SlateBorder)
 
-        val candidates = remember(allSources, search, filterType, pickerScope, selectedIds.toList()) {
-            filterPickerSources(allSources, search, filterType, selectedIds.toSet(), pickerScope)
-        }
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text(strings.searchPlaceholder) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (search.isNotEmpty()) {
+                        IconButton(onClick = { search = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = null)
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
 
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 180.dp),
-            shape = MaterialTheme.shapes.small,
-            color = SlateBg,
-            border = BorderStroke(1.dp, SlateBorder),
-        ) {
-            if (candidates.isEmpty()) {
-                Text(
-                    text = strings.noMatchingSources,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(12.dp),
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = pickerScope == PickerScope.ALL,
+                    onClick = { pickerScope = PickerScope.ALL },
+                    label = { Text(strings.scopeAll) },
                 )
-            } else {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    candidates.forEach { src ->
-                        val isAdded = src.id in selectedIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !isAdded) {
-                                    if (src.id !in selectedIds) {
-                                        selectedIds.add(src.id)
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = src.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (isAdded) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (src.parentSourceId != null) {
-                                        Surface(
-                                            color = SkyAccent.copy(alpha = 0.18f),
-                                            shape = MaterialTheme.shapes.extraSmall,
-                                        ) {
-                                            Text(
-                                                text = strings.contentBadge,
-                                                color = SkyAccent,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                            )
+                FilterChip(
+                    selected = pickerScope == PickerScope.CONTENT,
+                    onClick = { pickerScope = PickerScope.CONTENT },
+                    label = { Text(strings.scopeContent) },
+                )
+                FilterChip(
+                    selected = pickerScope == PickerScope.SOURCES,
+                    onClick = { pickerScope = PickerScope.SOURCES },
+                    label = { Text(strings.scopeSources) },
+                )
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = filterType == null,
+                    onClick = { filterType = null },
+                    label = { Text(strings.allTypes) },
+                )
+                FilterChip(
+                    selected = filterType == SourceType.FILE,
+                    onClick = { filterType = SourceType.FILE },
+                    label = { Text(strings.typeFile) },
+                )
+                FilterChip(
+                    selected = filterType == SourceType.RADIO,
+                    onClick = { filterType = SourceType.RADIO },
+                    label = { Text(strings.typeRadio) },
+                )
+                FilterChip(
+                    selected = filterType == SourceType.PODCAST,
+                    onClick = { filterType = SourceType.PODCAST },
+                    label = { Text(strings.typePodcast) },
+                )
+            }
+
+            val candidates = remember(allSources, search, filterType, pickerScope, selectedIds.toList()) {
+                filterPickerSources(allSources, search, filterType, selectedIds.toSet(), pickerScope)
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp),
+                shape = MaterialTheme.shapes.small,
+                color = SlateBg,
+                border = BorderStroke(1.dp, SlateBorder),
+            ) {
+                if (candidates.isEmpty()) {
+                    Text(
+                        text = strings.noMatchingSources,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                } else {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        candidates.forEach { src ->
+                            val isAdded = src.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isAdded) {
+                                        if (src.id !in selectedIds) {
+                                            selectedIds.add(src.id)
                                         }
                                     }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = src.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (isAdded) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (src.parentSourceId != null) {
+                                            Surface(
+                                                color = SkyAccent.copy(alpha = 0.18f),
+                                                shape = MaterialTheme.shapes.extraSmall,
+                                            ) {
+                                                Text(
+                                                    text = strings.contentBadge,
+                                                    color = SkyAccent,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    val subtitle = if (src.parentSourceId != null) {
+                                        "${sourceTypeLabel(strings, src.sourceType)} · ${formatContentSummary(strings, src, sourceById)}"
+                                    } else {
+                                        sourceTypeLabel(strings, src.sourceType)
+                                    }
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                val subtitle = if (src.parentSourceId != null) {
-                                    "${sourceTypeLabel(strings, src.sourceType)} · ${formatContentSummary(strings, src, sourceById)}"
+                                if (isAdded) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = strings.addedBadge,
+                                        tint = EmeraldOk,
+                                    )
                                 } else {
-                                    sourceTypeLabel(strings, src.sourceType)
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = strings.addSource,
+                                        tint = SkyAccent,
+                                    )
                                 }
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (isAdded) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = strings.addedBadge,
-                                    tint = EmeraldOk,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = strings.addSource,
-                                    tint = SkyAccent,
-                                )
                             }
                         }
                     }

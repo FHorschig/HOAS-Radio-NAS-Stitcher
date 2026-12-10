@@ -70,14 +70,13 @@ function buildNavActions(ctx) {
 function buildSlotActions(state, render) {
   return {
     createSlotAt: (startMin = 480) => {
-      const defId = state.sources[0]?.id;
-      if (!defId) {
+      if (!state.sources.length) {
         return;
       }
       const endMin = Math.min(1440, startMin + 15);
       const newSlot = {
         id: null,
-        name: "Slot",
+        name: "",
         enabled: true,
         selection_mode: "queue",
         start_minute: startMin,
@@ -87,7 +86,7 @@ function buildSlotActions(state, render) {
         weekdays: [0, 1, 2, 3, 4, 5, 6],
         end_on_episode_conclude: true,
         sort_order: state.editorProgram.slots.length,
-        source_ids: [defId],
+        source_ids: [],
       };
       state.modal = { kind: "slot", slotIndex: -1, newSlot };
       render.modal();

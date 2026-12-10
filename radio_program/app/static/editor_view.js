@@ -1,5 +1,6 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { backIcon, saveIcon } from "./icons_actions.js";
 import { defaultSourceFilter } from "./source_filter.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 import { renderSlotList } from "./slot_list.js";
@@ -23,11 +24,16 @@ export function renderEditorView(root, state, actions) {
     text: t("unsaved_badge"),
     hidden: !isEditorDirty(state),
   });
-  const saveBtn = el("button", {
-    className: "btn-primary",
-    text: t("save"),
-    onClick: actions.saveProgram,
-  });
+  const saveBtn = el(
+    "button",
+    {
+      className: "header-icon-btn btn-primary",
+      title: t("save"),
+      "aria-label": t("save"),
+      onClick: actions.saveProgram,
+    },
+    [saveIcon()]
+  );
   const slotBox = el("section", { className: "slot-list-panel" });
   const syncSaveState = () => {
     saveBtn.disabled = !prog.name?.trim() || !prog.source_ids?.length;
@@ -40,7 +46,7 @@ export function renderEditorView(root, state, actions) {
   syncSaveState();
   root.appendChild(buildTopToolbar(actions, dirtyBadge, saveBtn));
   root.appendChild(
-    buildSettingsForm(prog, state, actions, syncSaveState, onSourcesChanged)
+    buildSettingsForm(prog, state, syncSaveState, onSourcesChanged)
   );
   root.appendChild(slotBox);
   renderEditorSlots(slotBox, prog, state, actions);
@@ -75,14 +81,23 @@ function renderEditorSlots(slotBox, prog, state, actions) {
 function buildTopToolbar(actions, dirtyBadge, saveBtn) {
   return el("div", { className: "toolbar" }, [
     el("div", { className: "row" }, [
-      el("button", { text: t("back"), onClick: actions.goPrograms }),
+      el(
+        "button",
+        {
+          className: "header-icon-btn",
+          title: t("back"),
+          "aria-label": t("back"),
+          onClick: actions.goPrograms,
+        },
+        [backIcon()]
+      ),
       el("h2", { text: t("edit_program_heading") }),
     ]),
     el("div", { className: "row" }, [dirtyBadge, saveBtn]),
   ]);
 }
 
-function buildSettingsForm(prog, state, actions, syncSave, onSourcesChanged) {
+function buildSettingsForm(prog, state, syncSave, onSourcesChanged) {
   prog._picker = prog._picker || defaultSourceFilter();
   return el("section", { className: "card" }, [
     buildNameField(prog, syncSave),
@@ -94,13 +109,9 @@ function buildSettingsForm(prog, state, actions, syncSave, onSourcesChanged) {
         sources: state.sources,
         filter: prog._picker,
         showRoleBadges: true,
+        collapsiblePicker: true,
+        initialPickerOpen: false,
         onChange: onSourcesChanged,
-      }),
-    ]),
-    el("div", { className: "row" }, [
-      el("button", {
-        text: t("add_source"),
-        onClick: () => actions.openSourceForm(null),
       }),
     ]),
   ]);

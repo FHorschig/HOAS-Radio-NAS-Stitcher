@@ -1,5 +1,11 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import {
+  closeIcon,
+  refreshIcon,
+  restoreIcon,
+  shuffleIcon,
+} from "./icons_actions.js";
 
 const SOURCE_BADGES = {
   file: ["type_file", "badge-file"],
@@ -17,42 +23,45 @@ export function renderUpcomingModal(root, state, actions) {
   ]);
   root.appendChild(box);
   const listEl = box.querySelector(".upcoming-list");
-  if (listEl) {
-    listEl.scrollTop = prevScroll;
-  }
+  if (listEl) listEl.scrollTop = prevScroll;
 }
 
 function buildHeaderBar(state, data, actions) {
   const busy = state.upcomingBusy;
   const progName = data ? data.program_name : state.status?.active_program_name;
-  const skipCount = data?.skipped_slot_count || 0;
-  const skipLabel = t("upcoming_restore_skipped", { count: skipCount });
+  const skipCnt = data?.skipped_slot_count || 0;
+  const skipLbl = t("upcoming_restore_skipped", { count: skipCnt });
+  const skipNodes = [
+    restoreIcon(),
+    el("span", { className: "icon-btn-count", text: String(skipCnt) }),
+  ];
   return el("div", { className: "toolbar" }, [
     el("div", { className: "row" }, [
       el("h3", { text: t("upcoming_title") }),
       progName ? el("span", { className: "badge", text: progName }) : null,
     ]),
     el("div", { className: "row" }, [
-      el("button", {
-        text: t("upcoming_reshuffle"),
-        disabled: busy || !data,
-        onClick: actions.reshuffleUpcoming,
-      }),
-      skipCount > 0
-        ? el("button", {
-            text: skipLabel,
-            disabled: busy,
-            onClick: actions.restoreSkippedSlots,
-          })
+      svgBtn(shuffleIcon(), t("upcoming_reshuffle"), busy || !data, () =>
+        actions.reshuffleUpcoming()
+      ),
+      skipCnt > 0
+        ? svgBtn(skipNodes, skipLbl, busy, actions.restoreSkippedSlots)
         : null,
-      el("button", {
-        text: t("cast_refresh"),
-        disabled: busy,
-        onClick: actions.refreshUpcoming,
-      }),
-      el("button", { text: t("close"), onClick: actions.closeModal }),
+      svgBtn(refreshIcon(), t("cast_refresh"), busy, actions.refreshUpcoming),
+      svgBtn(closeIcon(), t("close"), false, actions.closeModal),
     ]),
   ]);
+}
+
+function svgBtn(svgOrList, label, disabled, onClick) {
+  const children = Array.isArray(svgOrList) ? svgOrList : [svgOrList];
+  return el("button", {
+    className: "header-icon-btn",
+    title: label,
+    "aria-label": label,
+    disabled,
+    onClick,
+  }, children);
 }
 
 function buildBodyNodes(data, state, actions) {
@@ -95,16 +104,10 @@ function buildItemsList(data, busy, actions) {
 }
 
 function shouldShowSlotSkip(entry, seenSlots) {
-  if (!entry.can_skip_slot) {
-    return false;
-  }
-  if (entry.source_type !== "file") {
-    return true;
-  }
+  if (!entry.can_skip_slot) return false;
+  if (entry.source_type !== "file") return true;
   const key = entry.slot_window_start || entry.slot_id || "";
-  if (seenSlots.has(key)) {
-    return false;
-  }
+  if (seenSlots.has(key)) return false;
   seenSlots.add(key);
   return true;
 }
@@ -116,36 +119,41 @@ function renderEntryRow(entry, genIso, busy, showSkip, actions) {
     ? "upcoming-row upcoming-row-cur"
     : "upcoming-row";
   return el("div", { className: cls }, [
-    el("div", { className: "upcoming-left" }, [
-      el("span", {
-        className: "upcoming-idx",
-        text: entry.is_current ? "▶" : `#${entry.index}`,
+    el("div", { className: "upcoming-row-top" }, [
+      el("span", { className: "upcoming-time", text: timeText }),
+      el("div", {
+        className: "upcoming-title",
+        text: entry.title,
+        title: entry.title,
       }),
-      el("div", { className: "upcoming-time-col" }, [
-        el("span", { className: "upcoming-time", text: timeText }),
-        el("span", {
-          className: "muted upcoming-dur",
-          text: durInfo.text,
-          title: durInfo.title,
-        }),
-      ]),
     ]),
-    buildMainColumn(entry),
-    entry.is_current || !actions
-      ? null
-      : buildActionButtons(entry, busy, showSkip, actions),
+    el("div", { className: "upcoming-row-bottom" }, [
+      buildBadgesRow(entry, durInfo),
+      entry.is_current || !actions
+        ? null
+        : buildActionButtons(entry, busy, showSkip, actions),
+    ]),
   ]);
 }
 
-function buildMainColumn(entry) {
+function buildBadgesRow(entry, durInfo) {
   const [tKey, tCls] = SOURCE_BADGES[entry.source_type] || SOURCE_BADGES.file;
   const badges = [
+    el("span", {
+      className: "badge upcoming-dur-badge",
+      text: durInfo.text,
+      title: durInfo.title,
+    }),
     el("span", { className: `badge ${tCls}`, text: t(tKey) }),
     el("span", { className: "muted", text: entry.source_name }),
   ];
   if (entry.slot_name) {
-    const label = t("slot_prefix", { name: entry.slot_name });
-    badges.push(el("span", { className: "badge", text: label }));
+    badges.push(
+      el("span", {
+        className: "badge",
+        text: t("slot_prefix", { name: entry.slot_name }),
+      })
+    );
   }
   if (entry.on_fallback) {
     badges.push(
@@ -161,14 +169,7 @@ function buildMainColumn(entry) {
       })
     );
   }
-  return el("div", { className: "upcoming-main" }, [
-    el("div", {
-      className: "upcoming-title",
-      text: entry.title,
-      title: entry.title,
-    }),
-    el("div", { className: "upcoming-sub" }, badges),
-  ]);
+  return el("div", { className: "upcoming-sub" }, badges);
 }
 
 function buildActionButtons(entry, busy, showSkip, actions) {
@@ -221,15 +222,11 @@ function iconBtn(icon, key, disabled, onClick, cls = "btn-icon") {
 }
 
 function formatStartTime(iso, genIso) {
-  if (!iso || iso.length < 16) {
-    return "--:--";
-  }
+  if (!iso || iso.length < 16) return "--:--";
   const hhmm = iso.slice(11, 16);
   const datePart = iso.slice(0, 10);
   const genDate = genIso ? genIso.slice(0, 10) : datePart;
-  if (datePart === genDate) {
-    return hhmm;
-  }
+  if (datePart === genDate) return hhmm;
   const utcDay = new Date(`${datePart}T12:00:00Z`).getUTCDay();
   const wd = t("weekdays")[(utcDay + 6) % 7] || "";
   return wd ? `${wd} ${hhmm}` : hhmm;

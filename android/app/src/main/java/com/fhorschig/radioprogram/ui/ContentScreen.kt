@@ -37,7 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -241,15 +241,14 @@ fun ContentScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
-            FilledTonalButton(
+            FilledTonalIconButton(
                 enabled = rootSources.isNotEmpty(),
                 onClick = {
                     addingParentId = rootSources.firstOrNull()?.id
                     showCreate = true
                 },
             ) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Text(" ${strings.addContent}")
+                Icon(Icons.Default.Add, contentDescription = strings.addContent)
             }
         }
 

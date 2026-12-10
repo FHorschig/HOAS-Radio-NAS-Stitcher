@@ -4,16 +4,22 @@ import {
 } from "./content_summary.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { addIcon, checkIcon, closeIcon } from "./icons_actions.js";
 import {
   buildSourceFilterBar,
   defaultSourceFilter,
   filterAndSortSources,
   sourceTypeLabel,
 } from "./source_filter.js";
+import { startRowDrag } from "./source_order_drag.js";
 
 export function buildSourceOrderList(opts) {
   const { ids, sources, showRoleBadges, onChange } = opts;
+  const collapsible = Boolean(opts.collapsiblePicker);
   const filter = opts.filter || defaultSourceFilter();
+  if (collapsible && filter._pickerOpen === undefined) {
+    filter._pickerOpen = Boolean(opts.initialPickerOpen);
+  }
   const byId = new Map(sources.map((s) => [s.id, s]));
   const orderEl = el("div", { className: "order-list" });
   const listEl = el("div", { className: "picker-list" });
@@ -27,11 +33,47 @@ export function buildSourceOrderList(opts) {
     }
   };
   ctx.sync(false);
-  return el("div", { className: "order-editor" }, [
-    orderEl,
-    buildSourceFilterBar(filter, () => renderCandidates(ctx), true, true),
-    listEl,
-  ]);
+  const pickerBox = el(
+    "div",
+    {
+      className: "picker-panel",
+      hidden: collapsible && !filter._pickerOpen,
+    },
+    [
+      buildSourceFilterBar(filter, () => renderCandidates(ctx), true, true),
+      listEl,
+    ]
+  );
+  const nodes = [orderEl];
+  if (collapsible) {
+    nodes.push(buildPickerToggleRow(filter, pickerBox, ctx));
+  }
+  nodes.push(pickerBox);
+  return el("div", { className: "order-editor" }, nodes);
+}
+
+function buildPickerToggleRow(filter, pickerBox, ctx) {
+  const btn = el("button", { type: "button", className: "header-icon-btn" });
+  const syncBtn = () => {
+    const open = Boolean(filter._pickerOpen);
+    pickerBox.hidden = !open;
+    const lbl = t(open ? "close" : "add_source");
+    btn.className = open ? "header-icon-btn btn-active" : "header-icon-btn";
+    btn.title = lbl;
+    btn.setAttribute("aria-label", lbl);
+    btn.setAttribute("aria-expanded", String(open));
+    clearEl(btn);
+    btn.appendChild(open ? closeIcon() : addIcon());
+  };
+  btn.addEventListener("click", () => {
+    filter._pickerOpen = !filter._pickerOpen;
+    syncBtn();
+    if (filter._pickerOpen) {
+      renderCandidates(ctx);
+    }
+  });
+  syncBtn();
+  return el("div", { className: "row picker-toggle-row" }, [btn]);
 }
 
 function renderSelected(ctx) {
@@ -65,19 +107,6 @@ function roleMeta(pos, showRoleBadges) {
   };
 }
 
-function refreshRowBadges(ctx) {
-  const rows = [...ctx.orderEl.children];
-  rows.forEach((row, pos) => {
-    const badge = row.querySelector(".order-role-badge");
-    const meta = roleMeta(pos, ctx.showRoleBadges);
-    if (badge) {
-      badge.className = `order-role-badge ${meta.cls}`;
-      badge.textContent = meta.text;
-    }
-    row.classList.toggle("order-item-default", ctx.showRoleBadges && pos === 0);
-  });
-}
-
 function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
   const meta = roleMeta(pos, ctx.showRoleBadges);
   const handle = el("span", {
@@ -103,95 +132,29 @@ function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
         ? el("span", { className: "muted", text: typeText })
         : null,
     ]),
-    el("button", {
-      className: "btn-danger btn-icon",
-      text: "×",
-      onClick: () => {
-        const idx = ctx.ids.indexOf(id);
-        if (idx >= 0) {
-          ctx.ids.splice(idx, 1);
-          ctx.sync(true);
-        }
+    el(
+      "button",
+      {
+        className: "btn-danger btn-icon",
+        title: t("delete"),
+        "aria-label": t("delete"),
+        onClick: () => {
+          const idx = ctx.ids.indexOf(id);
+          if (idx >= 0) {
+            ctx.ids.splice(idx, 1);
+            ctx.sync(true);
+          }
+        },
       },
-    }),
+      [closeIcon()]
+    ),
   ]);
   row.dataset.sourceId = id;
   row.classList.toggle("order-item-default", ctx.showRoleBadges && pos === 0);
-  row.addEventListener("pointerdown", (e) => startRowDrag(e, row, id, ctx));
+  row.addEventListener("pointerdown", (e) =>
+    startRowDrag(e, row, id, ctx, roleMeta)
+  );
   return row;
-}
-
-function startRowDrag(evt, row, itemId, ctx) {
-  if (evt.target?.closest("button")) {
-    return;
-  }
-  const onHandle = Boolean(evt.target?.closest(".drag-handle"));
-  if (!onHandle && evt.pointerType !== "mouse") {
-    return;
-  }
-  if (evt.pointerType === "mouse" && evt.button !== 0) {
-    return;
-  }
-  evt.preventDefault();
-  const drag = { moved: false, itemId, row, ctx };
-  row.classList.add("order-item-dragging");
-  document.body.classList.add("is-dragging");
-  attachDragListeners(drag);
-}
-
-function attachDragListeners(drag) {
-  const onMove = (me) => handleDragMove(me, drag);
-  const finish = () => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", finish);
-    window.removeEventListener("pointercancel", finish);
-    drag.row.classList.remove("order-item-dragging");
-    document.body.classList.remove("is-dragging");
-    if (drag.moved) {
-      drag.ctx.sync(true);
-    }
-  };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", finish);
-  window.addEventListener("pointercancel", finish);
-}
-
-function handleDragMove(evt, drag) {
-  const { ctx, row, itemId } = drag;
-  let stepped = true;
-  while (stepped) {
-    stepped = stepDragOnce(evt.clientY, row, itemId, ctx);
-    if (stepped) {
-      drag.moved = true;
-      refreshRowBadges(ctx);
-    }
-  }
-}
-
-function stepDragOnce(clientY, row, itemId, ctx) {
-  const idx = ctx.ids.indexOf(itemId);
-  if (idx < 0) {
-    return false;
-  }
-  const prev = row.previousElementSibling;
-  if (idx > 0 && prev) {
-    const rect = prev.getBoundingClientRect();
-    if (clientY < rect.top + rect.height / 2) {
-      [ctx.ids[idx - 1], ctx.ids[idx]] = [ctx.ids[idx], ctx.ids[idx - 1]];
-      ctx.orderEl.insertBefore(row, prev);
-      return true;
-    }
-  }
-  const next = row.nextElementSibling;
-  if (idx < ctx.ids.length - 1 && next) {
-    const rect = next.getBoundingClientRect();
-    if (clientY > rect.top + rect.height / 2) {
-      [ctx.ids[idx], ctx.ids[idx + 1]] = [ctx.ids[idx + 1], ctx.ids[idx]];
-      ctx.orderEl.insertBefore(next, row);
-      return true;
-    }
-  }
-  return false;
 }
 
 function renderCandidates(ctx) {
@@ -212,6 +175,7 @@ function renderCandidates(ctx) {
 function buildCandidateRow(src, isAdded, ctx) {
   const content = isContentItem(src);
   const sub = content ? formatContentSummary(src, ctx.byId) : "";
+  const lbl = t(isAdded ? "added_badge" : "add_short");
   return el("div", { className: "list-item" }, [
     el("div", { className: "list-item-main" }, [
       el("div", { className: "row" }, [
@@ -229,15 +193,21 @@ function buildCandidateRow(src, isAdded, ctx) {
       ]),
       sub ? el("div", { className: "muted list-sub", text: sub }) : null,
     ]),
-    el("button", {
-      disabled: isAdded,
-      text: isAdded ? t("added_badge") : t("add_short"),
-      onClick: () => {
-        if (!ctx.ids.includes(src.id)) {
-          ctx.ids.push(src.id);
-          ctx.sync(true);
-        }
+    el(
+      "button",
+      {
+        className: "header-icon-btn",
+        disabled: isAdded,
+        title: lbl,
+        "aria-label": lbl,
+        onClick: () => {
+          if (!ctx.ids.includes(src.id)) {
+            ctx.ids.push(src.id);
+            ctx.sync(true);
+          }
+        },
       },
-    }),
+      [isAdded ? checkIcon() : addIcon()]
+    ),
   ]);
 }

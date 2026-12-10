@@ -1,6 +1,6 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function svgNode(tag, attrs = {}, children = []) {
+export function svgNode(tag, attrs = {}, children = []) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [key, val] of Object.entries(attrs)) {
     node.setAttribute(key, String(val));
@@ -11,7 +11,12 @@ function svgNode(tag, attrs = {}, children = []) {
   return node;
 }
 
-function makeIconSvg(children, width = 18, height = 18, extraAttrs = {}) {
+export function makeIconSvg(
+  children,
+  width = 18,
+  height = 18,
+  extraAttrs = {}
+) {
   return svgNode(
     "svg",
     {

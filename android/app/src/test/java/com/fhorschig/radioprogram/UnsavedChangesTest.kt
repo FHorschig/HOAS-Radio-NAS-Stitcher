@@ -1,5 +1,6 @@
 package com.fhorschig.radioprogram
 
+import com.fhorschig.radioprogram.ui.buildEmptySlotDraft
 import com.fhorschig.radioprogram.ui.clampPickerMinutes
 import com.fhorschig.radioprogram.ui.formatEditorMinutes
 import com.fhorschig.radioprogram.ui.isContentDraftDirty
@@ -353,5 +354,13 @@ class UnsavedChangesTest {
                 selectedSources = listOf("ard_0630"),
             )
         )
+    }
+
+    @Test
+    fun emptySlotDraftHasNoDefaultSource() {
+        val draft = buildEmptySlotDraft(sortOrder = 3)
+        assertEquals("", draft.name)
+        assertTrue(draft.sourceIds.isEmpty())
+        assertEquals(3, draft.sortOrder)
     }
 }

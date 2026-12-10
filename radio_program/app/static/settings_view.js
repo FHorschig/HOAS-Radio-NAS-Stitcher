@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import { formatMb } from "./clear_cache_modal.js";
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { saveIcon } from "./icons_actions.js";
 import { renderPodcastCacheCard } from "./podcast_cache_card.js";
 import { promptUnsavedChanges } from "./unsaved.js";
 
@@ -197,11 +198,16 @@ export function renderSettingsView(root, state, actions) {
     text: t("unsaved_badge"),
     hidden: !isSettingsDirty(state),
   });
-  const saveBtn = el("button", {
-    className: "btn-primary",
-    text: t("save"),
-    onClick: actions.saveSettings,
-  });
+  const saveBtn = el(
+    "button",
+    {
+      className: "header-icon-btn btn-primary",
+      title: t("save"),
+      "aria-label": t("save"),
+      onClick: actions.saveSettings,
+    },
+    [saveIcon()]
+  );
   const update = (key, next) => {
     draft[key] = next;
     syncDirtyBadge(state);

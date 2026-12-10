@@ -1,6 +1,7 @@
 import { api } from "./api.js";
 import { el } from "./dom.js";
 import { t } from "./i18n.js";
+import { refreshIcon } from "./icons_actions.js";
 
 export function defaultSourceFilter() {
   return { query: "", type: "all", scope: "all", sort: "name_asc" };
@@ -132,21 +133,31 @@ export function makeSelect(pairs, selected, onChange) {
   return sel;
 }
 
-export function buildRescanButton(src) {
-  const btn = el("button", {
-    text: t("rescan_folder"),
-    onClick: async () => {
-      btn.disabled = true;
-      btn.textContent = t("rescanning");
-      try {
-        const res = await api.rescanSource(src.id);
-        btn.textContent = t("rescanned_files", { count: res.file_count });
-      } catch (err) {
-        btn.textContent = err.message || t("rescan_folder");
-      } finally {
-        btn.disabled = false;
-      }
+export function buildRescanButton(src, onStatus = null) {
+  const btn = el(
+    "button",
+    {
+      className: "header-icon-btn",
+      title: t("rescan_folder"),
+      "aria-label": t("rescan_folder"),
+      onClick: async () => {
+        btn.disabled = true;
+        btn.title = t("rescanning");
+        try {
+          const res = await api.rescanSource(src.id);
+          const msg = t("rescanned_files", { count: res.file_count });
+          btn.title = msg;
+          if (onStatus) onStatus(true, msg);
+        } catch (err) {
+          const msg = err.message || t("rescan_folder");
+          btn.title = msg;
+          if (onStatus) onStatus(false, msg);
+        } finally {
+          btn.disabled = false;
+        }
+      },
     },
-  });
+    [refreshIcon()]
+  );
   return btn;
 }

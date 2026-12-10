@@ -1,6 +1,7 @@
 import { clearEl, el } from "./dom.js";
 import { formatError, formatNote, getLang, t } from "./i18n.js";
 import { castIcon, flagIcon, queueIcon } from "./icons.js";
+import { fastForwardIcon, skipNextIcon } from "./icons_actions.js";
 
 export function renderHeader(root, state, actions) {
   clearEl(root);
@@ -35,12 +36,30 @@ function renderCenter(state, actions) {
   }
   if (st && st.can_skip_song) {
     items.push(
-      el("button", { text: t("skip_song"), onClick: actions.skipSong })
+      el(
+        "button",
+        {
+          className: "header-icon-btn",
+          title: t("skip_song"),
+          "aria-label": t("skip_song"),
+          onClick: actions.skipSong,
+        },
+        [skipNextIcon()]
+      )
     );
   }
   if (st && st.can_skip_slot) {
     items.push(
-      el("button", { text: t("skip_slot"), onClick: actions.skipSlot })
+      el(
+        "button",
+        {
+          className: "header-icon-btn",
+          title: t("skip_slot"),
+          "aria-label": t("skip_slot"),
+          onClick: actions.skipSlot,
+        },
+        [fastForwardIcon()]
+      )
     );
   }
   const upActive = state.modal?.kind === "upcoming";

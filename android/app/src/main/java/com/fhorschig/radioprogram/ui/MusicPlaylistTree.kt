@@ -21,6 +21,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -29,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -346,6 +347,11 @@ fun flattenVisibleTree(
     return rows
 }
 
+internal fun computeExpandAllTarget(
+    allDirPaths: List<String>,
+    expandedDirs: Map<String, Boolean>,
+): Boolean = allDirPaths.none { expandedDirs[it] == true }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MusicPlaylistTree(
@@ -360,6 +366,7 @@ fun MusicPlaylistTree(
     var search by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(MusicTreeSort.NAME_ASC) }
     val expandedDirs = remember(allFiles) { mutableStateMapOf<String, Boolean>() }
+    val listScrollState = rememberScrollState()
 
     val fullTree = remember(allFiles) { buildMusicDirTree(allFiles) }
     val filteredTree = remember(fullTree, search) {
@@ -431,11 +438,24 @@ fun MusicPlaylistTree(
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (allDirPaths.isNotEmpty()) {
-                    TextButton(onClick = { allDirPaths.forEach { expandedDirs[it] = true } }) {
-                        Text(strings.expandAll, style = MaterialTheme.typography.labelSmall)
-                    }
-                    TextButton(onClick = { allDirPaths.forEach { expandedDirs[it] = false } }) {
-                        Text(strings.collapseAll, style = MaterialTheme.typography.labelSmall)
+                    val shouldExpand = computeExpandAllTarget(allDirPaths, expandedDirs)
+                    IconButton(
+                        onClick = {
+                            allDirPaths.forEach { expandedDirs[it] = shouldExpand }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (shouldExpand) {
+                                Icons.Default.UnfoldMore
+                            } else {
+                                Icons.Default.UnfoldLess
+                            },
+                            contentDescription = if (shouldExpand) {
+                                strings.expandAll
+                            } else {
+                                strings.collapseAll
+                            },
+                        )
                     }
                 }
                 if (onRefresh != null) {
@@ -481,7 +501,7 @@ fun MusicPlaylistTree(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(listScrollState)
                             .padding(vertical = 4.dp),
                     ) {
                         rows.forEach { row ->

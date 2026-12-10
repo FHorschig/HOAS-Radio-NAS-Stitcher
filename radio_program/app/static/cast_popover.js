@@ -1,6 +1,7 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { castIcon } from "./icons.js";
+import { closeIcon, refreshIcon } from "./icons_actions.js";
 
 export function renderCastPopover(root, state, actions) {
   if (!state.castOpen) {
@@ -15,8 +16,26 @@ export function renderCastPopover(root, state, actions) {
     el("div", { className: "toolbar" }, [
       el("strong", { text: t("cast_title") }),
       el("div", { className: "row" }, [
-        el("button", { text: t("cast_refresh"), onClick: actions.refreshCast }),
-        el("button", { text: t("close"), onClick: actions.toggleCast }),
+        el(
+          "button",
+          {
+            className: "header-icon-btn",
+            title: t("cast_refresh"),
+            "aria-label": t("cast_refresh"),
+            onClick: actions.refreshCast,
+          },
+          [refreshIcon()]
+        ),
+        el(
+          "button",
+          {
+            className: "header-icon-btn",
+            title: t("close"),
+            "aria-label": t("close"),
+            onClick: actions.toggleCast,
+          },
+          [closeIcon()]
+        ),
       ]),
     ])
   );

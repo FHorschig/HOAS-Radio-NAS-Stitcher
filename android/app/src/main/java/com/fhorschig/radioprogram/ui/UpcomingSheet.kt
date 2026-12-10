@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -19,15 +20,16 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -46,6 +48,7 @@ import uniffi.radio_core.ProjectionResult
 import uniffi.radio_core.UpcomingEntry
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val HHMM_FMT = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -58,7 +61,7 @@ private fun formatDuration(sec: Double?, estimated: Boolean, approxPrefix: Strin
     val total = sec.toInt().coerceAtLeast(0)
     val mins = total / 60
     val rem = total % 60
-    val core = "%d:%02d".format(mins, rem)
+    val core = String.format(Locale.ROOT, "%d:%02d", mins, rem)
     return if (estimated) "$approxPrefix$core" else core
 }
 
@@ -76,6 +79,7 @@ fun UpcomingSheet(
     onRemove: (UpcomingEntry) -> Unit,
     onSkipSlot: (UpcomingEntry) -> Unit,
 ) {
+    val skippedCount = projection?.skippedSlotCount ?: 0
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -91,21 +95,32 @@ fun UpcomingSheet(
                     text = strings.upcomingTitle,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(onClick = onReshuffle) {
-                    Icon(Icons.Default.Shuffle, contentDescription = null)
-                    Text(" ${strings.upcomingReshuffle}")
-                }
-            }
-
-            if ((projection?.skippedSlotCount ?: 0) > 0) {
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onRestoreSkipped,
-                    modifier = Modifier.fillMaxWidth(),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Restore, contentDescription = null)
-                    Text(" ${strings.upcomingRestoreSkipped} (${projection?.skippedSlotCount})")
+                    if (skippedCount > 0) {
+                        IconButton(onClick = onRestoreSkipped) {
+                            BadgedBox(
+                                badge = {
+                                    Badge { Text("$skippedCount") }
+                                },
+                            ) {
+                                Icon(
+                                    Icons.Default.Restore,
+                                    contentDescription = "${strings.upcomingRestoreSkipped} ($skippedCount)",
+                                )
+                            }
+                        }
+                    }
+                    FilledTonalIconButton(onClick = onReshuffle) {
+                        Icon(
+                            Icons.Default.Shuffle,
+                            contentDescription = strings.upcomingReshuffle,
+                        )
+                    }
                 }
             }
 
@@ -170,6 +185,12 @@ private fun UpcomingRow(
     onRemove: () -> Unit,
     onSkipSlot: () -> Unit,
 ) {
+    val durText = formatDuration(
+        entry.durationSec,
+        entry.durationEstimated,
+        strings.upcomingApproxPrefix,
+        strings.upcomingLiveBadge,
+    )
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SlateSurface),
@@ -178,77 +199,98 @@ private fun UpcomingRow(
             color = if (isCurrent) SkyAccent else SlateBorder,
         ),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = formatStartTime(entry.startsAt),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isCurrent) SkyAccent else IndigoAccent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val prefix = if (isCurrent) strings.upcomingNowPlaying else "#${entry.index} · ${formatStartTime(entry.startsAt)}"
+                val meta = buildString {
+                    if (isCurrent) append("${strings.upcomingNowPlaying} · ")
+                    append(durText)
+                    append(" · ")
+                    append(entry.sourceName)
+                    entry.slotName?.let { append(" · $it") }
+                    if (entry.onFallback) append(" · ${strings.fallbackBadge}")
+                }
                 Text(
-                    text = prefix,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isCurrent) SkyAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold,
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (entry.onFallback) AmberWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                val durText = formatDuration(
-                    entry.durationSec,
-                    entry.durationEstimated,
-                    strings.upcomingApproxPrefix,
-                    strings.upcomingLiveBadge,
-                )
-                Text(
-                    text = durText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (entry.onFallback) AmberWarn else IndigoAccent,
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = entry.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val meta = buildString {
-                append(entry.sourceName)
-                entry.slotName?.let { append(" · $it") }
-                if (entry.onFallback) append(" · ${strings.fallbackBadge}")
-            }
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (!isCurrent && (entry.canReorder || entry.canRemove || entry.canSkipSlot)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    if (entry.canReorder && (entry.deckIndex ?: 0) > 0) {
-                        IconButton(onClick = onPlayNext) {
-                            Icon(Icons.Default.VerticalAlignTop, contentDescription = strings.upcomingPlayNext)
+                if (!isCurrent && (entry.canReorder || entry.canRemove || entry.canSkipSlot)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (entry.canReorder && (entry.deckIndex ?: 0) > 0) {
+                            IconButton(onClick = onPlayNext, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.VerticalAlignTop,
+                                    contentDescription = strings.upcomingPlayNext,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(onClick = onMoveUp, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.ArrowUpward,
+                                    contentDescription = strings.upcomingMoveUp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                        IconButton(onClick = onMoveUp) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = strings.upcomingMoveUp)
+                        if (entry.canReorder) {
+                            IconButton(onClick = onMoveDown, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.ArrowDownward,
+                                    contentDescription = strings.upcomingMoveDown,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                    }
-                    if (entry.canReorder) {
-                        IconButton(onClick = onMoveDown) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = strings.upcomingMoveDown)
+                        if (entry.canRemove) {
+                            IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = strings.upcomingRemove,
+                                    tint = RoseErr,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
-                    }
-                    if (entry.canRemove) {
-                        IconButton(onClick = onRemove) {
-                            Icon(Icons.Default.Close, contentDescription = strings.upcomingRemove, tint = RoseErr)
-                        }
-                    }
-                    if (entry.canSkipSlot) {
-                        IconButton(onClick = onSkipSlot) {
-                            Icon(Icons.Default.FastForward, contentDescription = strings.upcomingSkipSlot, tint = AmberWarn)
+                        if (entry.canSkipSlot) {
+                            IconButton(onClick = onSkipSlot, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    Icons.Default.FastForward,
+                                    contentDescription = strings.upcomingSkipSlot,
+                                    tint = AmberWarn,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }

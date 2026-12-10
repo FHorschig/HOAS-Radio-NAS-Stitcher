@@ -34,7 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -130,9 +130,8 @@ fun SourcesScreen(
                         contentDescription = strings.exportSources,
                     )
                 }
-                FilledTonalButton(onClick = { addingSource = true }) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Text(" ${strings.addSource}")
+                FilledTonalIconButton(onClick = { addingSource = true }) {
+                    Icon(Icons.Default.Add, contentDescription = strings.addSource)
                 }
             }
         }

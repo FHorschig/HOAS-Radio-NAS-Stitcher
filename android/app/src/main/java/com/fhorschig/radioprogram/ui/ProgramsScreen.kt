@@ -25,11 +25,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -98,12 +98,11 @@ fun ProgramsScreen(
                         contentDescription = strings.importJson,
                     )
                 }
-                FilledTonalButton(
+                FilledTonalIconButton(
                     onClick = { showCreate = true },
                     enabled = sources.isNotEmpty(),
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Text(" ${strings.newProgram}")
+                    Icon(Icons.Default.Add, contentDescription = strings.newProgram)
                 }
             }
         }
@@ -188,13 +187,15 @@ fun ProgramsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (!isActive) {
-                                Button(onClick = { onActivate(prog.id) }) {
-                                    Text(strings.activate)
+                                FilledIconButton(onClick = { onActivate(prog.id) }) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = strings.activate,
+                                    )
                                 }
                             }
-                            OutlinedButton(onClick = { onEdit(prog.id) }) {
-                                Icon(Icons.Default.Edit, contentDescription = null)
-                                Text(" ${strings.edit}")
+                            IconButton(onClick = { onEdit(prog.id) }) {
+                                Icon(Icons.Default.Edit, contentDescription = strings.edit)
                             }
                             Spacer(Modifier.weight(1f))
                             IconButton(onClick = { onExportProgram(prog) }) {

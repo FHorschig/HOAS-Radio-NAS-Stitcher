@@ -17,10 +17,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -132,9 +132,8 @@ fun SettingsScreen(
                         }
                     }
                 }
-                Button(onClick = { onSave(buildSaveInput()) }) {
-                    Icon(Icons.Default.Save, contentDescription = null)
-                    Text(" ${strings.save}")
+                FilledIconButton(onClick = { onSave(buildSaveInput()) }) {
+                    Icon(Icons.Default.Save, contentDescription = strings.save)
                 }
             }
         }

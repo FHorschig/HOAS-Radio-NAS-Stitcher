@@ -6,6 +6,13 @@ import {
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import {
+  addIcon,
+  deleteIcon,
+  downloadIcon,
+  editIcon,
+  scheduleIcon,
+} from "./icons_actions.js";
+import {
   buildSourceFilterBar,
   defaultSourceFilter,
   filterAndSortSources,
@@ -23,12 +30,17 @@ export function renderContentView(root, state, actions) {
     el("div", { className: "toolbar" }, [
       el("h2", { text: t("content_heading") }),
       el("div", { className: "row" }, [
-        el("button", {
-          className: "btn-primary",
-          disabled: !hasRoots,
-          text: t("new_content"),
-          onClick: () => actions.openContentForm(null),
-        }),
+        el(
+          "button",
+          {
+            className: "header-icon-btn btn-primary",
+            disabled: !hasRoots,
+            title: t("new_content"),
+            "aria-label": t("new_content"),
+            onClick: () => actions.openContentForm(null),
+          },
+          [addIcon()]
+        ),
       ]),
     ])
   );
@@ -52,37 +64,43 @@ function populateContentGrid(listRoot, state, filter, actions) {
   }
 }
 
+function cardIconBtn(svg, label, onClick, cls = "header-icon-btn") {
+  return el(
+    "button",
+    { className: cls, title: label, "aria-label": label, onClick },
+    [svg]
+  );
+}
+
 function renderContentCard(item, srcMap, actions) {
   const hasRadioWin =
     item.type === "radio" && Boolean(item.content_config?.radio_window);
   const btns = [];
   if (hasRadioWin) {
     btns.push(
-      el("button", {
-        className: "btn-primary",
-        text: t("quick_add_schedule"),
-        onClick: () => actions.quickAddContentSlot(item),
-      })
+      cardIconBtn(
+        scheduleIcon(),
+        t("quick_add_schedule"),
+        () => actions.quickAddContentSlot(item),
+        "header-icon-btn btn-primary"
+      )
     );
   }
   if (item.type === "podcast" && item.content_config?.precache_episodes) {
     btns.push(
-      el("button", {
-        text: t("precache_now"),
-        onClick: () => actions.precacheContent(item),
-      })
+      cardIconBtn(downloadIcon(), t("precache_now"), () =>
+        actions.precacheContent(item)
+      )
     );
   }
   btns.push(
-    el("button", {
-      text: t("edit"),
-      onClick: () => actions.openContentForm(item),
-    }),
-    el("button", {
-      className: "btn-danger",
-      text: t("delete"),
-      onClick: () => actions.deleteContent(item),
-    })
+    cardIconBtn(editIcon(), t("edit"), () => actions.openContentForm(item)),
+    cardIconBtn(
+      deleteIcon(),
+      t("delete"),
+      () => actions.deleteContent(item),
+      "header-icon-btn btn-danger"
+    )
   );
   return el("article", { className: "card" }, [
     el("div", { className: "toolbar" }, [

@@ -1,5 +1,6 @@
 import { clearEl, el, formatHHMM } from "./dom.js";
 import { t, weekdayLabels } from "./i18n.js";
+import { addIcon, deleteIcon, editIcon } from "./icons_actions.js";
 
 function slotSortCmp(a, b) {
   if (a.slot.start_minute !== b.slot.start_minute) {
@@ -78,21 +79,32 @@ function renderSlotCard(entry, srcMap, opts) {
             }),
       ]),
       el("div", { className: "row" }, [
-        el("button", {
-          text: t("edit"),
-          onClick: (e) => {
-            e.stopPropagation();
-            opts.onSelectSlot(index);
+        el(
+          "button",
+          {
+            className: "header-icon-btn",
+            title: t("edit"),
+            "aria-label": t("edit"),
+            onClick: (e) => {
+              e.stopPropagation();
+              opts.onSelectSlot(index);
+            },
           },
-        }),
-        el("button", {
-          className: "btn-danger",
-          text: t("delete"),
-          onClick: (e) => {
-            e.stopPropagation();
-            opts.onDeleteSlot(index);
+          [editIcon()]
+        ),
+        el(
+          "button",
+          {
+            className: "header-icon-btn btn-danger",
+            title: t("delete"),
+            "aria-label": t("delete"),
+            onClick: (e) => {
+              e.stopPropagation();
+              opts.onDeleteSlot(index);
+            },
           },
-        }),
+          [deleteIcon()]
+        ),
       ]),
     ]),
     el("div", {
@@ -113,11 +125,16 @@ export function renderSlotList(root, opts) {
         text: t("default_lane", { name: opts.defaultSourceName }),
       }),
     ]),
-    el("button", {
-      className: "btn-primary",
-      text: t("add_slot"),
-      onClick: () => opts.onCreateSlot(480),
-    }),
+    el(
+      "button",
+      {
+        className: "header-icon-btn btn-primary",
+        title: t("add_slot"),
+        "aria-label": t("add_slot"),
+        onClick: () => opts.onCreateSlot(480),
+      },
+      [addIcon()]
+    ),
   ]);
   root.appendChild(header);
   const sorted = sortSlotsWithIndex(opts.slots);
