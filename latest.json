@@ -1,9 +1,9 @@
 {
-  "versionCode": 21,
-  "versionName": "1.4.0",
-  "apkFile": "RadioProgram-v1.4.0-debug.apk",
-  "sha256": "6f58dcfbef10e8b6001140107951793821e444cb37bd37ca3be9760406174515",
-  "sizeBytes": 35479153,
-  "commit": "fc20ad2",
-  "notes": "Weighted shuffling with global 7-day decaying hotness, repeatable likes with dynamic thumb scaling, non-skipping dislikes, and live queue mutation."
+  "versionCode": 22,
+  "versionName": "1.5.0",
+  "apkFile": "RadioProgram-v1.5.0-debug.apk",
+  "sha256": "32607f97be247dc8a8ab1b7e85a4e4b10cf3d06ef5524918d7f41a54547a2d68",
+  "sizeBytes": 35696149,
+  "commit": "6d4d90a",
+  "notes": "Podcast episode pre-caching in selected content windows, local cached playback, ClearPodcastCacheActivity with preselected selective deletion, and auto-delete played episodes toggle."
 }
