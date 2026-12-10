@@ -7,6 +7,7 @@ import com.fhorschig.radioprogram.playback.PlaybackEngine
 import com.fhorschig.radioprogram.playback.PlaybackUiState
 import com.fhorschig.radioprogram.playback.RadioPlaybackService
 import com.fhorschig.radioprogram.playback.UiStreamState
+import com.fhorschig.radioprogram.playback.VoteVisuals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -228,5 +229,28 @@ class PlaybackUiStateTest {
         assertFalse(
             CrossfadeMath.shouldPreTriggerEof(SourceType.PODCAST, 120_000L, 119_200L, 500)
         )
+    }
+
+    @Test
+    fun voteVisualsScaleAndVoteActionsAndStrings() {
+        assertEquals(1.0f, VoteVisuals.thumbUpScale(0, 3.0), 1e-4f)
+        assertEquals(1.0f, VoteVisuals.thumbUpScale(-1, 3.0), 1e-4f)
+        assertEquals(1.08f, VoteVisuals.thumbUpScale(1, 0.0), 1e-4f)
+        assertEquals(1.48f, VoteVisuals.thumbUpScale(1, 4.0), 1e-4f)
+        assertEquals(1.48f, VoteVisuals.thumbUpScale(1, 9.5), 1e-4f)
+
+        assertEquals(1, VoteVisuals.nextLikeVote())
+        assertEquals(-1, VoteVisuals.nextDislikeVote(0))
+        assertEquals(-1, VoteVisuals.nextDislikeVote(1))
+        assertEquals(0, VoteVisuals.nextDislikeVote(-1))
+
+        val ui = PlaybackUiState()
+        assertEquals(0.0, ui.currentHotness, 1e-6)
+        assertEquals(0, ui.currentLikeCount)
+
+        assertTrue(Strings.de.voteUp.isNotBlank())
+        assertTrue(Strings.de.voteDown.isNotBlank())
+        assertTrue(Strings.en.voteUp.isNotBlank())
+        assertTrue(Strings.en.voteDown.isNotBlank())
     }
 }

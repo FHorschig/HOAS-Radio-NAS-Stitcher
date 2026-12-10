@@ -3,6 +3,7 @@ import random
 from app.models import SelectionMode
 from app.scheduler import SlotCandidate, SlotMatch
 from app.selector import ShuffleContext, TrackQueueManager
+from app.vote_bridge import TrackVote
 from tests.helpers import berlin_dt, make_slot, make_source
 
 PEEK_COUNT = 30
@@ -16,6 +17,15 @@ MOVE_TO_START = 0
 MOVE_PAST_END = 9
 SHIFTED_HINT = 3
 TARGET_ONE = 1
+POOL_EIGHT = 8
+POOL_TEN = 10
+DRAW_CYCLES = 120
+HOT_MIN_MULT = 2.0
+MAX_DISLIKED_SEEN = 20
+HEAD_THREE = 3
+HOT_THREE = 3.0
+WEIGHT_BOOST = 3.5
+NOW_ISO = "2026-12-01T12:00:00+00:00"
 
 
 class _ReverseStrategy:
@@ -114,3 +124,54 @@ def test_precommitted_random_slot_and_fallback() -> None:
     assert fb_a is not None and fb_b is not None
     assert fb_a.source.id == fb_b.source.id != first.source.id
     mgr.clear_slot_choices(DECK_PROGRAM_A)
+
+
+def test_weighted_hotness_distribution_and_disliked_turn() -> None:
+    """Liked tracks play more evenly; disliked waits for exhaustion."""
+    mgr = TrackQueueManager(rng=random.Random(SEED_VAL))
+    files = [f"s{i}.mp3" for i in range(POOL_EIGHT)]
+    hot = TrackVote(
+        "s0.mp3", 1, HEAD_THREE, HOT_THREE, NOW_ISO, HOT_THREE, WEIGHT_BOOST
+    )
+    disliked = TrackVote("s7.mp3", -1, 0, 0.0, None, 0.0, 0.0)
+    mgr.set_votes([hot, disliked])
+    now = berlin_dt(2026, 12, 1, 12, 0)
+    picked = [
+        mgr.pick_next((DECK_PROGRAM_A, SOURCE_ID), files, now=now)
+        for _ in range(DRAW_CYCLES)
+    ]
+    assert all(picked[i] != picked[i + 1] for i in range(len(picked) - 1))
+    neutral_avg = sum(picked.count(f"s{i}.mp3") for i in range(1, 7)) / 6.0
+    assert picked.count("s0.mp3") > neutral_avg * HOT_MIN_MULT
+    assert picked.count("s7.mp3") < MAX_DISLIKED_SEEN
+
+
+def test_apply_vote_live_strips_disliked() -> None:
+    """apply_vote(-1) strips disliked track from buffered tail without gaps."""
+    mgr = TrackQueueManager(rng=random.Random(SEED_VAL))
+    files = [f"s{i}.mp3" for i in range(POOL_TEN)]
+    key = (DECK_PROGRAM_A, SOURCE_ID)
+    before = mgr.peek(key, files, PEEK_COUNT)
+    target_dis = before[FIVE_ITEMS]
+    mgr.apply_vote(TrackVote(target_dis, -1))
+    after_dis = mgr.peek(key, files, PEEK_COUNT - HEAD_THREE)
+    assert target_dis not in after_dis
+    assert all(
+        after_dis[i] != after_dis[i + 1] for i in range(len(after_dis) - 1)
+    )
+
+
+def test_apply_vote_live_boosts_liked_tail() -> None:
+    """apply_vote(+1) preserves top 3 head items and boosts liked track."""
+    mgr = TrackQueueManager(rng=random.Random(SEED_VAL))
+    files = [f"s{i}.mp3" for i in range(POOL_TEN)]
+    key = (DECK_PROGRAM_A, SOURCE_ID)
+    before = mgr.peek(key, files, PEEK_COUNT)
+    target_hot = before[POOL_EIGHT]
+    hot = TrackVote(
+        target_hot, 1, HEAD_THREE, HOT_THREE, NOW_ISO, HOT_THREE, WEIGHT_BOOST
+    )
+    mgr.apply_vote(hot, berlin_dt(2026, 12, 1, 12, 0))
+    after_hot = mgr.peek(key, files, PEEK_COUNT)
+    assert after_hot[:HEAD_THREE] == before[:HEAD_THREE]
+    assert after_hot.count(target_hot) > before.count(target_hot)

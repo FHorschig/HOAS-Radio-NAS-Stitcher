@@ -27,7 +27,7 @@ def build_controller(
 ) -> PlaybackController:
     """Assemble PlaybackController and its collaborators."""
     opts = deps.options
-    planner = PlaybackPlanner(deps.db, deps.resolver, opts.rng)
+    planner = PlaybackPlanner(deps.db, deps.resolver, opts.rng, now_fn)
     history = HistoryRecorder(
         deps.db,
         deps.resolver,

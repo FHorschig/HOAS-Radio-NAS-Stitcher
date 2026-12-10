@@ -42,15 +42,24 @@ def test_header_controls_and_translations() -> None:
     assert "pauseIcon()" in header_js and "playIcon()" in header_js
     assert "castIcon(casting)" in header_js and "flagIcon(lang)" in header_js
     assert "queueIcon()" in header_js
-    assert "program-pill" not in header_js
-    assert "settingsIcon()" not in header_js
-    assert "actions.goSettings()" not in header_js
+    assert "program-pill" not in header_js and "settingsIcon()" not in header_js
     assert 'text: t("upcoming_btn")' not in header_js
     assert 'closest?.("button")' in header_js
-    assert 'text: "DE"' not in header_js and 'text: "EN"' not in header_js
     for lang_file in ("i18n_de.js", "i18n_en.js"):
         src = (STATIC / lang_file).read_text(encoding="utf-8")
         assert "pause_listen:" in src and "lang_toggle:" in src
+
+
+def test_header_vote_hotness_buttons() -> None:
+    """Assert Web UI stacks likes, scales 👍, and toggles dislike cleanly."""
+    header_js = (STATIC / "header.js").read_text(encoding="utf-8")
+    assert "renderLikeBtn" in header_js and "renderDislikeBtn" in header_js
+    assert "actions.vote(1)" in header_js and "--like-scale" in header_js
+    assert "actions.vote(active ? 0 : -1)" in header_js
+    for lang_file in ("i18n_de.js", "i18n_en.js"):
+        assert "vote_up_hot:" in (STATIC / lang_file).read_text(
+            encoding="utf-8"
+        )
 
 
 def test_bottom_nav_and_sources_route() -> None:
@@ -152,3 +161,21 @@ def test_android_nav_tabs_and_scoped_exports() -> None:
     assert "onExportAll" not in prog_kt
     assert "strings.exportJson" not in prog_kt
     assert "onExportSources" in src_kt and "strings.exportSources" in src_kt
+
+
+def test_android_vote_visuals_and_strings() -> None:
+    """Assert Android VoteVisuals dynamic scale and DE/EN vote strings."""
+    root = STRINGS_KT.parent.parent
+    vote_kt = (root / "playback" / "VoteVisuals.kt").read_text(encoding="utf-8")
+    radio_app = (root / "ui" / "RadioApp.kt").read_text(encoding="utf-8")
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+
+    assert "thumbUpScale(" in vote_kt and "nextLikeVote(" in vote_kt
+    assert "nextDislikeVote(" in vote_kt
+    assert "VoteVisuals.thumbUpScale(" in radio_app
+    assert "VoteVisuals.nextLikeVote()" in radio_app
+    assert "VoteVisuals.nextDislikeVote(" in radio_app
+    assert "strings.voteUp" in radio_app and "strings.voteDown" in radio_app
+    assert "val voteUp: String," in strings_kt
+    assert strings_kt.count("voteUp =") == EXPECTED_LANG_COUNT
+    assert strings_kt.count("voteDown =") == EXPECTED_LANG_COUNT

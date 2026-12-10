@@ -16,7 +16,7 @@ use crate::models::{
     ActiveSnapshot, EpisodeInfo, FadeSettings, FileMetadataRow, NextPlayDecision,
     ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList,
     ProjectionData, ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch,
-    Source, SourceInput, SourceType,
+    Source, SourceInput, SourceType, TrackVoteState,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
@@ -52,6 +52,7 @@ impl RadioCore {
     pub fn open(db_path: String, seed: Option<u64>) -> Result<Self, CoreError> {
         let db = Arc::new(RadioDb::open_internal(&db_path)?);
         let picker = Arc::new(TrackQueueManager::new(seed));
+        picker.set_votes(db.list_votes(None)?);
         Ok(Self {
             db,
             picker,
@@ -266,16 +267,47 @@ impl RadioCore {
 
     pub fn upsert_vote(
         &self,
-        program_id: String,
         file_path: String,
         source_id: Option<String>,
         vote: i32,
-    ) -> Result<(), CoreError> {
-        self.db.upsert_vote(program_id, file_path, source_id, vote)
+    ) -> Result<TrackVoteState, CoreError> {
+        let state = self.db.upsert_vote(file_path, source_id, vote)?;
+        self.picker.apply_vote(state.clone(), None);
+        Ok(state)
     }
 
-    pub fn get_vote(&self, program_id: String, file_path: String) -> Result<i32, CoreError> {
-        self.db.get_vote(program_id, file_path)
+    pub fn upsert_vote_at(
+        &self,
+        file_path: String,
+        source_id: Option<String>,
+        vote: i32,
+        now_iso: String,
+    ) -> Result<TrackVoteState, CoreError> {
+        let state = self
+            .db
+            .upsert_vote_at(file_path, source_id, vote, now_iso.clone())?;
+        self.picker.apply_vote(state.clone(), Some(now_iso));
+        Ok(state)
+    }
+
+    pub fn get_vote(&self, file_path: String) -> Result<i32, CoreError> {
+        self.db.get_vote(file_path)
+    }
+
+    pub fn get_vote_state(&self, file_path: String) -> Result<TrackVoteState, CoreError> {
+        self.db.get_vote_state(file_path)
+    }
+
+    pub fn get_vote_state_at(
+        &self,
+        file_path: String,
+        now_iso: String,
+    ) -> Result<TrackVoteState, CoreError> {
+        self.db.get_vote_state_at(file_path, now_iso)
+    }
+
+    pub fn list_votes(&self, now_iso: Option<String>) -> Result<Vec<TrackVoteState>, CoreError> {
+        self.db.list_votes(now_iso)
     }
 
     pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {
@@ -463,6 +495,7 @@ impl RadioCore {
             episodes_by_source: &episodes_by_source,
             durations: &durations,
             source_errors: &source_errors,
+            now_dt,
         };
         Ok(resolve_standalone_source(
             &self.db,
@@ -496,11 +529,12 @@ impl RadioCore {
             if src.source_type == SourceType::File {
                 let eff_files = effective_files_for_source(src, &files_by_source);
                 if !eff_files.is_empty() {
-                    let peeked = self.picker.peek(
+                    let peeked = self.picker.peek_at(
                         program.id.clone(),
                         src.id.clone(),
                         eff_files,
                         need as u32,
+                        now_iso.clone(),
                     );
                     peeked_decks.insert(src.id.clone(), peeked);
                 }
@@ -633,6 +667,7 @@ impl RadioCore {
             episodes_by_source: &episodes_by_source,
             durations: &durations,
             source_errors: &source_errors,
+            now_dt,
         };
         let (skipped, mut failed) = {
             let rt = self.runtime.lock().unwrap();

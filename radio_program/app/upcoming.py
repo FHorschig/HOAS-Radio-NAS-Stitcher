@@ -42,6 +42,9 @@ class UpcomingService:
 
     async def get_upcoming(self, limit: int = 30) -> UpcomingResponse:
         """Compute current playback and next N scheduled entries cleanly."""
+        await self._ctx.planner.vote_sync.sync_if_stale(
+            self._ctx.clocks.now_fn().isoformat()
+        )
         program = await self._ctx.db.run(self._ctx.db.get_active_program)
         sources = await load_program_sources(self._ctx.db, program)
         inputs = await fetch_inputs(

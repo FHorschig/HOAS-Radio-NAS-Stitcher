@@ -30,6 +30,8 @@ export function statusChanged(prev, next) {
     prev.current_title !== next.current_title ||
     prev.state !== next.state ||
     prev.active_program_id !== next.active_program_id ||
-    prev.active_slot_id !== next.active_slot_id
+    prev.active_slot_id !== next.active_slot_id ||
+    prev.current_vote !== next.current_vote ||
+    prev.current_hotness !== next.current_hotness
   );
 }

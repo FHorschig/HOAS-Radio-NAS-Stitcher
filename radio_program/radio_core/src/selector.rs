@@ -1,11 +1,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
+use chrono::{DateTime, Utc};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 
-use crate::models::{SelectionMode, SlotCandidate, SlotMatch};
+use crate::models::{SelectionMode, SlotCandidate, SlotMatch, TrackVoteState};
+use crate::weights::{build_weighted_cycle, mutate_queue_for_vote, parse_utc};
 
 const MAX_SLOT_CHOICES: usize = 256;
 
@@ -15,8 +17,10 @@ type SlotChoiceKey = (String, String, String);
 struct QueueState {
     rng: StdRng,
     queues: HashMap<DeckKey, Vec<String>>,
+    disliked_decks: HashMap<DeckKey, Vec<String>>,
     known_files: HashMap<DeckKey, HashSet<String>>,
     last_track: HashMap<DeckKey, String>,
+    votes: HashMap<String, TrackVoteState>,
     slot_choices: HashMap<SlotChoiceKey, Vec<String>>,
     slot_choice_order: VecDeque<SlotChoiceKey>,
 }
@@ -30,28 +34,29 @@ impl QueueState {
         Self {
             rng,
             queues: HashMap::new(),
+            disliked_decks: HashMap::new(),
             known_files: HashMap::new(),
             last_track: HashMap::new(),
+            votes: HashMap::new(),
             slot_choices: HashMap::new(),
             slot_choice_order: VecDeque::new(),
         }
     }
 
-    fn order_bag(&mut self, files: &[String], last: Option<&str>) -> Vec<String> {
-        let mut shuffled = files.to_vec();
-        shuffled.shuffle(&mut self.rng);
-        if shuffled.len() > 1 {
-            if let Some(prev) = last {
-                if shuffled[0] == prev {
-                    let first = shuffled.remove(0);
-                    shuffled.push(first);
-                }
-            }
-        }
-        shuffled
+    fn is_disliked(&self, file_path: &str) -> bool {
+        self.votes
+            .get(file_path)
+            .map(|v| v.vote == -1)
+            .unwrap_or(false)
     }
 
-    fn ensure_length(&mut self, key: &DeckKey, files: &[String], count: usize) -> Vec<String> {
+    fn ensure_length(
+        &mut self,
+        key: &DeckKey,
+        files: &[String],
+        count: usize,
+        now: DateTime<Utc>,
+    ) -> Vec<String> {
         let valid: HashSet<&str> = files.iter().map(|s| s.as_str()).collect();
         let mut queue: Vec<String> = self
             .queues
@@ -65,7 +70,7 @@ impl QueueState {
             if !queue.is_empty() {
                 let mut added: Vec<String> = files
                     .iter()
-                    .filter(|f| !prev_known.contains(f.as_str()))
+                    .filter(|f| !prev_known.contains(f.as_str()) && !self.is_disliked(f))
                     .cloned()
                     .collect();
                 if !added.is_empty() {
@@ -80,14 +85,26 @@ impl QueueState {
         self.known_files
             .insert(key.clone(), files.iter().cloned().collect());
 
+        let mut disliked_deck = self.disliked_decks.remove(key).unwrap_or_default();
         while queue.len() < count {
             let last_owned = queue
                 .last()
                 .cloned()
                 .or_else(|| self.last_track.get(key).cloned());
-            let bag = self.order_bag(files, last_owned.as_deref());
+            let bag = build_weighted_cycle(
+                files,
+                &self.votes,
+                now,
+                last_owned.as_deref(),
+                &mut disliked_deck,
+                &mut self.rng,
+            );
+            if bag.is_empty() {
+                break;
+            }
             queue.extend(bag);
         }
+        self.disliked_decks.insert(key.clone(), disliked_deck);
         self.queues.insert(key.clone(), queue.clone());
         queue
     }
@@ -144,6 +161,38 @@ impl TrackQueueManager {
         }
     }
 
+    pub fn set_votes(&self, votes: Vec<TrackVoteState>) {
+        let mut guard = self.state.lock().unwrap();
+        guard.votes = votes
+            .into_iter()
+            .map(|v| (v.file_path.clone(), v))
+            .collect();
+    }
+
+    pub fn apply_vote(&self, state: TrackVoteState, now_iso: Option<String>) {
+        let now = parse_utc(now_iso.as_deref());
+        let mut guard = self.state.lock().unwrap();
+        guard.votes.insert(state.file_path.clone(), state.clone());
+        let keys: Vec<DeckKey> = guard.queues.keys().cloned().collect();
+        for key in keys {
+            let mut queue = guard.queues.remove(&key).unwrap_or_default();
+            let mut dis_deck = guard.disliked_decks.remove(&key).unwrap_or_default();
+            let known = guard.known_files.get(&key).cloned().unwrap_or_default();
+            let last = guard.last_track.get(&key).cloned();
+            mutate_queue_for_vote(
+                &mut queue,
+                &mut dis_deck,
+                &known,
+                &state,
+                last.as_deref(),
+                now,
+                &mut guard.rng,
+            );
+            guard.disliked_decks.insert(key.clone(), dis_deck);
+            guard.queues.insert(key, queue);
+        }
+    }
+
     pub fn peek(
         &self,
         program_id: String,
@@ -151,13 +200,19 @@ impl TrackQueueManager {
         files: Vec<String>,
         count: u32,
     ) -> Vec<String> {
-        if files.is_empty() || count == 0 {
-            return Vec::new();
-        }
-        let mut guard = self.state.lock().unwrap();
-        let key = (program_id, source_id);
-        let queue = guard.ensure_length(&key, &files, count as usize);
-        queue.into_iter().take(count as usize).collect()
+        self.peek_at_inner(program_id, source_id, files, count, Utc::now())
+    }
+
+    pub fn peek_at(
+        &self,
+        program_id: String,
+        source_id: String,
+        files: Vec<String>,
+        count: u32,
+        now_iso: String,
+    ) -> Vec<String> {
+        let now = parse_utc(Some(&now_iso));
+        self.peek_at_inner(program_id, source_id, files, count, now)
     }
 
     pub fn pick_next(
@@ -166,16 +221,18 @@ impl TrackQueueManager {
         source_id: String,
         files: Vec<String>,
     ) -> Option<String> {
-        if files.is_empty() {
-            return None;
-        }
-        let mut guard = self.state.lock().unwrap();
-        let key = (program_id, source_id);
-        let mut queue = guard.ensure_length(&key, &files, 1);
-        let chosen = queue.remove(0);
-        guard.queues.insert(key.clone(), queue);
-        guard.last_track.insert(key, chosen.clone());
-        Some(chosen)
+        self.pick_next_at_inner(program_id, source_id, files, Utc::now())
+    }
+
+    pub fn pick_next_at(
+        &self,
+        program_id: String,
+        source_id: String,
+        files: Vec<String>,
+        now_iso: String,
+    ) -> Option<String> {
+        let now = parse_utc(Some(&now_iso));
+        self.pick_next_at_inner(program_id, source_id, files, now)
     }
 
     pub fn move_item(
@@ -193,7 +250,7 @@ impl TrackQueueManager {
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
         let need = from_index.max(to_index) as usize + 2;
-        let mut queue = guard.ensure_length(&key, &files, need);
+        let mut queue = guard.ensure_length(&key, &files, need, Utc::now());
         let Some(actual) = QueueState::find_matching_index(&queue, &file_path, from_index as usize)
         else {
             return false;
@@ -218,7 +275,7 @@ impl TrackQueueManager {
         }
         let mut guard = self.state.lock().unwrap();
         let key = (program_id, source_id);
-        let mut queue = guard.ensure_length(&key, &files, deck_index as usize + 1);
+        let mut queue = guard.ensure_length(&key, &files, deck_index as usize + 1, Utc::now());
         let Some(actual) = QueueState::find_matching_index(&queue, &file_path, deck_index as usize)
         else {
             return false;
@@ -238,6 +295,9 @@ impl TrackQueueManager {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         state.queues.retain(|k, _| {
+            !(k.0 == program_id && (source_id.is_none() || source_id.as_deref() == Some(&k.1)))
+        });
+        state.disliked_decks.retain(|k, _| {
             !(k.0 == program_id && (source_id.is_none() || source_id.as_deref() == Some(&k.1)))
         });
         state.known_files.retain(|k, _| {
@@ -300,6 +360,47 @@ impl TrackQueueManager {
         let mut guard = self.state.lock().unwrap();
         guard.slot_choices.clear();
         guard.slot_choice_order.clear();
+    }
+}
+
+impl TrackQueueManager {
+    fn peek_at_inner(
+        &self,
+        program_id: String,
+        source_id: String,
+        files: Vec<String>,
+        count: u32,
+        now: DateTime<Utc>,
+    ) -> Vec<String> {
+        if files.is_empty() || count == 0 {
+            return Vec::new();
+        }
+        let mut guard = self.state.lock().unwrap();
+        let key = (program_id, source_id);
+        let queue = guard.ensure_length(&key, &files, count as usize, now);
+        queue.into_iter().take(count as usize).collect()
+    }
+
+    fn pick_next_at_inner(
+        &self,
+        program_id: String,
+        source_id: String,
+        files: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Option<String> {
+        if files.is_empty() {
+            return None;
+        }
+        let mut guard = self.state.lock().unwrap();
+        let key = (program_id, source_id);
+        let mut queue = guard.ensure_length(&key, &files, 1, now);
+        if queue.is_empty() {
+            return None;
+        }
+        let chosen = queue.remove(0);
+        guard.queues.insert(key.clone(), queue);
+        guard.last_track.insert(key, chosen.clone());
+        Some(chosen)
     }
 }
 

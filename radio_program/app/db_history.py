@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
-from app import db_progress
+from app import db_progress, db_votes
 from app.db_progress import PodcastProgressRecord
 from app.errors import ApiError
 from app.models_api import (
@@ -16,6 +16,7 @@ from app.models_api import (
     RadioHistoryEntry,
     VoteRequest,
 )
+from app.vote_bridge import TrackVote
 
 ConnFactory = Callable[[], AbstractContextManager[sqlite3.Connection]]
 
@@ -85,6 +86,7 @@ class HistoryStore:
         """Bind connection factory and write lock from Database."""
         self._connect = connect
         self._lock = lock
+        self.votes_gen: int = 0
 
     def start_radio(self, program_id: str, source_id: str) -> int:
         """Insert a new radio history row and return its row ID."""
@@ -181,46 +183,37 @@ class HistoryStore:
             ).fetchall()
         return {str(row["episode_guid"]) for row in rows}
 
-    def upsert_vote(self, req: VoteRequest) -> None:
-        """Insert or update a per-program vote for a local music file."""
-        now = _utc_now_iso()
-        with self._lock, self._connect() as conn:
-            try:
-                conn.execute(
-                    "INSERT INTO song_votes "
-                    "(program_id, file_path, source_id, vote, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?) "
-                    "ON CONFLICT(program_id, file_path) DO UPDATE SET "
-                    "source_id = excluded.source_id, "
-                    "vote = excluded.vote, "
-                    "updated_at = excluded.updated_at",
-                    (
-                        req.program_id,
-                        req.file_path,
-                        req.source_id,
-                        req.vote,
-                        now,
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise ApiError(404, "program_not_found") from exc
-
-    def get_vote(
+    def upsert_vote(
         self,
-        program_id: str,
+        req: VoteRequest,
+        now_iso: str | None = None,
+    ) -> TrackVote:
+        """Apply and persist a global song vote and hotness transition."""
+        ts = now_iso if now_iso is not None else _utc_now_iso()
+        with self._lock, self._connect() as conn:
+            state = db_votes.upsert_vote_row(conn, req, ts)
+            self.votes_gen += 1
+            return state
+
+    def get_vote_state(
+        self,
         file_path: str,
-    ) -> Literal[-1, 0, 1]:
-        """Return saved vote (-1, 0, or 1) for a program and file path."""
+        now_iso: str | None = None,
+    ) -> TrackVote:
+        """Return global TrackVote state evaluated at now_iso."""
+        ts = now_iso if now_iso is not None else _utc_now_iso()
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT vote FROM song_votes "
-                "WHERE program_id = ? AND file_path = ?",
-                (program_id, file_path),
-            ).fetchone()
-        if row is None:
-            return 0
-        val = int(row["vote"])
-        return -1 if val < 0 else (1 if val > 0 else 0)
+            return db_votes.fetch_vote_row(conn, file_path, ts)
+
+    def get_vote(self, file_path: str) -> Literal[-1, 0, 1]:
+        """Return saved global vote (-1, 0, or 1) for a music file path."""
+        return self.get_vote_state(file_path).vote
+
+    def list_votes(self, now_iso: str | None = None) -> list[TrackVote]:
+        """Return all persisted global TrackVote rows evaluated at now_iso."""
+        ts = now_iso if now_iso is not None else _utc_now_iso()
+        with self._connect() as conn:
+            return db_votes.list_vote_rows(conn, ts)
 
     def get_program_history(self, program_id: str) -> ProgramHistoryResponse:
         """Return combined radio, music, and podcast history for a program."""

@@ -30,8 +30,8 @@ function renderCenter(state, actions) {
   const st = state.status;
   const items = [renderNowPlayingBox(st, actions)];
   if (st && st.can_vote) {
-    items.push(renderVoteBtn(st, 1, "👍", t("vote_up"), actions));
-    items.push(renderVoteBtn(st, -1, "👎", t("vote_down"), actions));
+    items.push(renderLikeBtn(st, actions));
+    items.push(renderDislikeBtn(st, actions));
   }
   if (st && st.can_skip_song) {
     items.push(
@@ -112,14 +112,41 @@ function resolveNowTitle(st) {
   return st.current_title || st.active_source_name || t("dormant");
 }
 
-function renderVoteBtn(st, val, icon, label, actions) {
-  const active = st.current_vote === val;
+function renderLikeBtn(st, actions) {
+  const active = st.current_vote === 1;
+  const hot = Math.max(0, Math.min(4, Number(st.current_hotness) || 0));
+  const scale = active ? +(1.08 + 0.1 * hot).toFixed(2) : 1;
+  const label = active && hot > 0
+    ? t("vote_up_hot", { level: hot.toFixed(1) })
+    : t("vote_up");
+  const cls = active
+    ? "vote-btn vote-up-btn btn-active"
+    : "vote-btn vote-up-btn";
   return el("button", {
-    className: active ? "btn-active" : "",
-    text: icon,
+    className: cls,
     title: label,
     "aria-label": label,
-    onClick: () => actions.vote(active ? 0 : val),
+    "aria-pressed": String(active),
+    onClick: () => actions.vote(1),
+  }, [el("span", {
+    className: "vote-icon",
+    text: "👍",
+    style: `--like-scale: ${scale}`,
+  })]);
+}
+
+function renderDislikeBtn(st, actions) {
+  const active = st.current_vote === -1;
+  const cls = active
+    ? "vote-btn vote-down-btn btn-danger"
+    : "vote-btn vote-down-btn";
+  return el("button", {
+    className: cls,
+    text: "👎",
+    title: t("vote_down"),
+    "aria-label": t("vote_down"),
+    "aria-pressed": String(active),
+    onClick: () => actions.vote(active ? 0 : -1),
   });
 }
 

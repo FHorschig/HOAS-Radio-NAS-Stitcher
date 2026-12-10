@@ -1,15 +1,11 @@
 import random
+from collections.abc import Callable
 from datetime import datetime
 
+from app import engine_plan_builder as pb
 from app.db import Database
-from app.engine_plan_builder import (
-    SlotEvalState,
-    SlotSourceEvaluator,
-    TrackPlanBuilder,
-    merge_fallback_outcome,
-)
 from app.engine_standalone import StandaloneSourceResolver
-from app.engine_state import PlanOutcome
+from app.engine_state import PlanOutcome, merge_fallback_outcome
 from app.models import ProgramDetail
 from app.scheduler import SlotMatch, active_slot_matches
 from app.selector import TrackQueueManager
@@ -26,17 +22,23 @@ class PlaybackPlanner:
         db: Database,
         resolver: SourceResolver,
         rng: random.Random | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         """Initialize planner with database, source resolver, and RNG."""
         self._db = db
         self._resolver = resolver
         self._rng = rng if rng is not None else random.Random()
         self.picker = TrackQueueManager(self._rng)
-        self._builder = TrackPlanBuilder(resolver, self.picker, db)
-        self._eval = SlotSourceEvaluator(db, resolver, self._builder)
+        self._builder = pb.TrackPlanBuilder(resolver, self.picker, db, now_fn)
+        self._eval = pb.SlotSourceEvaluator(db, resolver, self._builder)
         self._standalone = StandaloneSourceResolver(
             db, resolver, self._builder, self._eval
         )
+
+    @property
+    def vote_sync(self) -> pb.VoteDeckSync:
+        """Return VoteDeckSync owned by TrackPlanBuilder."""
+        return self._builder.vote_sync
 
     async def resolve_next(
         self,
@@ -136,7 +138,7 @@ class PlaybackPlanner:
         self,
         program: ProgramDetail,
         match: SlotMatch,
-        state: SlotEvalState,
+        state: pb.SlotEvalState,
         failed_sources: set[str],
     ) -> PlanOutcome:
         """Pick one playable candidate or handle clean 0-match / fallback."""
@@ -162,7 +164,7 @@ class PlaybackPlanner:
         self,
         program: ProgramDetail,
         match: SlotMatch,
-        state: SlotEvalState,
+        state: pb.SlotEvalState,
         failed_sources: set[str],
     ) -> PlanOutcome:
         """Decide between clean 0-match completion and fallback on error."""

@@ -97,10 +97,10 @@ class RadioCoreEngineTest {
             val meta = core.getFileMetadataMany(listOf("a.mp3", "b.mp3"))
             assertEquals(180.0, meta["a.mp3"]!!.durationSec!!, 0.01)
 
-            core.upsertVote(prog.id, "a.mp3", createdSrc.id, 1)
-            assertEquals(1, core.getVote(prog.id, "a.mp3"))
-            core.upsertVote(prog.id, "a.mp3", createdSrc.id, -1)
-            assertEquals(-1, core.getVote(prog.id, "a.mp3"))
+            core.upsertVote("a.mp3", createdSrc.id, 1)
+            assertEquals(1, core.getVote("a.mp3"))
+            core.upsertVote("a.mp3", createdSrc.id, -1)
+            assertEquals(-1, core.getVote("a.mp3"))
 
             // Upcoming projection, move, remove, skip & restore slot
             val files = listOf("a.mp3", "b.mp3", "c.mp3")
@@ -256,7 +256,7 @@ class RadioCoreEngineTest {
             val expanded = initial + "new_addition.mp3"
             val after = core.projectUpcomingItems(
                 nowIso = "2026-04-06T08:00:00+02:00",
-                limit = 11u,
+                limit = 21u,
                 filesBySource = mapOf("nas_default" to expanded),
                 episodesBySource = emptyMap(),
                 durations = emptyMap(),
@@ -612,6 +612,94 @@ class RadioCoreEngineTest {
             dbFileA.delete()
             dbFileB.delete()
             dbFileC.delete()
+        }
+    }
+
+    @Test
+    fun globalHotnessWeightedShuffleAndLiveMutation() {
+        val dbFile = File.createTempFile("radio_votes_hot_", ".db")
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 42u)
+            val src = core.createSource(
+                SourceInput(
+                    name = "MixSrc",
+                    sourceType = SourceType.FILE,
+                    url = null,
+                    path = "mix",
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = null,
+                    contentConfig = null,
+                )
+            )
+            val prog = core.createProgram(
+                ProgramCreateInput("MixProg", listOf(src.id), 500)
+            )
+            core.setActiveProgramId(prog.id)
+
+            // Repeated likes stack hotness up to cap 4.0 and increment likeCount
+            val t0 = "2026-12-01T12:00:00+00:00"
+            val t7 = "2026-12-08T12:00:00+00:00"
+            val t90 = "2027-03-01T12:00:00+00:00"
+            var st = core.upsertVoteAt("s0.mp3", src.id, 1, t0)
+            assertEquals(1, st.vote)
+            assertEquals(1, st.likeCount)
+            assertEquals(1.0, st.hotness, 1e-6)
+            assertEquals(2.0, st.effectiveWeight, 1e-6)
+            repeat(5) {
+                st = core.upsertVoteAt("s0.mp3", src.id, 1, t0)
+            }
+            assertEquals(6, st.likeCount)
+            assertEquals(4.0, st.hotness, 1e-6)
+            assertEquals(4.25, st.effectiveWeight, 1e-6)
+
+            // 7-day half-life decay halves hotness and converges toward 1.25x floor
+            val after7 = core.getVoteStateAt("s0.mp3", t7)
+            assertEquals(2.0, after7.effectiveHotness, 1e-4)
+            assertEquals(2.75, after7.effectiveWeight, 1e-4)
+            val after90 = core.getVoteStateAt("s0.mp3", t90)
+            assertTrue(after90.effectiveHotness < 0.01)
+            assertTrue(after90.effectiveWeight >= 1.25)
+            assertTrue(after90.effectiveWeight < 1.26)
+
+            // Dislike resets hotness/likeCount, does not decay, and votes survive program deletion
+            val dis = core.upsertVoteAt("s7.mp3", src.id, -1, t0)
+            assertEquals(-1, dis.vote)
+            assertEquals(0, dis.likeCount)
+            assertEquals(0.0, dis.hotness, 1e-6)
+            assertEquals(0.0, core.getVoteStateAt("s7.mp3", t90).effectiveHotness, 1e-6)
+            assertTrue(core.deleteProgram(prog.id))
+            assertEquals(1, core.getVote("s0.mp3"))
+            assertEquals(-1, core.getVote("s7.mp3"))
+
+            // Weighted shuffle: boosted frequency, zero consecutive repeats, disliked at exhaustion
+            val files = (0 until 8).map { "s$it.mp3" }
+            val picker = core.picker()
+            val picked = (0 until 120).map {
+                picker.pickNextAt("p1", src.id, files, t0)!!
+            }
+            for (i in 0 until picked.size - 1) {
+                assertTrue("adjacent repeat at $i", picked[i] != picked[i + 1])
+            }
+            val neutralAvg = (1..6).sumOf { idx -> picked.count { it == "s$idx.mp3" } } / 6.0
+            assertTrue(picked.count { it == "s0.mp3" } > neutralAvg * 2.0)
+            assertTrue(picked.count { it == "s7.mp3" } < 20)
+
+            // Live upsertVote mutates active queue: strips disliked, boosts liked after top-3
+            val qFiles = (0 until 10).map { "q$it.mp3" }
+            val before = picker.peekAt("p2", src.id, qFiles, 30u, t0)
+            val disTarget = before[5]
+            core.upsertVoteAt(disTarget, src.id, -1, t0)
+            val afterDis = picker.peekAt("p2", src.id, qFiles, 30u, t0)
+            assertFalse(afterDis.contains(disTarget))
+
+            val likeTarget = afterDis[8]
+            core.upsertVoteAt(likeTarget, src.id, 1, t0)
+            val afterLike = picker.peekAt("p2", src.id, qFiles, 30u, t0)
+            assertEquals(afterDis.take(3), afterLike.take(3))
+            assertTrue(afterLike.count { it == likeTarget } > afterDis.count { it == likeTarget })
+        } finally {
+            dbFile.delete()
         }
     }
 }

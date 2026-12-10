@@ -800,3 +800,46 @@ async def test_static_assets_send_no_cache_header(tmp_path: Path) -> None:
         reval = await client.get("/styles.css", headers={"If-None-Match": etag})
         assert reval.status_code == HTTP_NOT_MODIFIED
         assert "no-cache" in reval.headers.get("cache-control", "")
+
+
+def _seed_multi_media(tmp_path: Path) -> Path:
+    """Populate four local NAS tracks for vote route tests."""
+    media = tmp_path / "media"
+    media.mkdir(parents=True, exist_ok=True)
+    for name in ("song.mp3", "b.mp3", "c.mp3", "d.mp3"):
+        (media / name).write_bytes(b"mp3")
+    return media
+
+
+async def _assert_repeated_like(client: httpx.AsyncClient) -> None:
+    """Assert repeated POST /api/votes stacks like_count and hotness."""
+    r1 = await client.post(
+        "/api/votes", json={"file_path": "song.mp3", "vote": 1}
+    )
+    r2 = await client.post(
+        "/api/votes", json={"file_path": "song.mp3", "vote": 1}
+    )
+    b1, b2 = r1.json(), r2.json()
+    assert r1.status_code == HTTP_OK and b1["like_count"] == 1
+    assert b2["like_count"] == EXPECTED_TWO and b2["hotness"] > b1["hotness"]
+
+
+async def test_votes_api_stacks_hotness_and_dislike_keeps_playing(
+    tmp_path: Path,
+) -> None:
+    """Repeated likes stack hotness; dislike strips deck without skipping."""
+    _seed_multi_media(tmp_path)
+    async with _ingress_ctx(tmp_path) as (svc, client):
+        await _assert_repeated_like(client)
+        up_before = (await client.get("/api/stream/upcoming")).json()["items"]
+        target = up_before[EXPECTED_TWO]["file_path"]
+        dis = await client.post(
+            "/api/votes", json={"file_path": target, "vote": -1}
+        )
+        assert dis.status_code == HTTP_OK and dis.json()["vote"] == -1
+        up_after = (await client.get("/api/stream/upcoming")).json()["items"]
+        tail_head = up_after[: CONCURRENT_EXPORT_ITERS + EXPECTED_TWO]
+        assert all(it["file_path"] != target for it in tail_head)
+        st = (await client.get("/api/status")).json()
+        assert "current_hotness" in st and "current_like_count" in st
+        await svc.resolver.shutdown()

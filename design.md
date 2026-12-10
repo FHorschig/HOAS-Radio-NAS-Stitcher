@@ -15,13 +15,12 @@ This add-on will:
 2. Read your router NAS music automatically via HAOS's built-in Network Storage (`/media`), alongside live radio streams and podcasts (with episode ordering, date-range filtering, and multi-source queue/random slots).
 3. Stitch everything into **one continuous MP3 stream** (`http://<YOUR-HA-IP>:8000/stream.mp3`) — no Home Assistant automations needed.
 4. Provide a **German-by-default Web GUI (with DE/EN toggle)** right inside your Home Assistant sidebar (via HA Ingress) with a persistent header showing the active program, currently playing song/episode/station, **👍 / 👎 song voting**, contextual **Skip Slot** / **Skip Song** buttons, and a **Cast button** for any Google Cast speaker or Speaker Group on your network.
-5. Persist programs, sources, per-program play history, language preference, and song votes in a local **SQLite database** (`/data/radio.db`).
+5. Persist programs, sources, per-program play history, language preference, and **global song votes/hotness** in a local **SQLite database** (`/data/radio.db`).
 6. Stay **completely dormant** (0% streaming CPU/bandwidth) whenever nobody is listening, waking in ~2–4 seconds when a Cast device connects.
 
 ### Out of Scope for v1
 - Voice commands ("Hey Google")
 - Home Assistant automations for stitching
-- Using up/downvotes to alter shuffle weights (recorded in SQLite only for now)
 - Streaming multiple different programs simultaneously to different rooms (one active program feeds `/stream.mp3`)
 
 ---
@@ -254,16 +253,40 @@ CREATE TABLE podcast_played_episodes (
     PRIMARY KEY (program_id, source_id, episode_guid)
 );
 
--- Song up/downvotes: local music files only, per program (recorded only; no playback influence in v1)
+-- Song up/downvotes & hotness: local music files only, global across all programs
 CREATE TABLE song_votes (
-    program_id  TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    file_path   TEXT NOT NULL,                 -- relative to $MEDIA_DIR
-    source_id   TEXT REFERENCES sources(id) ON DELETE SET NULL,
-    vote        INTEGER NOT NULL CHECK (vote IN (-1, 0, 1)), -- 1=thumbs up, -1=thumbs down, 0=neutral
-    updated_at  TEXT NOT NULL,
-    PRIMARY KEY (program_id, file_path)
+    file_path          TEXT PRIMARY KEY,           -- relative to $MEDIA_DIR
+    source_id          TEXT REFERENCES sources(id) ON DELETE SET NULL,
+    vote               INTEGER NOT NULL DEFAULT 0 CHECK (vote IN (-1, 0, 1)), -- 1=liked, -1=disliked, 0=neutral
+    like_count         INTEGER NOT NULL DEFAULT 0,
+    hotness            REAL NOT NULL DEFAULT 0.0,
+    hotness_updated_at TEXT,
+    updated_at         TEXT NOT NULL
 );
 ```
+
+- **Legacy Per-Program `song_votes` Migration:** On startup (`bootstrap_schema` / `init_schema`), if an existing `song_votes` table has a `program_id` column (`PRIMARY KEY (program_id, file_path)`), an atomic transaction migrates it to the global `file_path TEXT PRIMARY KEY` schema by collapsing rows per `file_path`: ordered by `updated_at DESC, program_id ASC`, the latest non-zero vote wins; if `-1`, it becomes disliked (`vote = -1, like_count = 0, hotness = 0.0`); if `1`, `like_count = count(vote = 1)`, `hotness = min(4.0, like_count)`, and `hotness_updated_at` is the latest like timestamp; otherwise neutral (`vote = 0`). Deleting a program never removes global votes.
+
+#### Weighted Shuffling & Global Hotness System (`weights.rs`, `selector.rs`)
+- **Weekly Decay & Weight Math (Pure Core in `weights.rs`):**
+  - **7-day half-life:** `HOTNESS_HALF_LIFE_SECS = 604800.0` (7 days). Effective hotness at time `t` is:
+    - `h_eff(t) = 0.0` when `vote == -1` or `hotness <= 0.0`, otherwise `clamp(hotness * 0.5 ^ (max(0, t - hotness_updated_at) / 604800), 0.0, 4.0)`.
+  - **Weight formula for non-disliked tracks (`vote != -1`):**
+    - `w(t) = 1.0 + 0.25 * 1[like_count > 0] + 0.75 * h_eff(t)` (`B_floor = 0.25`, `alpha = 0.75`, `H_max = 4.0`).
+    - Unvoted tracks have weight `1.0×`; first like starts at `2.0×`; repeated likes stack up to `4.0` hotness (`4.25×` max); over weeks without new likes, every ever-liked song smoothly decays toward the permanent `1.25×` elevated floor (`like_count > 0`).
+  - **Vote Transitions:**
+    - **Like (`vote = 1`):** Always repeatable (even during the same track play). Clears any prior dislike, increments `like_count += 1`, sets `hotness = min(4.0, h_eff(now) + 1.0)`, `hotness_updated_at = now`.
+    - **Dislike (`vote = -1`):** Non-decaying and non-stacking; sets `vote = -1, like_count = 0, hotness = 0.0, hotness_updated_at = NULL`. Does **not** auto-skip the currently playing track (user uses the Skip button); tapping an already-active 👎 toggles back to neutral (`vote = 0`).
+    - **Clear (`vote = 0`):** Resets `vote = 0, like_count = 0, hotness = 0.0, hotness_updated_at = NULL`.
+- **Two-Tier Stratified Multi-Copy Cycle (`build_weighted_cycle`):**
+  1. **Partition:** Split eligible files into Primary `P` (`vote != -1`) and Disliked `D` (`vote == -1`).
+  2. **Unbiased Copy Counts + Pigeonhole Cap:** For `|P| >= 2`, compute stochastic copy count `c_i = floor(w_i) + Bernoulli(w_i - floor(w_i))` (minimum `1`), and cap `c_max <= sum_{j != max} c_j` so no single song can exceed 50% of the cycle.
+  3. **Jittered Equal-Spacing Placement:** Assign each track `i` a random phase `phi_i in [0, 1)`, stride `delta = 1.0 / c_i`, and place copies at `(phi_i + j * delta + eps) mod 1.0` with bounded jitter `|eps| <= 0.15 * delta`, then sort by key so boosted songs are evenly distributed rather than clustered.
+  4. **Zero-Repeat Guarantee:** Apply rotation, local re-insertion repair, and a guaranteed greedy max-remaining-count interleaver fallback so no song ever plays consecutively within a cycle or across cycle boundaries.
+  5. **Exhausted-Pool Disliked Turn:** Maintain a separate shuffled disliked deck per `(program_id, source_id)` and append **1** disliked track at the end of each completed primary cycle (`P` empty → shuffle `D`; `|P| == 1` with `|D| >= 1` → alternate `[p, d]` / `[d, p]` to avoid repeats).
+- **Live Queue Mutation on Vote:**
+  - **Dislike (`-1`):** Immediately strip remaining buffered occurrences of `file_path` from active queues and repair any newly adjacent duplicates.
+  - **Like (`+1`) / Clear (`0`):** Keep the first `LIVE_HEAD_PROTECT = 3` queued items untouched so the top of "Up Next (30)" stays stable, and insert newly earned copies (or 1 neutral track when un-disliked) evenly at valid non-adjacent positions in the remaining tail.
 
 #### Initial Seed Data (First Launch When `sources` Is Empty)
 Seed these editable presets plus one active starter program **`"Standardprogramm"`** (`default_source_id = "nas_default"`, `fallback_source_id = "br3_live"` — so audio plays immediately via Bayern 3 even before a newcomer mounts their NAS):
@@ -405,7 +428,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `DELETE ./api/sources/{id}` | Delete source (`400 { code: "source_in_use" }` if referenced by `programs` or `program_slot_sources`) |
 | `POST ./api/sources/test` | Body `{ type, url?, path?, podcast_order?, podcast_age_filter? }` (bypasses RSS cache; 6–8 s `ffprobe` timeout for HLS); returns `{ ok, code, detail, preview: { file_count?, matched_episodes?, next_episode?: { title, published_at } } }` |
 | `GET ./api/media-folders` | `{ folders: string[] }` — subdirectories relative to `$MEDIA_DIR` (starting with `""` for root, max depth 3, skipping hidden dirs) |
-| `POST ./api/votes` | Body `{ program_id, file_path, source_id?, vote: -1\|0\|1 }` — upserts toggleable per-program music vote |
+| `POST ./api/votes` | Body `{ program_id?, file_path, source_id?, vote: -1\|0\|1 }` — records global music vote/hotness (`+1` stacks hotness up to `4.0`; `-1` marks disliked without skipping; `0` clears) and returns `{ program_id?, file_path, vote, like_count, hotness, effective_weight }` |
 | `GET ./api/programs/{id}/history` | Recent radio timeframes, top music play counts, and played podcast episodes |
 | `GET ./api/cast/devices` | `{ backend: "ha" \| "pychromecast" \| "unavailable", stream_url, devices: [{ device_id, name, state, is_casting_us }] }` |
 | `POST ./api/cast/discover` | Trigger fresh discovery (for `pychromecast` backend) |
@@ -414,12 +437,12 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 
 #### Exact `GET ./api/status` Semantics
 - Always present (even when dormant): `state` (`"dormant" | "starting" | "playing" | "error"`), `listeners` (`int`), `language` (`"de" | "en"` from SQLite `settings`), `active_program_id`, `active_program_name`, `local_time`, `timezone`, `stream_url` (`"http://<lan-ip>:8000/stream.mp3"`), `status_note_code`, `last_error_code`, `last_error_detail`.
-- When `"dormant"`: `active_source_id`, `active_source_name`, `active_source_type`, `active_slot_id`, `active_slot_name`, `current_title`, `current_file_path` = `null`; `can_vote = false`, `current_vote = 0`, `can_skip_slot = false`, `can_skip_song = false`, `on_fallback = false`.
+- When `"dormant"`: `active_source_id`, `active_source_name`, `active_source_type`, `active_slot_id`, `active_slot_name`, `current_title`, `current_file_path` = `null`; `can_vote = false`, `current_vote = 0`, `current_hotness = 0.0`, `current_like_count = 0`, `can_skip_slot = false`, `can_skip_song = false`, `on_fallback = false`.
 - `current_title`:
   - `file` → filename stem (or optional ID3 `Artist - Title` if probed, fallback to stem)
   - `podcast` → RSS episode `<title>`
   - `radio` → source `name` (no ICY parsing required in v1)
-- `can_vote`: `true` iff `state == "playing"` and `active_source_type == "file"` and `current_file_path` is non-null (includes fallback NAS music). `current_vote` is always `-1 | 0 | 1` (`0` when unvoted or `can_vote == false`).
+- `can_vote`: `true` iff `state == "playing"` and `active_source_type == "file"` and `current_file_path` is non-null (includes fallback NAS music). `current_vote` is always `-1 | 0 | 1`, `current_hotness` is decayed `0.0..4.0`, and `current_like_count` is total cumulative likes (`0` when neutral, disliked, or `can_vote == false`).
 - `can_skip_slot`: `true` iff `state == "playing"` and `active_slot_id` is non-null.
 - `can_skip_song`: `true` iff `state == "playing"` and `active_source_type == "file"`.
 - `status_note_code` clears on the next source/slot transition or after 60 s; `last_error_code`/`last_error_detail` clear once audio recovers.
@@ -438,7 +461,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 #### 1. Persistent Header (Visible on ALL Screens)
 - **Left:** App brand + clickable **Active Program** pill (navigates to Program List or opens Active Program).
 - **Center:** **Now Playing** readout — shows `Ruhezustand` / `Dormant` or active **Song / Episode / Station** title (+ slot/fallback indicator) alongside contextual action controls:
-  - **👍 / 👎 toggle buttons:** Shown **only when `can_vote == true`** (local NAS music file, scoped to active program; clicking active thumb toggles back to `0`).
+  - **👍 / 👎 vote buttons:** Shown **only when `can_vote == true`** (local NAS music file, global across programs). 👍 always submits `+1` (stacking hotness up to `4.0`) and scales visually via `scale = 1.08 + 0.10 * clamp(current_hotness, 0.0, 4.0)` (`1.08×..1.48×`); 👎 submits `-1` when neutral/liked and `0` to undo when active, keeping the current track playing.
   - **Skip Song (`Titel überspringen` / `Skip song`):** Shown **only when `can_skip_song == true`** (local NAS music active); calls `POST ./api/stream/skip-song`.
   - **Skip Slot (`Slot überspringen` / `Skip slot`):** Shown **only when `can_skip_slot == true`** (hidden completely when no slot is active); calls `POST ./api/stream/skip-slot`.
 - **Right:**
@@ -582,7 +605,7 @@ ruff format --check . \
    - **Security & Shutdown:** `GET http://localhost:8000/api/programs` returns `404`; `HEAD http://localhost:8000/stream.mp3` returns `200` with Cast headers and spawns **0 `ffmpeg` processes**; `SIGTERM`/`Ctrl+C` exits cleanly within 3 s with 0 zombie processes.
    - **Dormancy:** 0 listeners → 0 `ffmpeg` processes; connect client → MP3 bytes in <1 s; disconnect → all `ffmpeg` processes exit after 15 s.
    - **i18n (DE default + EN toggle):** Fresh load renders 100% in German (including test previews & errors); clicking `EN` switches immediately and persists across reload.
-   - **Program switching, history & votes:** Switch active program while streaming → seamless crossfade; verify `radio_history`, `music_play_counts`, `podcast_played_episodes`, and per-program music-only `song_votes` toggle (`+1`/`-1`/`0`) in `radio.db`.
+   - **Program switching, history & votes:** Switch active program while streaming → seamless crossfade; verify `radio_history`, `music_play_counts`, `podcast_played_episodes`, and global music-only `song_votes` (`+1` stacking hotness/`-1` non-skipping dislike/`0` clear) in `radio.db`.
    - **Multi-source slots (`queue` vs `random`) & podcast modes:** Queue skips empty podcast to next source; random picks only from eligible sources; `end_on_episode_conclude=1` allows clean overrun past `end_minute` and re-evaluates schedule on finish; `0` chains eligible episodes until `end_minute`.
    - **Skip Slot & Skip Song + first-third rule:**
      - When no slot is active, Skip Slot button is hidden and `POST ./api/stream/skip-slot` returns `409`.

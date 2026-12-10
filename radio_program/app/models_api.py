@@ -72,7 +72,7 @@ class FadeSettingsPayload(BaseModel):
 class VoteRequest(BaseModel):
     """Request body for POST /api/votes."""
 
-    program_id: str
+    program_id: str | None = None
     file_path: str
     source_id: str | None = None
     vote: Literal[-1, 0, 1]
@@ -81,9 +81,12 @@ class VoteRequest(BaseModel):
 class VoteResponse(BaseModel):
     """Response model for POST /api/votes."""
 
-    program_id: str
+    program_id: str | None = None
     file_path: str
     vote: Literal[-1, 0, 1]
+    like_count: int = 0
+    hotness: float = 0.0
+    effective_weight: float = 1.0
 
 
 class ActionOkResponse(BaseModel):
@@ -116,6 +119,8 @@ class StatusResponse(BaseModel):
     current_file_path: str | None = None
     can_vote: bool = False
     current_vote: Literal[-1, 0, 1] = 0
+    current_hotness: float = 0.0
+    current_like_count: int = 0
     can_skip_slot: bool = False
     can_skip_song: bool = False
     on_fallback: bool = False

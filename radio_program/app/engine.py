@@ -12,6 +12,7 @@ from app.engine_status import LiveStatusInput, fetch_live_status
 from app.engine_wiring import build_controller, build_upcoming, ensure_bg_task
 from app.models_api import StatusResponse
 from app.proc_utils import cancel_task
+from app.vote_bridge import TrackVote
 
 __all__ = ["EngineDeps", "EngineOptions", "StreamEngine"]
 LOGGER = logging.getLogger(__name__)
@@ -180,6 +181,15 @@ class StreamEngine:
                 return
             program = await self._deps.db.run(self._deps.db.get_active_program)
             await self._ctrl.switch_to_planned(program, crossfade=True)
+
+    def now_iso(self) -> str:
+        """Return current wall-clock timestamp in ISO-8601 format."""
+        return self._now().isoformat()
+
+    async def apply_vote(self, state: TrackVote) -> None:
+        """Mutate live decks immediately after a global vote write."""
+        async with self._tasks.lock:
+            self._ctrl.planner.vote_sync.on_vote_applied(state, self._now())
 
     async def get_status(self) -> StatusResponse:
         """Return complete live StatusResponse for GET /api/status."""

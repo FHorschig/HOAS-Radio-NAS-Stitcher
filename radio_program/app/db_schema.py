@@ -111,12 +111,13 @@ CREATE TABLE IF NOT EXISTS podcast_episode_progress (
 );
 
 CREATE TABLE IF NOT EXISTS song_votes (
-    program_id  TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    file_path   TEXT NOT NULL,
-    source_id   TEXT REFERENCES sources(id) ON DELETE SET NULL,
-    vote        INTEGER NOT NULL CHECK (vote IN (-1, 0, 1)),
-    updated_at  TEXT NOT NULL,
-    PRIMARY KEY (program_id, file_path)
+    file_path          TEXT PRIMARY KEY,
+    source_id          TEXT REFERENCES sources(id) ON DELETE SET NULL,
+    vote               INTEGER NOT NULL DEFAULT 0 CHECK (vote IN (-1, 0, 1)),
+    like_count         INTEGER NOT NULL DEFAULT 0,
+    hotness            REAL NOT NULL DEFAULT 0.0,
+    hotness_updated_at TEXT,
+    updated_at         TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS file_metadata (

@@ -1,12 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::db_queries::{is_constraint_err, utc_now_iso};
+use crate::db_queries::utc_now_iso;
 use crate::error::CoreError;
 use crate::models::{
     FileMetadataRow, MusicPlayCountEntry, PodcastPlayedEntry, ProgramHistory, RadioHistoryEntry,
+    TrackVoteState,
 };
+use crate::weights::{apply_vote_transition, hydrate_vote_state, parse_utc, HOTNESS_MAX};
 
 const CHUNK_SIZE: usize = 500;
 
@@ -174,42 +176,227 @@ pub fn get_played_guids(
     Ok(out)
 }
 
+fn song_vote_columns(conn: &Connection) -> Result<HashSet<String>, CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(song_votes)")?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    Ok(cols)
+}
+
+fn ensure_global_vote_columns(
+    conn: &mut Connection,
+    cols: &HashSet<String>,
+) -> Result<(), CoreError> {
+    let tx = conn.transaction()?;
+    if !cols.contains("like_count") {
+        tx.execute(
+            "ALTER TABLE song_votes ADD COLUMN like_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !cols.contains("hotness") {
+        tx.execute(
+            "ALTER TABLE song_votes ADD COLUMN hotness REAL NOT NULL DEFAULT 0.0",
+            [],
+        )?;
+    }
+    if !cols.contains("hotness_updated_at") {
+        tx.execute(
+            "ALTER TABLE song_votes ADD COLUMN hotness_updated_at TEXT",
+            [],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+type LegacyVoteRow = (Option<String>, i32, String);
+
+fn collapse_legacy_group(
+    file_path: String,
+    rows: &[LegacyVoteRow],
+) -> (
+    String,
+    Option<String>,
+    i32,
+    i32,
+    f64,
+    Option<String>,
+    String,
+) {
+    let updated_at = rows
+        .first()
+        .map(|r| r.2.clone())
+        .unwrap_or_else(utc_now_iso);
+    let source_id = rows.iter().find_map(|r| r.0.clone());
+    let latest_nonzero = rows.iter().find(|r| r.1 != 0).map(|r| r.1.signum());
+    if latest_nonzero == Some(-1) {
+        return (file_path, source_id, -1, 0, 0.0, None, updated_at);
+    }
+    if latest_nonzero == Some(1) {
+        let like_rows: Vec<&LegacyVoteRow> = rows.iter().filter(|r| r.1 > 0).collect();
+        let like_count = like_rows.len() as i32;
+        let hotness = (like_count as f64).min(HOTNESS_MAX);
+        let hotness_at = like_rows.first().map(|r| r.2.clone());
+        return (
+            file_path, source_id, 1, like_count, hotness, hotness_at, updated_at,
+        );
+    }
+    (file_path, source_id, 0, 0, 0.0, None, updated_at)
+}
+
+pub fn migrate_song_votes_global(conn: &mut Connection) -> Result<(), CoreError> {
+    let cols = song_vote_columns(conn)?;
+    if !cols.contains("program_id") {
+        return ensure_global_vote_columns(conn, &cols);
+    }
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE song_votes_new ( \
+             file_path          TEXT PRIMARY KEY, \
+             source_id          TEXT REFERENCES sources(id) ON DELETE SET NULL, \
+             vote               INTEGER NOT NULL DEFAULT 0 CHECK (vote IN (-1, 0, 1)), \
+             like_count         INTEGER NOT NULL DEFAULT 0, \
+             hotness            REAL NOT NULL DEFAULT 0.0, \
+             hotness_updated_at TEXT, \
+             updated_at         TEXT NOT NULL \
+         );",
+    )?;
+    let mut grouped: HashMap<String, Vec<LegacyVoteRow>> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT file_path, source_id, vote, updated_at \
+             FROM song_votes ORDER BY updated_at DESC, program_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, i32>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for item in rows {
+            let (fp, sid, v, ts) = item?;
+            if !grouped.contains_key(&fp) {
+                order.push(fp.clone());
+            }
+            grouped.entry(fp).or_default().push((sid, v, ts));
+        }
+    }
+    {
+        let mut ins = tx.prepare(
+            "INSERT INTO song_votes_new \
+             (file_path, source_id, vote, like_count, hotness, hotness_updated_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for fp in order {
+            if let Some(rows) = grouped.remove(&fp) {
+                let row = collapse_legacy_group(fp, &rows);
+                ins.execute(params![row.0, row.1, row.2, row.3, row.4, row.5, row.6])?;
+            }
+        }
+    }
+    tx.execute_batch("DROP TABLE song_votes; ALTER TABLE song_votes_new RENAME TO song_votes;")?;
+    tx.commit()?;
+    Ok(())
+}
+
+type VoteDbRow = (i32, i32, f64, Option<String>);
+
+fn fetch_raw_vote(conn: &Connection, file_path: &str) -> Result<Option<VoteDbRow>, CoreError> {
+    let row = conn
+        .query_row(
+            "SELECT vote, like_count, hotness, hotness_updated_at \
+             FROM song_votes WHERE file_path = ?1",
+            params![file_path],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(row)
+}
+
 pub fn upsert_vote(
-    conn: &Connection,
-    program_id: &str,
+    conn: &mut Connection,
     file_path: &str,
     source_id: Option<&str>,
     vote: i32,
-) -> Result<(), CoreError> {
-    let clamped = vote.signum();
-    let now = utc_now_iso();
-    match conn.execute(
+    now_iso: Option<&str>,
+) -> Result<TrackVoteState, CoreError> {
+    let now = parse_utc(now_iso);
+    let now_str = now.to_rfc3339();
+    let tx = conn.transaction()?;
+    let prev = fetch_raw_vote(&tx, file_path)?
+        .map(|(v, lc, h, h_at)| hydrate_vote_state(file_path, v, lc, h, h_at, now));
+    let next = apply_vote_transition(prev.as_ref(), file_path, vote, now);
+    tx.execute(
         "INSERT INTO song_votes \
-         (program_id, file_path, source_id, vote, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT(program_id, file_path) DO UPDATE SET \
-         source_id = excluded.source_id, \
+         (file_path, source_id, vote, like_count, hotness, hotness_updated_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(file_path) DO UPDATE SET \
+         source_id = COALESCE(excluded.source_id, song_votes.source_id), \
          vote = excluded.vote, \
+         like_count = excluded.like_count, \
+         hotness = excluded.hotness, \
+         hotness_updated_at = excluded.hotness_updated_at, \
          updated_at = excluded.updated_at",
-        params![program_id, file_path, source_id, clamped, now],
-    ) {
-        Ok(_) => Ok(()),
-        Err(err) if is_constraint_err(&err) => {
-            Err(CoreError::not_found("program_not_found", program_id))
-        }
-        Err(err) => Err(err.into()),
-    }
+        params![
+            next.file_path,
+            source_id,
+            next.vote,
+            next.like_count,
+            next.hotness,
+            next.hotness_updated_at,
+            now_str
+        ],
+    )?;
+    tx.commit()?;
+    Ok(next)
 }
 
-pub fn get_vote(conn: &Connection, program_id: &str, file_path: &str) -> Result<i32, CoreError> {
-    let val: Option<i32> = conn
-        .query_row(
-            "SELECT vote FROM song_votes WHERE program_id = ?1 AND file_path = ?2",
-            params![program_id, file_path],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(val.map(i32::signum).unwrap_or(0))
+pub fn get_vote_state(
+    conn: &Connection,
+    file_path: &str,
+    now_iso: Option<&str>,
+) -> Result<TrackVoteState, CoreError> {
+    let now = parse_utc(now_iso);
+    let raw = fetch_raw_vote(conn, file_path)?;
+    Ok(match raw {
+        Some((v, lc, h, h_at)) => hydrate_vote_state(file_path, v, lc, h, h_at, now),
+        None => hydrate_vote_state(file_path, 0, 0, 0.0, None, now),
+    })
+}
+
+pub fn get_vote(conn: &Connection, file_path: &str) -> Result<i32, CoreError> {
+    Ok(get_vote_state(conn, file_path, None)?.vote)
+}
+
+pub fn list_votes(
+    conn: &Connection,
+    now_iso: Option<&str>,
+) -> Result<Vec<TrackVoteState>, CoreError> {
+    let now = parse_utc(now_iso);
+    let mut stmt = conn.prepare(
+        "SELECT file_path, vote, like_count, hotness, hotness_updated_at \
+         FROM song_votes",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i32>(1)?,
+            r.get::<_, i32>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for item in rows {
+        let (fp, v, lc, h, h_at) = item?;
+        out.push(hydrate_vote_state(&fp, v, lc, h, h_at, now));
+    }
+    Ok(out)
 }
 
 pub fn get_program_history(

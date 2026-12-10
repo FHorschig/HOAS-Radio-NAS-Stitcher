@@ -1,11 +1,11 @@
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
 
 from app.engine_state import ActivePlayback, EngineDeps
 from app.engine_transitions import RuntimeFeedback
 from app.models import Language, ProgramDetail, StreamState
 from app.models_api import StatusResponse
+from app.vote_bridge import TrackVote
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class StatusContext:
     program: ProgramDetail
     meta: ServerMeta
     active: ActivePlayback | None
-    current_vote: Literal[-1, 0, 1]
+    vote_state: TrackVote
     feedback: RuntimeFeedback
 
 
@@ -78,6 +78,7 @@ def _active_status(
     is_playing = ctx.state == "playing"
     is_file = plan.source.type == "file"
     can_vote = is_playing and is_file and det.file_path is not None
+    vote = ctx.vote_state if can_vote else TrackVote("")
     return StatusResponse(
         state=ctx.state,
         listeners=ctx.listeners,
@@ -98,7 +99,9 @@ def _active_status(
         current_title=plan.title,
         current_file_path=det.file_path,
         can_vote=can_vote,
-        current_vote=ctx.current_vote if can_vote else 0,
+        current_vote=vote.vote,
+        current_hotness=vote.effective_hotness,
+        current_like_count=vote.like_count,
         can_skip_slot=is_playing and det.slot_match is not None,
         can_skip_song=is_playing and is_file,
         on_fallback=det.on_fallback,
@@ -112,7 +115,7 @@ async def fetch_live_status(
     """Read cached program/language and build live StatusResponse."""
     program = await deps.db.run(deps.db.get_active_program)
     language = await deps.db.run(deps.db.get_language)
-    vote = await _current_vote(deps, program.id, snap.active)
+    vote = await _current_vote(deps, snap.active, snap.now.isoformat())
     meta = ServerMeta(
         snap.now,
         deps.timezone_name,
@@ -133,14 +136,14 @@ async def fetch_live_status(
 
 async def _current_vote(
     deps: EngineDeps,
-    program_id: str,
     active: ActivePlayback | None,
-) -> Literal[-1, 0, 1]:
-    """Fetch persisted song vote for currently playing NAS file."""
+    now_iso: str,
+) -> TrackVote:
+    """Fetch persisted global vote and hotness for playing NAS file."""
     if active is None or active.plan.details.file_path is None:
-        return 0
+        return TrackVote(file_path="")
     return await deps.db.run(
-        deps.db.history.get_vote,
-        program_id,
+        deps.db.history.get_vote_state,
         active.plan.details.file_path,
+        now_iso,
     )

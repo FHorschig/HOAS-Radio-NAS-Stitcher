@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -62,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -75,6 +77,7 @@ import com.fhorschig.radioprogram.i18n.Strings
 import com.fhorschig.radioprogram.playback.CrossfadeMath
 import com.fhorschig.radioprogram.playback.PlaybackUiState
 import com.fhorschig.radioprogram.playback.UiStreamState
+import com.fhorschig.radioprogram.playback.VoteVisuals
 import com.fhorschig.radioprogram.ui.theme.AmberWarn
 import com.fhorschig.radioprogram.ui.theme.EmeraldOk
 import com.fhorschig.radioprogram.ui.theme.RoseErr
@@ -861,13 +864,18 @@ private fun NowPlayingBar(
 
                 Spacer(Modifier.weight(1f))
 
+                val thumbScale by animateFloatAsState(
+                    targetValue = VoteVisuals.thumbUpScale(state.currentVote, state.currentHotness),
+                    label = "thumbUpScale",
+                )
                 NowPlayingIconButton(
-                    onClick = { onVote(if (state.currentVote == 1) 0 else 1) },
+                    onClick = { onVote(VoteVisuals.nextLikeVote()) },
                     enabled = state.canVote,
                 ) {
                     Icon(
                         Icons.Default.ThumbUp,
-                        contentDescription = "Like",
+                        contentDescription = strings.voteUp,
+                        modifier = Modifier.graphicsLayer(scaleX = thumbScale, scaleY = thumbScale),
                         tint = when {
                             !state.canVote -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                             state.currentVote == 1 -> EmeraldOk
@@ -876,12 +884,12 @@ private fun NowPlayingBar(
                     )
                 }
                 NowPlayingIconButton(
-                    onClick = { onVote(if (state.currentVote == -1) 0 else -1) },
+                    onClick = { onVote(VoteVisuals.nextDislikeVote(state.currentVote)) },
                     enabled = state.canVote,
                 ) {
                     Icon(
                         Icons.Default.ThumbDown,
-                        contentDescription = "Dislike",
+                        contentDescription = strings.voteDown,
                         tint = when {
                             !state.canVote -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                             state.currentVote == -1 -> RoseErr

@@ -1,4 +1,5 @@
 import random
+from datetime import datetime
 from typing import Any
 
 from app.core_bridge import rc
@@ -15,6 +16,7 @@ from app.selector_py import (
     ShuffleStrategy,
     UniformShuffleStrategy,
 )
+from app.vote_bridge import TrackVote, to_rc_vote
 
 __all__ = [
     "DeckKey",
@@ -60,20 +62,52 @@ class TrackQueueManager:
             PyDeckFallback(eff_rng, strategy) if strategy is not None else None
         )
 
-    def peek(self, key: DeckKey, files: list[str], count: int) -> list[str]:
+    def set_votes(self, votes: list[TrackVote]) -> None:
+        """Load all persisted global track votes into the Rust picker."""
+        if self.rust_picker is not None:
+            self.rust_picker.set_votes([to_rc_vote(v) for v in votes])
+
+    def apply_vote(self, state: TrackVote, now: datetime | None = None) -> None:
+        """Apply single vote update and mutate live Rust queues."""
+        if self.rust_picker is not None:
+            now_iso = now.isoformat() if now is not None else None
+            self.rust_picker.apply_vote(to_rc_vote(state), now_iso)
+
+    def peek(
+        self,
+        key: DeckKey,
+        files: list[str],
+        count: int,
+        now: datetime | None = None,
+    ) -> list[str]:
         """Return up to count upcoming tracks without consuming the deck."""
         if not files or count <= 0:
             return []
         if self.rust_picker is not None:
+            if now is not None:
+                return list(
+                    self.rust_picker.peek_at(
+                        key[0], key[1], files, count, now.isoformat()
+                    )
+                )
             return list(self.rust_picker.peek(key[0], key[1], files, count))
         assert self._py is not None
         return list(self._py.ensure_length(key, files, count)[:count])
 
-    def pick_next(self, key: DeckKey, files: list[str]) -> str | None:
+    def pick_next(
+        self,
+        key: DeckKey,
+        files: list[str],
+        now: datetime | None = None,
+    ) -> str | None:
         """Pop and return the next track for (program_id, source_id)."""
         if not files:
             return None
         if self.rust_picker is not None:
+            if now is not None:
+                return self.rust_picker.pick_next_at(
+                    key[0], key[1], files, now.isoformat()
+                )
             return self.rust_picker.pick_next(key[0], key[1], files)
         assert self._py is not None
         return self._py.pick_next(key, files)

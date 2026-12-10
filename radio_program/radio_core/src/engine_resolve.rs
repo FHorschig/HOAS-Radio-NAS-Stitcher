@@ -20,6 +20,7 @@ pub struct ResolveEnv<'a> {
     pub episodes_by_source: &'a HashMap<String, Vec<EpisodeInfo>>,
     pub durations: &'a HashMap<String, f64>,
     pub source_errors: &'a HashMap<String, String>,
+    pub now_dt: DateTime<FixedOffset>,
 }
 
 fn file_stem(file_path: &str) -> String {
@@ -42,8 +43,12 @@ pub fn build_item_for_candidate(
     match cand.source.source_type {
         SourceType::File => {
             let files = effective_files_for_source(&cand.source, env.files_by_source);
-            let Some(chosen) = picker.pick_next(program_id.into(), cand.source.id.clone(), files)
-            else {
+            let Some(chosen) = picker.pick_next_at(
+                program_id.into(),
+                cand.source.id.clone(),
+                files,
+                env.now_dt.to_rfc3339(),
+            ) else {
                 return Err(("nas_empty", cand.source.name.clone()));
             };
             let duration_sec = env.durations.get(&chosen).copied();

@@ -18,6 +18,8 @@ function applyAttrs(node, attrs) {
     }
     if (key === "className") {
       node.className = val;
+    } else if (key === "style") {
+      node.setAttribute("style", String(val));
     } else if (key === "text") {
       node.textContent = String(val);
     } else if (key.startsWith("on") && typeof val === "function") {

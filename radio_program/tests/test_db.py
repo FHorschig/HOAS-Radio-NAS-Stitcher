@@ -177,7 +177,7 @@ def test_delete_source_in_use_and_set_null_history(tmp_path: Path) -> None:
     db.delete_source(extra.id)
     hist = db.history.get_program_history(prog.id)
     assert hist.music[0].source_id is None
-    assert db.history.get_vote(prog.id, "sub/song.mp3") == 1
+    assert db.history.get_vote("sub/song.mp3") == 1
 
 
 def test_history_and_votes_are_per_program(tmp_path: Path) -> None:

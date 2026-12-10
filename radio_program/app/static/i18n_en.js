@@ -7,6 +7,7 @@ export const EN = {
   fallback_badge: "Fallback",
   slot_prefix: "Slot: {name}",
   vote_up: "Thumbs up",
+  vote_up_hot: "Thumbs up (hotness {level})",
   vote_down: "Thumbs down",
   skip_song: "Skip song",
   skip_slot: "Skip slot",

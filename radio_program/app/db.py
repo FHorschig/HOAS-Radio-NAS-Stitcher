@@ -7,7 +7,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, TypeVar
 
-from app import db_programs, db_queries, db_schema, db_settings, db_sources
+from app import (
+    db_programs,
+    db_queries,
+    db_schema,
+    db_settings,
+    db_sources,
+    db_votes,
+)
 from app.db_cache import DbCache, DbIoGate
 from app.db_history import HistoryStore
 from app.db_metadata import FileMetadataStore
@@ -44,6 +51,7 @@ def _apply_schema(conn: sqlite3.Connection, now: str) -> None:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.executescript(db_schema.SCHEMA_SQL)
     db_sources.migrate_source_content_columns(conn)
+    db_votes.migrate_song_votes_global(conn)
     db_programs.bootstrap_schema(conn, now)
 
 
@@ -127,9 +135,7 @@ class Database:
         """Persist global and same-source crossfade durations."""
         return self._write(
             lambda c: db_settings.save_fade_settings(
-                c,
-                payload.crossfade_ms,
-                payload.same_source_crossfade_ms,
+                c, payload.crossfade_ms, payload.same_source_crossfade_ms
             ),
             self.cache.invalidate_fade_settings,
         )
@@ -137,8 +143,7 @@ class Database:
     def get_active_program_id(self) -> str:
         """Return the currently active program ID."""
         return self._get_setting(
-            "active_program_id",
-            db_schema.DEFAULT_PROGRAM_ID,
+            "active_program_id", db_schema.DEFAULT_PROGRAM_ID
         )
 
     def set_active_program_id(self, program_id: str) -> ProgramDetail:
@@ -223,9 +228,7 @@ class Database:
         )
 
     def update_program(
-        self,
-        program_id: str,
-        payload: ProgramUpdate,
+        self, program_id: str, payload: ProgramUpdate
     ) -> ProgramDetail:
         """Atomically update a program and all its slots."""
         return self._write(

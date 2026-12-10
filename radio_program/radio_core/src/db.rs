@@ -17,7 +17,7 @@ use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
 use crate::models::{
     FadeSettings, FileMetadataRow, ProgramCreateInput, ProgramDetail, ProgramHistory,
-    ProgramSummary, ProgramUpdateInput, ProgramsList, Source, SourceInput,
+    ProgramSummary, ProgramUpdateInput, ProgramsList, Source, SourceInput, TrackVoteState,
 };
 
 pub const DEFAULT_CROSSFADE_MS: i32 = 500;
@@ -53,6 +53,7 @@ impl RadioDb {
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch(SCHEMA_SQL)?;
         migrate_source_content_columns(&conn)?;
+        db_history::migrate_song_votes_global(&mut conn)?;
         let now = utc_now_iso();
         seed_if_empty(&conn, &now)?;
         backfill_seed_urls(&conn, &now)?;
@@ -667,19 +668,55 @@ impl RadioDb {
 
     pub fn upsert_vote(
         &self,
-        program_id: String,
         file_path: String,
         source_id: Option<String>,
         vote: i32,
-    ) -> Result<(), CoreError> {
+    ) -> Result<TrackVoteState, CoreError> {
         let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
-        db_history::upsert_vote(&conn, &program_id, &file_path, source_id.as_deref(), vote)
+        let mut conn = open_connection(&self.path)?;
+        db_history::upsert_vote(&mut conn, &file_path, source_id.as_deref(), vote, None)
     }
 
-    pub fn get_vote(&self, program_id: String, file_path: String) -> Result<i32, CoreError> {
+    pub fn upsert_vote_at(
+        &self,
+        file_path: String,
+        source_id: Option<String>,
+        vote: i32,
+        now_iso: String,
+    ) -> Result<TrackVoteState, CoreError> {
+        let _guard = self.lock.lock().unwrap();
+        let mut conn = open_connection(&self.path)?;
+        db_history::upsert_vote(
+            &mut conn,
+            &file_path,
+            source_id.as_deref(),
+            vote,
+            Some(&now_iso),
+        )
+    }
+
+    pub fn get_vote(&self, file_path: String) -> Result<i32, CoreError> {
         let conn = open_connection(&self.path)?;
-        db_history::get_vote(&conn, &program_id, &file_path)
+        db_history::get_vote(&conn, &file_path)
+    }
+
+    pub fn get_vote_state(&self, file_path: String) -> Result<TrackVoteState, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_history::get_vote_state(&conn, &file_path, None)
+    }
+
+    pub fn get_vote_state_at(
+        &self,
+        file_path: String,
+        now_iso: String,
+    ) -> Result<TrackVoteState, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_history::get_vote_state(&conn, &file_path, Some(&now_iso))
+    }
+
+    pub fn list_votes(&self, now_iso: Option<String>) -> Result<Vec<TrackVoteState>, CoreError> {
+        let conn = open_connection(&self.path)?;
+        db_history::list_votes(&conn, now_iso.as_deref())
     }
 
     pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {
@@ -868,9 +905,12 @@ mod tests {
         assert_eq!(hist.music[0].play_count, 2);
         assert_eq!(hist.podcasts.len(), 1);
 
-        db.upsert_vote(p2.id.clone(), "a.mp3".into(), Some("nas_default".into()), 5)
+        let vs = db
+            .upsert_vote("a.mp3".into(), Some("nas_default".into()), 5)
             .unwrap();
-        assert_eq!(db.get_vote(p2.id.clone(), "a.mp3".into()).unwrap(), 1);
+        assert_eq!(vs.vote, 1);
+        assert_eq!(vs.like_count, 1);
+        assert_eq!(db.get_vote("a.mp3".into()).unwrap(), 1);
 
         db.upsert_file_metadata_many(vec![FileMetadataRow {
             file_path: "a.mp3".into(),
@@ -1588,6 +1628,90 @@ mod tests {
                 same_source_crossfade_ms: DEFAULT_CROSSFADE_MS,
             }
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_song_votes_migrate_to_global_and_survive_program_deletion() {
+        let path =
+            std::env::temp_dir().join(format!("radio_core_test_votes_mig_{}.db", Uuid::new_v4()));
+        let conn = open_connection(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE programs (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 default_source_id TEXT NOT NULL,
+                 fallback_source_id TEXT NOT NULL,
+                 crossfade_ms INTEGER NOT NULL DEFAULT 500,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE sources (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 type TEXT NOT NULL,
+                 url TEXT,
+                 path TEXT,
+                 podcast_order TEXT NOT NULL DEFAULT 'newest_first',
+                 podcast_age_filter TEXT NOT NULL DEFAULT 'all',
+                 parent_source_id TEXT,
+                 content_config TEXT,
+                 created_at TEXT NOT NULL,
+                 updated_at TEXT NOT NULL
+             );
+             CREATE TABLE song_votes (
+                 program_id TEXT NOT NULL,
+                 file_path TEXT NOT NULL,
+                 source_id TEXT,
+                 vote INTEGER NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 PRIMARY KEY (program_id, file_path)
+             );",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO sources VALUES ('nas_default','NAS','file',NULL,'','newest_first','all',NULL,NULL,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO sources VALUES ('br3_live','BR3','radio','https://ex.com/b3',NULL,'newest_first','all',NULL,NULL,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO programs VALUES ('standardprogramm','Std','nas_default','br3_live',500,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z');
+             INSERT INTO programs VALUES ('p2','Alt','nas_default','br3_live',500,'2025-01-02T00:00:00Z','2025-01-02T00:00:00Z');
+             INSERT INTO song_votes VALUES ('standardprogramm','liked.mp3','nas_default',1,'2026-12-01T10:00:00Z');
+             INSERT INTO song_votes VALUES ('p2','liked.mp3','nas_default',1,'2026-12-01T11:00:00Z');
+             INSERT INTO song_votes VALUES ('standardprogramm','disliked.mp3','nas_default',1,'2026-12-01T09:00:00Z');
+             INSERT INTO song_votes VALUES ('p2','disliked.mp3','nas_default',-1,'2026-12-01T12:00:00Z');
+             INSERT INTO song_votes VALUES ('p2','cleared.mp3','nas_default',0,'2026-12-01T12:00:00Z');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        let liked = db
+            .get_vote_state_at("liked.mp3".into(), "2026-12-01T11:00:00Z".into())
+            .unwrap();
+        assert_eq!(liked.vote, 1);
+        assert_eq!(liked.like_count, 2);
+        assert!((liked.hotness - 2.0).abs() < 1e-9);
+        assert!((liked.effective_weight - 2.75).abs() < 1e-9);
+
+        let disliked = db.get_vote_state("disliked.mp3".into()).unwrap();
+        assert_eq!(disliked.vote, -1);
+        assert_eq!(disliked.like_count, 0);
+        assert_eq!(disliked.effective_weight, 0.0);
+
+        let cleared = db.get_vote_state("cleared.mp3".into()).unwrap();
+        assert_eq!(cleared.vote, 0);
+        assert_eq!(cleared.like_count, 0);
+
+        // Delete p2 and reopen; global votes must survive and stay idempotent
+        assert!(!db.delete_program("p2".into()).unwrap());
+        drop(db);
+        let reopened = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        let liked2 = reopened
+            .get_vote_state_at("liked.mp3".into(), "2026-12-08T11:00:00Z".into())
+            .unwrap();
+        assert_eq!(liked2.like_count, 2);
+        assert!((liked2.effective_hotness - 1.0).abs() < 1e-9);
+        assert!((liked2.effective_weight - 2.0).abs() < 1e-9);
+        assert_eq!(reopened.list_votes(None).unwrap().len(), 3);
         let _ = std::fs::remove_file(path);
     }
 }

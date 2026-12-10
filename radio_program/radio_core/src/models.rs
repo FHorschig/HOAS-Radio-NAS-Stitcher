@@ -444,3 +444,14 @@ pub struct FadeSettings {
     pub crossfade_ms: i32,
     pub same_source_crossfade_ms: i32,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct TrackVoteState {
+    pub file_path: String,
+    pub vote: i32,
+    pub like_count: i32,
+    pub hotness: f64,
+    pub hotness_updated_at: Option<String>,
+    pub effective_hotness: f64,
+    pub effective_weight: f64,
+}

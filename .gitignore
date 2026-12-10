@@ -229,6 +229,7 @@ radio_program/radio_core_py/
 
 # Android build artifacts & generated UniFFI/JNI outputs
 android/.gradle/
+android/.kotlin/
 android/local.properties
 android/app/build/
 android/app/src/main/jniLibs/

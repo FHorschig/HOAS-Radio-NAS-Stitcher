@@ -97,6 +97,29 @@ class PlanOutcome:
     error_detail: str | None = None
 
 
+PlanResult = tuple[TrackPlan | None, tuple[str | None, str | None]]
+
+
+def merge_fallback_outcome(
+    default_out: PlanOutcome, fallback_out: PlanOutcome
+) -> PlanOutcome:
+    """Combine default miss/error metadata with fallback TrackPlan outcome."""
+    return PlanOutcome(
+        plan=fallback_out.plan,
+        status_note_code=(
+            default_out.status_note_code or fallback_out.status_note_code
+        ),
+        error_code=default_out.error_code or fallback_out.error_code,
+        error_detail=default_out.error_detail or fallback_out.error_detail,
+    )
+
+
+def to_plan_outcome(result: PlanResult) -> PlanOutcome:
+    """Convert TrackPlanBuilder result tuple to PlanOutcome."""
+    plan, err = result
+    return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])
+
+
 @dataclass
 class PlaybackTrackers:
     """Mutable history, probing, and overrun trackers for active playback."""

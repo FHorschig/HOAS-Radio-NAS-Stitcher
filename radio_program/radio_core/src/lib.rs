@@ -15,5 +15,6 @@ pub mod projector_time;
 pub mod rss;
 pub mod scheduler;
 pub mod selector;
+pub mod weights;
 
 uniffi::setup_scaffolding!();

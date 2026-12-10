@@ -73,6 +73,8 @@ data class PlaybackUiState(
     val slotMatch: SlotMatch? = null,
     val onFallback: Boolean = false,
     val currentVote: Int = 0,
+    val currentHotness: Double = 0.0,
+    val currentLikeCount: Int = 0,
     val errorCode: String? = null,
     val errorDetail: String? = null,
     val statusNoteCode: String? = null,
@@ -624,12 +626,16 @@ class PlaybackEngine(
     fun voteCurrent(vote: Int) {
         val cur = activeItem ?: return
         val filePath = cur.filePath ?: return
-        val prog = activeProgram ?: return
         scope.launch {
-            withContext(Dispatchers.IO) {
-                core.upsertVote(prog.id, filePath, cur.source.id, vote)
+            val st = withContext(Dispatchers.IO) {
+                core.upsertVote(filePath, cur.source.id, vote)
             }
-            _uiState.value = _uiState.value.copy(currentVote = vote)
+            _uiState.value = _uiState.value.copy(
+                currentVote = st.vote,
+                currentHotness = st.effectiveHotness,
+                currentLikeCount = st.likeCount,
+            )
+            refreshUpcoming()
         }
     }
 
@@ -1321,12 +1327,10 @@ class PlaybackEngine(
             radioHistoryRowId = null
         }
 
-        val vote = if (item.filePath != null && prog != null) {
+        val voteState = item.filePath?.let { path ->
             withContext(Dispatchers.IO) {
-                runCatching { core.getVote(prog.id, item.filePath!!) }.getOrDefault(0)
+                runCatching { core.getVoteState(path) }.getOrNull()
             }
-        } else {
-            0
         }
 
         val currentUiState = when {
@@ -1344,7 +1348,9 @@ class PlaybackEngine(
             episode = item.episode,
             slotMatch = item.slotMatch,
             onFallback = item.onFallback,
-            currentVote = vote,
+            currentVote = voteState?.vote ?: 0,
+            currentHotness = voteState?.effectiveHotness ?: 0.0,
+            currentLikeCount = voteState?.likeCount ?: 0,
             errorCode = dec.errorCode,
             errorDetail = dec.errorDetail,
             statusNoteCode = dec.statusNoteCode,

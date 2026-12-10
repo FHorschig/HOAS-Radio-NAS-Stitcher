@@ -178,6 +178,8 @@ data class AppStrings(
     val fadeSameSourceHint: String,
     val fadePodcastNotice: String,
     val fadeOffBadge: String,
+    val voteUp: String,
+    val voteDown: String,
 )
 
 object Strings {
@@ -359,6 +361,8 @@ object Strings {
         fadeSameSourceHint = "Überblenddauer in ms zwischen zwei aufeinanderfolgenden Titeln derselben Musikquelle (0 = aus).",
         fadePodcastNotice = "Keine Überblendung bei Podcasts: Übergänge zu, von oder zwischen Podcast-Folgen erfolgen immer ohne Überlappung.",
         fadeOffBadge = "Aus",
+        voteUp = "Gefällt mir",
+        voteDown = "Gefällt mir nicht",
     )
 
     val en = AppStrings(
@@ -539,6 +543,8 @@ object Strings {
         fadeSameSourceHint = "Crossfade duration in ms between two consecutive songs from the same music source (0 = no fade).",
         fadePodcastNotice = "No fading on podcasts: transitions to, from, or between podcast episodes always cut cleanly without overlap.",
         fadeOffBadge = "Off",
+        voteUp = "Like",
+        voteDown = "Dislike",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

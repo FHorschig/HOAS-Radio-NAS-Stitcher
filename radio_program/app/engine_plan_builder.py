@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -5,35 +6,14 @@ from pathlib import Path
 from app.content_helpers import history_source_id
 from app.core_bridge import is_radio_content_playable, radio_opens_before
 from app.db import Database
-from app.engine_state import PlanOutcome, TrackDetails, TrackPlan
+from app.engine_state import PlanResult, TrackDetails, TrackPlan
 from app.models import Source
 from app.scheduler import SlotCandidate, SlotMatch
 from app.selector import TrackQueueManager
 from app.sources import SourceResolver
 from app.sources_media import SourceResolveError
 from app.sources_rss import RssFetchError
-
-PlanResult = tuple[TrackPlan | None, tuple[str | None, str | None]]
-
-
-def merge_fallback_outcome(
-    default_out: PlanOutcome, fallback_out: PlanOutcome
-) -> PlanOutcome:
-    """Combine default miss/error metadata with fallback TrackPlan outcome."""
-    return PlanOutcome(
-        plan=fallback_out.plan,
-        status_note_code=(
-            default_out.status_note_code or fallback_out.status_note_code
-        ),
-        error_code=default_out.error_code or fallback_out.error_code,
-        error_detail=default_out.error_detail or fallback_out.error_detail,
-    )
-
-
-def to_plan_outcome(result: PlanResult) -> PlanOutcome:
-    """Convert TrackPlanBuilder result tuple to PlanOutcome."""
-    plan, err = result
-    return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])
+from app.vote_bridge import VoteDeckSync
 
 
 @dataclass
@@ -62,11 +42,15 @@ class TrackPlanBuilder:
         resolver: SourceResolver,
         picker: TrackQueueManager,
         db: Database | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
-        """Initialize builder with resolver, picker, and optional database."""
+        """Initialize builder with resolver, picker, database, and clock."""
         self._resolver = resolver
         self.picker = picker
         self._db = db
+        self._now_fn = now_fn or (lambda: datetime.now(resolver.local_tz))
+        self.vote_sync = VoteDeckSync(db, picker)
+        self.vote_sync.sync_initial()
 
     async def build(
         self,
@@ -130,7 +114,9 @@ class TrackPlanBuilder:
     ) -> PlanResult:
         """Pick next shuffled NAS file and probe its local duration."""
         files = await self.list_files_safe(source)
-        picked = self.picker.pick_next((program_id, source.id), files)
+        picked = await self.vote_sync.pick_next(
+            (program_id, source.id), files, self._now_fn()
+        )
         if picked is None:
             return None, ("folder_empty", source.path or "")
         full = self._resolver.resolve_file_path(picked)

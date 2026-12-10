@@ -115,8 +115,9 @@ def peek_all(
 ) -> dict[str, list[str]]:
     """Peek upcoming shuffled items for every referenced file source."""
     picker = ctx.planner.picker
+    now = ctx.clocks.now_fn()
     return {
-        src_id: picker.peek((program_id, src_id), files, limit)
+        src_id: picker.peek((program_id, src_id), files, limit, now=now)
         for src_id, files in files_by_src.items()
     }
 
