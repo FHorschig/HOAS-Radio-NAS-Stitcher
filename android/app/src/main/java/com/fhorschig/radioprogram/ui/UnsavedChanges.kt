@@ -20,11 +20,12 @@ import uniffi.radio_core.ProgramSlotInput
 import uniffi.radio_core.SelectionMode
 import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
+import java.util.Locale
 
 internal fun formatEditorMinutes(mins: Int): String {
     val h = (mins / 60).coerceIn(0, 24)
     val m = (mins % 60).coerceIn(0, 59)
-    return "%02d:%02d".format(h, m)
+    return String.format(Locale.ROOT, "%02d:%02d", h, m)
 }
 
 internal fun initialProgramSources(program: ProgramDetail): List<String> =

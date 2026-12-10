@@ -1,4 +1,4 @@
-import { clearEl, el } from "./dom.js";
+import { clearEl, el, formatHHMM } from "./dom.js";
 import { t, weekdayLabels } from "./i18n.js";
 import { buildSourcesSection } from "./slot_sources.js";
 import {
@@ -50,7 +50,7 @@ function cloneSlot(slot) {
   return {
     ...slot,
     startText: formatTimeInput(slot.start_minute),
-    endText: formatTimeInput(slot.end_minute),
+    endText: formatHHMM(slot.end_minute),
     repeatUntilText: formatTimeInput(slot.repeat_until_minute),
     weekdays: [...slot.weekdays],
     source_ids: [...slot.source_ids],

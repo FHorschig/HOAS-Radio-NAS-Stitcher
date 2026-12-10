@@ -17,7 +17,7 @@ from app.engine_wiring import (
     build_controller,
     build_upcoming,
     ensure_bg_task,
-    should_hold_startup_silence,
+    prepare_pump_tick,
 )
 from app.models_api import StatusResponse
 from app.models_cache import PodcastCacheKey
@@ -171,17 +171,12 @@ class StreamEngine:
         self, started_at: float, cfg: EngineConfig
     ) -> None:
         """Mix one PCM chunk or hold silence during cold-start grace."""
-        worker = self._ctrl.active.worker if self._ctrl.active else None
-        has_audio = (
-            worker is not None and worker.has_pcm
-        ) or self._mixer.crossfade is not None
         elapsed = self._deps.options.mono_fn() - started_at
-        if should_hold_startup_silence(
-            self._ctrl.state, has_audio, elapsed, cfg
-        ):
-            return
-        self._encoder.set_preroll_enabled(has_audio)
-        await self._encoder.write_pcm(self._mixer.next_tick(worker))
+        hold, worker = prepare_pump_tick(
+            self._ctrl, self._mixer, self._encoder, elapsed, cfg
+        )
+        if not hold:
+            await self._encoder.write_pcm(self._mixer.next_tick(worker))
 
     async def _sleep_next_tick(self, next_tick: float) -> float:
         """Advance monotonic clock by tick_sec, clamping drift > 0.5 s."""
@@ -198,28 +193,27 @@ class StreamEngine:
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""
         async with self._tasks.lock:
-            self._encoder.clear_preroll()
             await self._ctrl.skip_slot()
+            self._encoder.clear_preroll()
 
     async def skip_song(self) -> None:
         """Skip currently playing local NAS song to next shuffled track."""
         async with self._tasks.lock:
-            self._encoder.clear_preroll()
             await self._ctrl.skip_song()
+            self._encoder.clear_preroll()
 
     async def on_program_changed(self) -> None:
         """Immediately crossfade live stream when active program changes."""
         async with self._tasks.lock:
-            self._encoder.clear_preroll()
             self._ctrl.runtime.reset_for_program_switch()
             self._ctrl.planner.picker.clear_all_slot_choices()
             if (
-                self._encoder.listener_count == 0
-                or self._ctrl.state == "dormant"
+                self._encoder.listener_count > 0
+                and self._ctrl.state != "dormant"
             ):
-                return
-            program = await self._deps.db.run(self._deps.db.get_active_program)
-            await self._ctrl.switch_to_planned(program, crossfade=True)
+                prog = await self._deps.db.run(self._deps.db.get_active_program)
+                await self._ctrl.switch_to_planned(prog, crossfade=True)
+            self._encoder.clear_preroll()
 
     def now_iso(self) -> str:
         """Return current wall-clock timestamp in ISO-8601 format."""

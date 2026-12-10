@@ -1,3 +1,6 @@
+import logging
+import sqlite3
+
 from app import engine_actions, engine_switch
 from app.engine_actions import ClockPair, ControllerDeps
 from app.engine_resolve import PlanOutcome, PlaybackPlanner
@@ -11,6 +14,7 @@ from app.engine_transitions import (
 from app.models import ProgramDetail, StreamState
 
 __all__ = ["ClockPair", "ControllerDeps", "PlaybackController"]
+LOGGER = logging.getLogger(__name__)
 
 
 class PlaybackController:
@@ -202,6 +206,17 @@ class PlaybackController:
             self._deps.history, old, new_active
         )
 
+    async def _stop_old_playback(
+        self, old: ActivePlayback, clean_eof: bool
+    ) -> None:
+        """Finalize play history and always stop the old worker."""
+        try:
+            await self._deps.history.on_playback_ended(old, clean_eof=clean_eof)
+        except sqlite3.Error as exc:
+            LOGGER.warning("Playback end history error: %s", exc)
+        finally:
+            await old.worker.stop()
+
     async def teardown(self, clean_eof: bool) -> None:
         """Stop active worker and finalize its play history."""
         if not clean_eof:
@@ -209,8 +224,7 @@ class PlaybackController:
         if self.active is None:
             return
         old, self.active = self.active, None
-        await self._deps.history.on_playback_ended(old, clean_eof=clean_eof)
-        await old.worker.stop()
+        await self._stop_old_playback(old, clean_eof)
 
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""

@@ -250,6 +250,11 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .time-input-wrap input { flex: 1; min-width: 0; }
 .time-clear-btn { padding: 4px 10px; flex-shrink: 0; }
+.time-24-btn { padding: 4px 8px; flex-shrink: 0; font-size: 0.78rem; }
+body.is-dragging, body.is-dragging * {
+  cursor: grabbing !important;
+  user-select: none;
+}
 .active-listen-btn {
   display: inline-flex;
   align-items: center;

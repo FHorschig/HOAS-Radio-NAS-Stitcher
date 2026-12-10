@@ -172,13 +172,10 @@ class SourceResolver:
         return await self.metadata.get_or_probe(rel_path)
 
     async def probe_http_duration(
-        self,
-        url: str,
-        timeout_sec: float = 5.0,
+        self, url: str, timeout_sec: float = 5.0, is_http: bool = True
     ) -> float | None:
-        """Probe duration of an HTTP(S) audio stream."""
-        result = await self._probe(url, timeout_sec, True)
-        return result.duration_sec
+        """Probe duration of a stream or local cached podcast file."""
+        return (await self._probe(url, timeout_sec, is_http)).duration_sec
 
     async def get_eligible_episodes(
         self,

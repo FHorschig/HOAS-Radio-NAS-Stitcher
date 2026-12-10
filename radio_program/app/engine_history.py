@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import sqlite3
 from collections.abc import Callable
 
 from app.content_helpers import history_source_id
@@ -65,7 +66,7 @@ class HistoryRecorder:
             dur = await self._run_probe(active)
             if dur is not None and active.trackers.duration_sec is None:
                 active.trackers.duration_sec = dur
-        except OSError as exc:
+        except (OSError, sqlite3.Error) as exc:
             LOGGER.debug("Duration ffprobe failed: %s", exc)
 
     async def _run_probe(self, active: ActivePlayback) -> float | None:
@@ -78,6 +79,7 @@ class HistoryRecorder:
         return await self._resolver.probe_http_duration(
             active.plan.media_target,
             timeout_sec=5.0,
+            is_http=active.plan.is_http,
         )
 
     async def on_tick(self, active: ActivePlayback) -> None:

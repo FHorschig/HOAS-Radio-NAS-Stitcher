@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.ui.theme.SlateBorder
 import com.fhorschig.radioprogram.ui.theme.SlateSurface
+import java.util.Locale
 
 internal fun clampPickerMinutes(mins: Int): Pair<Int, Int> {
     val clamped = mins.coerceIn(0, 1439)
@@ -47,6 +48,7 @@ fun TimePickerField(
     strings: AppStrings,
     modifier: Modifier = Modifier,
     optional: Boolean = false,
+    allowMidnightEnd: Boolean = false,
     onClear: (() -> Unit)? = null,
 ) {
     var showDialog by remember { mutableStateOf(false) }
@@ -109,7 +111,14 @@ fun TimePickerField(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onTimeSelected("%02d:%02d".format(pickerState.hour, pickerState.minute))
+                        onTimeSelected(
+                            String.format(
+                                Locale.ROOT,
+                                "%02d:%02d",
+                                pickerState.hour,
+                                pickerState.minute,
+                            )
+                        )
                         showDialog = false
                     },
                 ) {
@@ -117,8 +126,20 @@ fun TimePickerField(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDialog = false }) {
-                    Text(strings.cancel)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (allowMidnightEnd) {
+                        TextButton(
+                            onClick = {
+                                onTimeSelected("24:00")
+                                showDialog = false
+                            },
+                        ) {
+                            Text(strings.endOfDay24)
+                        }
+                    }
+                    TextButton(onClick = { showDialog = false }) {
+                        Text(strings.cancel)
+                    }
                 }
             },
         )

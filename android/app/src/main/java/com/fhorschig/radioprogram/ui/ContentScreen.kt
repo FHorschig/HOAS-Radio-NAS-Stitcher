@@ -749,6 +749,7 @@ private fun ContentEditorDialog(
                                     valueText = endText,
                                     onTimeSelected = { endText = it },
                                     strings = strings,
+                                    allowMidnightEnd = true,
                                     modifier = Modifier.weight(1f),
                                 )
                             }

@@ -249,25 +249,30 @@ def test_android_podcast_cache_and_activity_parity() -> None:
     assert strings_kt.count("clearCacheBtn =") == EXPECTED_LANG_COUNT
 
 
-def test_slot_list_time_picker_and_hourly_until_ui() -> None:
-    """Assert Web sorted slot list, time pickers, and Android parity."""
+def test_web_slot_list_time_picker_and_hourly_until_ui() -> None:
+    """Assert Web sorted slot list, time pickers, 24:00 toggle, and i18n."""
     for removed in ("timeline.js", "timeline_layout.js", "timeline_drag.js"):
         assert not (STATIC / removed).exists()
     slot_list_js = (STATIC / "slot_list.js").read_text(encoding="utf-8")
     slot_time_js = (STATIC / "slot_time.js").read_text(encoding="utf-8")
     css = (STATIC / "styles.css").read_text(encoding="utf-8")
-    assert "sortSlotsWithIndex" in slot_list_js
-    assert 'type: "time"' in slot_time_js
-    assert ".timeline-canvas" not in css and ".slot-list-panel" in css
-    for lang in ("i18n_de.js", "i18n_en.js"):
-        txt = (STATIC / lang).read_text(encoding="utf-8")
-        for key in ("no_slots_hint:", "slot_until_invalid:", "clear_time:"):
-            assert key in txt
-    ui_dir = STRINGS_KT.parent.parent / "ui"
-    assert (ui_dir / "TimePickerField.kt").is_file()
-    ed_kt = (ui_dir / "ProgramEditorScreen.kt").read_text(encoding="utf-8")
-    assert "sortSlotInputsByStart" in ed_kt and "repeatUntilMinute" in ed_kt
     assert (
-        STRINGS_KT.read_text(encoding="utf-8").count("slotUntilInvalid =")
-        == EXPECTED_LANG_COUNT
+        "sortSlotsWithIndex" in slot_list_js and 'type: "time"' in slot_time_js
     )
+    assert '"24:00"' in slot_time_js and ".timeline-canvas" not in css
+    assert ".slot-list-panel" in css and "body.is-dragging" in css
+    for key in ("no_slots_hint:", "slot_until_invalid:", "clear_time:"):
+        assert key in (STATIC / "i18n_de.js").read_text(encoding="utf-8")
+        assert key in (STATIC / "i18n_en.js").read_text(encoding="utf-8")
+
+
+def test_android_slot_list_time_picker_parity() -> None:
+    """Assert Android TimePickerField, 24:00 option, and sorted slots."""
+    ui_dir = STRINGS_KT.parent.parent / "ui"
+    picker_kt = (ui_dir / "TimePickerField.kt").read_text(encoding="utf-8")
+    ed_kt = (ui_dir / "ProgramEditorScreen.kt").read_text(encoding="utf-8")
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+    assert "allowMidnightEnd" in picker_kt and "Locale.ROOT" in picker_kt
+    assert "sortSlotInputsByStart" in ed_kt and "repeatUntilMinute" in ed_kt
+    assert strings_kt.count("slotUntilInvalid =") == EXPECTED_LANG_COUNT
+    assert strings_kt.count("endOfDay24 =") == EXPECTED_LANG_COUNT

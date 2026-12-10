@@ -2,15 +2,16 @@ import { formatRadioWindowSummary, parseMin } from "./content_summary.js";
 import { el } from "./dom.js";
 import { t } from "./i18n.js";
 import { buildMusicTree } from "./music_tree.js";
+import { buildEndTimeControl } from "./slot_time.js";
 
 export function buildRadioWindowEditor(draft, rerender) {
   const previewEl = el("div", { className: "badge" });
   const updatePreview = () => {
-    const win = extractRadioWindow(draft);
+    const res = validateRadioWindow(draft);
     previewEl.textContent = draft.hasWindow
-      ? win
-        ? formatRadioWindowSummary(win)
-        : t("err_validation_error")
+      ? res.win
+        ? formatRadioWindowSummary(res.win)
+        : t(res.errorKey)
       : t("radio_window_always");
   };
   const items = [
@@ -46,14 +47,6 @@ function buildTimeInputs(draft, updatePreview, rerender) {
       updatePreview();
     },
   });
-  const endIn = el("input", {
-    type: "time",
-    value: draft.endText,
-    onInput: (e) => {
-      draft.endText = e.target.value;
-      updatePreview();
-    },
-  });
   const clearUntil = draft.repeat_hourly
     ? el("button", {
         type: "button",
@@ -86,7 +79,7 @@ function buildTimeInputs(draft, updatePreview, rerender) {
       ]),
       el("div", { className: "field" }, [
         el("label", { text: t("slot_end") }),
-        endIn,
+        buildEndTimeControl(draft, updatePreview),
       ]),
     ]),
     el("div", { className: "form-grid" }, [
@@ -135,17 +128,17 @@ function buildWeekdayButtons(draft, updatePreview) {
   ]);
 }
 
-export function extractRadioWindow(draft) {
+export function validateRadioWindow(draft) {
   if (!draft.hasWindow) {
-    return null;
+    return { win: null, errorKey: "" };
   }
   const s = parseMin(draft.startText);
   const e = parseMin(draft.endText);
-  if (s === null || e === null || e <= s || !draft.weekdays.length) {
-    return null;
+  if (s === null || e === null || e <= s) {
+    return { win: null, errorKey: "slot_time_invalid" };
   }
   if (draft.repeat_hourly && e - s > 60) {
-    return null;
+    return { win: null, errorKey: "slot_hourly_invalid" };
   }
   const until =
     draft.repeat_hourly && draft.repeatUntilText
@@ -153,16 +146,26 @@ export function extractRadioWindow(draft) {
       : null;
   if (draft.repeat_hourly && draft.repeatUntilText) {
     if (until === null || until < s) {
-      return null;
+      return { win: null, errorKey: "slot_until_invalid" };
     }
   }
+  if (!draft.weekdays.length) {
+    return { win: null, errorKey: "err_validation_error" };
+  }
   return {
-    start_minute: s,
-    end_minute: e,
-    repeat_hourly: Boolean(draft.repeat_hourly),
-    repeat_until_minute: until,
-    weekdays: [...draft.weekdays].sort((a, b) => a - b),
+    errorKey: "",
+    win: {
+      start_minute: s,
+      end_minute: e,
+      repeat_hourly: Boolean(draft.repeat_hourly),
+      repeat_until_minute: until,
+      weekdays: [...draft.weekdays].sort((a, b) => a - b),
+    },
   };
+}
+
+export function extractRadioWindow(draft) {
+  return validateRadioWindow(draft).win;
 }
 
 export function buildMusicContentEditor(draft, modal, loadFiles) {

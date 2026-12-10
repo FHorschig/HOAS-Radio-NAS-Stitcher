@@ -201,6 +201,7 @@ data class AppStrings(
     val clearTime: String,
     val timePickOk: String,
     val slotUntilInvalid: String,
+    val endOfDay24: String,
 )
 
 object Strings {
@@ -405,6 +406,7 @@ object Strings {
         clearTime = "Zeit löschen",
         timePickOk = "OK",
         slotUntilInvalid = "Wiederholen-bis muss >= Start sein.",
+        endOfDay24 = "24:00",
     )
 
     val en = AppStrings(
@@ -608,6 +610,7 @@ object Strings {
         clearTime = "Clear time",
         timePickOk = "OK",
         slotUntilInvalid = "Repeat-until time must be >= start.",
+        endOfDay24 = "24:00",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

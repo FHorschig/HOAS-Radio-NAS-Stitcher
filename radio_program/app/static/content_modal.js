@@ -2,7 +2,7 @@ import { api } from "./api.js";
 import {
   buildMusicContentEditor,
   buildRadioWindowEditor,
-  extractRadioWindow,
+  validateRadioWindow,
 } from "./content_modal_editors.js";
 import {
   contentDraftSnapshot,
@@ -174,13 +174,13 @@ function submitContent(editing, parent, draft, errEl, actions) {
 
 function buildConfigPayload(type, draft, errEl) {
   if (type === "radio") {
-    const win = extractRadioWindow(draft);
-    if (draft.hasWindow && !win) {
-      errEl.textContent = t("err_validation_error");
+    const res = validateRadioWindow(draft);
+    if (draft.hasWindow && !res.win) {
+      errEl.textContent = t(res.errorKey);
       errEl.hidden = false;
       return undefined;
     }
-    return { radio_window: win };
+    return { radio_window: res.win };
   }
   if (type === "podcast") {
     return {

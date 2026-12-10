@@ -15,16 +15,92 @@ FANOUT_READ_BYTES = 4096
 CLIENT_QUEUE_MAX = 64
 PREROLL_MAX_BYTES = 49152
 MPEG_SYNC_BYTE = 0xFF
-MPEG_SYNC_MASK = 0xE0
+MPEG_HEADER_LEN = 4
+MPEG_L3_MASK = 0xE6
+MPEG_L3_BITS = 0xE2
+MPEG1_VER = 3
+MPEG1_COEF = 144000
+MPEG2_COEF = 72000
+BR_MAX_IDX = 15
+SR_RESERVED = 3
+MPEG1_BITRATES = (
+    0,
+    32,
+    40,
+    48,
+    56,
+    64,
+    80,
+    96,
+    112,
+    128,
+    160,
+    192,
+    224,
+    256,
+    320,
+)
+MPEG2_BITRATES = (
+    0,
+    8,
+    16,
+    24,
+    32,
+    40,
+    48,
+    56,
+    64,
+    80,
+    96,
+    112,
+    128,
+    144,
+    160,
+)
+MPEG_SAMPLE_RATES = {
+    3: (44100, 48000, 32000),
+    2: (22050, 24000, 16000),
+    0: (11025, 12000, 8000),
+}
+
+
+def _calc_mp3_bytes(ver: int, b2: int) -> int | None:
+    """Calculate frame length from MPEG version bits and header byte 2."""
+    rates = MPEG_SAMPLE_RATES.get(ver)
+    br_idx, sr_idx = (b2 >> 4) & 0x0F, (b2 >> 2) & 0x03
+    if rates is None or br_idx in (0, BR_MAX_IDX) or sr_idx == SR_RESERVED:
+        return None
+    table = MPEG1_BITRATES if ver == MPEG1_VER else MPEG2_BITRATES
+    coef = MPEG1_COEF if ver == MPEG1_VER else MPEG2_COEF
+    return (coef * table[br_idx]) // rates[sr_idx] + ((b2 >> 1) & 1)
+
+
+def _mp3_frame_len(buf: bytes | bytearray, idx: int) -> int | None:
+    """Return MPEG Layer III frame byte length at idx, or None if invalid."""
+    if idx + MPEG_HEADER_LEN > len(buf) or buf[idx] != MPEG_SYNC_BYTE:
+        return None
+    b1 = buf[idx + 1]
+    if (b1 & MPEG_L3_MASK) != MPEG_L3_BITS:
+        return None
+    return _calc_mp3_bytes((b1 >> 3) & 0x03, buf[idx + 2])
+
+
+def _is_synced_at(buf: bytes | bytearray, idx: int) -> bool:
+    """Return True if idx begins a valid MP3 frame synced with the next."""
+    flen = _mp3_frame_len(buf, idx)
+    if flen is None:
+        return False
+    nxt = idx + flen
+    if nxt + MPEG_HEADER_LEN <= len(buf):
+        return _mp3_frame_len(buf, nxt) is not None
+    return True
 
 
 def extract_mp3_preroll(buf: bytes | bytearray) -> bytes:
-    """Slice buffered MP3 bytes starting at the first MPEG frame sync."""
-    limit = len(buf) - 1
+    """Slice buffered MP3 bytes starting at the first valid MP3 frame sync."""
+    limit = max(0, len(buf) - MPEG_HEADER_LEN + 1)
     for idx in range(limit):
-        if buf[idx] == MPEG_SYNC_BYTE and (
-            (buf[idx + 1] & MPEG_SYNC_MASK) == MPEG_SYNC_MASK
-        ):
+        if _is_synced_at(buf, idx):
             return bytes(buf[idx:])
     return b""
 

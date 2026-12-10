@@ -3,14 +3,27 @@ from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime
 
 from app.engine_controller import ClockPair, ControllerDeps, PlaybackController
+from app.engine_encoder import OutputEncoder
 from app.engine_history import HistoryRecorder
 from app.engine_mixer import PcmMixer
+from app.engine_proc import InputWorker
 from app.engine_resolve import PlaybackPlanner
 from app.engine_state import EngineConfig, EngineDeps
 from app.models import StreamState
 from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
 
 STARTUP_GRACE_RATIO = 0.25
+
+
+def sync_encoder_preroll(
+    state: StreamState,
+    active_pcm: bool,
+    encoder: OutputEncoder,
+) -> None:
+    """Keep encoder pre-roll recording fresh and clear on error state."""
+    if state == "error":
+        encoder.clear_preroll()
+    encoder.set_preroll_enabled(active_pcm)
 
 
 def should_hold_startup_silence(
@@ -26,6 +39,25 @@ def should_hold_startup_silence(
         cfg.startup_silence_grace_sec, cfg.watchdog_sec * STARTUP_GRACE_RATIO
     )
     return elapsed < cap
+
+
+def prepare_pump_tick(
+    ctrl: PlaybackController,
+    mixer: PcmMixer,
+    encoder: OutputEncoder,
+    elapsed: float,
+    cfg: EngineConfig,
+) -> tuple[bool, InputWorker | None]:
+    """Check cold-start silence hold, sync pre-roll, and return worker."""
+    worker = ctrl.active.worker if ctrl.active else None
+    has_pcm = worker is not None and worker.has_pcm
+    in_fade = mixer.crossfade is not None
+    if should_hold_startup_silence(
+        ctrl.state, has_pcm or in_fade, elapsed, cfg
+    ):
+        return True, None
+    sync_encoder_preroll(ctrl.state, has_pcm and not in_fade, encoder)
+    return False, worker
 
 
 def ensure_bg_task(

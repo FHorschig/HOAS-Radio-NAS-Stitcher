@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
@@ -55,7 +56,8 @@ FAST_CFG = EngineConfig(
 SLOT_START = 8 * 60
 SLOT_END = 8 * 60 + 15
 PROBE_WAIT_TRIES = 40
-FAKE_MP3_BODY_LEN = 508
+FAKE_MP3_BODY_LEN = 413
+PREROLL_GARBAGE_LEN = 100
 EXTRA_PREROLL_FRAMES = 4
 
 
@@ -428,10 +430,10 @@ async def test_three_source_fallback_cascade(tmp_path: Path) -> None:
         )
         gen = await _start_stream(engine)
         clock.offset += 0.2
-        await asyncio.sleep(0.04)
+        await _wait_source(engine, "br24_live")
         assert (await engine.get_status()).active_source_id == "br24_live"
         clock.offset += 0.2
-        await asyncio.sleep(0.04)
+        await _wait_source(engine, "br3_live")
         st = await engine.get_status()
         assert st.on_fallback is True and st.active_source_id == "br3_live"
         await _close_stream(engine, gen)
@@ -611,13 +613,15 @@ async def test_fade_settings_global_same_source_and_podcast_zero(
 
 
 def test_http_input_cmd_and_mp3_preroll_frame_alignment() -> None:
-    """HTTP decoder uses bounded fast-probe flags and pre-roll syncs MP3."""
+    """HTTP decoder uses fast-probe flags and pre-roll validates MP3 sync."""
     cmd = build_http_input_cmd("https://stream.example.com/live.mp3")
     for flag in ("+nobuffer", "131072", "1000000"):
         assert flag in cmd
-    assert extract_mp3_preroll(b"\x12\x34junk") == b""
-    synced = extract_mp3_preroll(b"\x01\x02\xff\xfb\x90\x00frame")
-    assert synced == b"\xff\xfb\x90\x00frame"
+    assert extract_mp3_preroll(b"\xff\xff\x00\x00\x00\x00") == b""
+    assert extract_mp3_preroll(b"\xff\xe0\x00\x00\x00\x00") == b""
+    valid = b"\xff\xfb\x90\x00" + b"a" * FAKE_MP3_BODY_LEN
+    false_sync = b"\xff\xfb\x90\x00" + b"\x11" * PREROLL_GARBAGE_LEN
+    assert extract_mp3_preroll(false_sync + valid * 2) == valid * 2
 
 
 def _fake_enc_spawn(procs: list[FakeProcess]) -> object:
@@ -677,3 +681,26 @@ async def test_stream_engine_prewarm_and_idle_shutdown(
         snap = await eng.get_status()
         assert snap.state == "dormant"
         await eng.shutdown()
+
+
+async def test_probe_sqlite_error_does_not_leak_worker_on_teardown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQLite failure inside async duration probe still stops FFmpeg."""
+    spawned: list[FakeProcess] = []
+    clock = _Clock(berlin_dt(2026, 3, 2, 12, 0))
+    _seed_nas(tmp_path, ["song.mp3"])
+    tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=RSS_EMPTY))
+    async with httpx.AsyncClient(transport=tr) as client:
+        db, eng = _make_engine(
+            tmp_path, client, _make_pcm_factory(spawned), clock
+        )
+        monkeypatch.setattr(
+            db.metadata,
+            "get",
+            lambda _p: (_ for _ in ()).throw(sqlite3.OperationalError("busy")),
+        )
+        gen = await _start_stream(eng)
+        await _close_stream(eng, gen)
+        assert spawned and all(p.terminated for p in spawned)

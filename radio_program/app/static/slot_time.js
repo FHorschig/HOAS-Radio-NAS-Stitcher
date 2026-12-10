@@ -9,6 +9,39 @@ export function formatTimeInput(minute) {
   return formatHHMM(clamped);
 }
 
+export function buildEndTimeControl(draft, onUpdate = null) {
+  const is24 = draft.endText === "24:00";
+  let btn;
+  const input = el("input", {
+    type: "time",
+    value: is24 ? "" : draft.endText || "",
+    disabled: is24,
+    onInput: (e) => {
+      draft.endText = e.target.value;
+      if (onUpdate) onUpdate();
+    },
+  });
+  btn = el("button", {
+    type: "button",
+    className: is24 ? "time-24-btn btn-active" : "time-24-btn",
+    text: "24:00",
+    title: t("end_of_day_title"),
+    "aria-label": t("end_of_day_title"),
+    "aria-pressed": String(is24),
+    onClick: () => {
+      const next = draft.endText === "24:00" ? "23:59" : "24:00";
+      draft.endText = next;
+      const on = next === "24:00";
+      input.disabled = on;
+      input.value = on ? "" : next;
+      btn.className = on ? "time-24-btn btn-active" : "time-24-btn";
+      btn.setAttribute("aria-pressed", String(on));
+      if (onUpdate) onUpdate();
+    },
+  });
+  return el("div", { className: "time-input-wrap" }, [input, btn]);
+}
+
 export function buildTimeInputsRow(draft) {
   return el("div", { className: "form-grid" }, [
     el("div", { className: "field" }, [
@@ -23,13 +56,7 @@ export function buildTimeInputsRow(draft) {
     ]),
     el("div", { className: "field" }, [
       el("label", { text: t("slot_end") }),
-      el("input", {
-        type: "time",
-        value: draft.endText,
-        onInput: (e) => {
-          draft.endText = e.target.value;
-        },
-      }),
+      buildEndTimeControl(draft),
     ]),
   ]);
 }

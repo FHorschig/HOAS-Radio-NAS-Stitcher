@@ -53,13 +53,14 @@ radio_program/
     ├── engine.py        # Thin asyncio orchestrator: FFmpeg subprocesses, PCM pump & fan-out
     └── static/
         ├── index.html   # Shell with persistent header + view containers
-        ├── styles.css   # Clean responsive styles + 24h timeline layout
+        ├── styles.css   # Clean responsive styles + sorted slot list & modals
         ├── dom.js       # Safe DOM builder (el() using textContent; no unsafe innerHTML)
         ├── i18n_de.js   # German (default) translation strings
         ├── i18n_en.js   # English translation strings
         ├── i18n.js      # Translation loader + t(key, vars) + API code/preview formatters
         ├── app.js       # ES module: hash routing, store, header/Cast/votes/skip/lang, modals
-        └── timeline.js  # ES module: 24h daily schedule drag/extend/shrink slot editor
+        ├── slot_list.js # ES module: vertically sorted daily slot cards
+        └── slot_time.js # ES module: canonical 24h <input type="time">, 24:00 toggle & repeat-until
 ```
 
 ### Docker, Runtime & Environment Variables (`Dockerfile` & `requirements*.txt`)
@@ -626,7 +627,7 @@ ruff format --check . \
 3. **Implement pure core (`scheduler.py`, `pcm.py`)**: pure slot matching, `repeat_hourly`, daily precedence, multi-source `queue`/`random` selection, podcast date/order filtering, clamped `s16le` crossfade & silence chunks — plus offline unit tests.
 4. **Implement `sources.py` & `cast.py`**: shared `USER_AGENT`, path-suffix `.m3u8`/`.pls`/`.m3u` (`#EXT-X-` check) without `httpx.get()` on live streams, `podcast.url` guard, relative `$MEDIA_DIR` validation, 120 s RSS cache, naive `<pubDate>` UTC handling, `<itunes:duration>` + async `ffprobe`, structured `preview` in `POST ./api/sources/test`, HA Core API Cast backend (Bearer token, CIDR strip, `supported_features & 512`, flat `play_media` JSON) + optional `asyncio.to_thread` `pychromecast` dev backend.
 5. **Implement `engine.py`**: DI-friendly orchestrator with monotonic 100 ms PCM pump + drift clamp, non-blocking `put_nowait` fan-out, persistent MP3 encoder with Cast flags, HTTP `-rw_timeout`/`-reconnect*` before `-i`, `-map 0:a:0?`, 12 s no-PCM startup/stall watchdog, overrun non-preemption + schedule re-evaluation, `skip-slot` + `skip-song` + unified `1/3` duration threshold with `recorded_played` flag & `INSERT OR IGNORE`, fallback + 45 s recovery, `DELETE` active-program reload, `kill_proc`, and 15 s idle shutdown.
-6. **Build `app/static/*`**: `dom.js` (`el()` with `textContent`, zero unsafe `innerHTML`), `i18n_de.js` + `i18n_en.js` + `i18n.js` (German default + EN toggle + structured error/preview formatters), hash/in-memory routing (no `pushState` paths), persistent header (active program, now playing, conditional 👍/👎, conditional Skip Song, conditional Skip Slot, cache-busted Listen/Stop, Cast popover, `DE | EN` toggle), Program Selection screen, Program Editor with overlapping/hourly-mirrored 24h timeline (`timeline.js`) + `24:00`-capable `HH:MM` inputs, and shared Source modal.
+6. **Build `app/static/*`**: `dom.js` (`el()` with `textContent`, zero unsafe `innerHTML`), `i18n_de.js` + `i18n_en.js` + `i18n.js` (German default + EN toggle + structured error/preview formatters), hash/in-memory routing (no `pushState` paths), persistent header (active program, now playing, conditional 👍/👎, conditional Skip Song, conditional Skip Slot, Cast popover, `DE | EN` toggle), Program Selection screen (with browser Listen/Pause toggle on the active program card), Program Editor with sorted slot list (`slot_list.js`) + canonical `<input type="time">` & `24:00` pickers (`slot_time.js`), and shared Source modal.
 7. **Verify before finishing:**
    - **Automated Quality & Test Gate:** Run the full Section 3 gate command (`ruff`, `pylint` 8/15 stmts, `mypy`, `pytest --timeout=1 --disable-socket --allow-unix-socket`, plus `test_code_limits.py`) with 0 failures.
    - **Security & Shutdown:** `GET http://localhost:8000/api/programs` returns `404`; `HEAD http://localhost:8000/stream.mp3` returns `200` with Cast headers and spawns **0 `ffmpeg` processes**; `SIGTERM`/`Ctrl+C` exits cleanly within 3 s with 0 zombie processes.
@@ -638,7 +639,7 @@ ruff format --check . \
      - When no slot is active, Skip Slot button is hidden and `POST ./api/stream/skip-slot` returns `409`.
      - When playing NAS music, Skip Song button is shown; clicking `< 1/3` advances track without incrementing `music_play_counts`; clicking `≥ 1/3` keeps it counted.
      - When a slot is active, clicking Skip Slot `< 1/3` returns to default music until next slot without marking podcast played; `≥ 1/3` records it played.
-   - **Timeline GUI:** Add, drag, extend, shrink, overlap, mirror `repeat_hourly`, reorder slot sources, and save; reload page and confirm exact persistence and preserved `slot.id`s.
+   - **Sorted Slots UI:** Add, edit, toggle `24:00` end-of-day, configure `repeat_hourly` + `repeat_until_minute`, reorder slot sources, and save; reload page and confirm chronological sorting, exact persistence, and preserved `slot.id`s.
 
 ---
 

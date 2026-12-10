@@ -144,7 +144,7 @@ export function initContentDraft(item, defaultParentId) {
     podcast_age_filter: item?.podcast_age_filter || "today",
     hasWindow: Boolean(win),
     startText: clampPickerMin(win ? win.start_minute : 420),
-    endText: clampPickerMin(win ? win.end_minute : 430),
+    endText: formatMin(win ? win.end_minute : 430),
     repeat_hourly: Boolean(win?.repeat_hourly),
     repeatUntilText: win?.repeat_until_minute != null
       ? clampPickerMin(win.repeat_until_minute)
