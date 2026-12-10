@@ -29,6 +29,7 @@ from tests.helpers import (
     FakeProcess,
 )
 
+HTTP_NOT_MODIFIED = 304
 HTTP_UNPROCESSABLE = 422
 SCHEMA_V2 = 2
 EXPECTED_TWO = 2
@@ -786,3 +787,16 @@ async def test_concurrent_config_io_and_python_db_integrity(
         with closing(sqlite3.connect(svc.db.db_path)) as conn:
             check = conn.execute("PRAGMA integrity_check").fetchall()
         assert check == [("ok",)]
+
+
+async def test_static_assets_send_no_cache_header(tmp_path: Path) -> None:
+    """Static HTML/JS/CSS send Cache-Control: no-cache and support 304 ETag."""
+    async with _ingress_ctx(tmp_path) as (_svc, client):
+        for path in ("/", "/app.js", "/styles.css"):
+            res = await client.get(path)
+            assert res.status_code == HTTP_OK
+            assert "no-cache" in res.headers.get("cache-control", "")
+        etag = res.headers["etag"]
+        reval = await client.get("/styles.css", headers={"If-None-Match": etag})
+        assert reval.status_code == HTTP_NOT_MODIFIED
+        assert "no-cache" in reval.headers.get("cache-control", "")

@@ -7,6 +7,8 @@ import httpx
 import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope
 
 from app.cast import CastManager, create_cast_backend
 from app.config import AppConfig, get_zoneinfo, load_config
@@ -25,6 +27,16 @@ from app.sources import SourceResolver
 
 LOGGER = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """Serve static Web UI files with revalidation headers across updates."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        """Attach Cache-Control: no-cache so browsers revalidate on update."""
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp
 
 
 def build_services(
@@ -57,7 +69,7 @@ def _mount_ingress_routes(app: FastAPI) -> None:
     ):
         app.include_router(router)
     if STATIC_DIR.is_dir():
-        app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True))
+        app.mount("/", NoCacheStaticFiles(directory=str(STATIC_DIR), html=True))
 
 
 def create_ingress_app(services: AppServices) -> FastAPI:
