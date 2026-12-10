@@ -1,9 +1,9 @@
 {
-  "versionCode": 23,
-  "versionName": "1.5.1",
-  "apkFile": "RadioProgram-v1.5.1-debug.apk",
-  "sha256": "0d599fbe92e9eda163269db341ed1fe85c801c91f5fa0ed6af2f63581f49a043",
-  "sizeBytes": 42579921,
-  "commit": "a683e22",
-  "notes": "R2 backlog fixes: fast weighted shuffle & neutral rebalance, cross-program played GUID filter, pre-cache caps & 30m periodic sync (metered skip), immediate auto-delete & catch-up sweep, persistent ClearPodcastCacheActivity selection, and Settings cache refresh."
+  "versionCode": 24,
+  "versionName": "1.6.0",
+  "apkFile": "RadioProgram-v1.6.0-debug.apk",
+  "sha256": "878b5f046a5e497e348558e2873afcb2dcdee483baf8ec2090e28d4902f7f951",
+  "sizeBytes": 35797780,
+  "commit": "465da55",
+  "notes": "UX & Cast latency release: sorted slot list, hourly repeat-until, Material 3 24h time pickers with 24:00 end-of-day toggle, Listen/Pause moved onto active program card, fast Cast startup (prewarm + MP3 pre-roll), and post-review fixes."
 }
