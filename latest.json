@@ -1,9 +1,9 @@
 {
-  "versionCode": 25,
-  "versionName": "1.6.1",
-  "apkFile": "RadioProgram-v1.6.1-debug.apk",
-  "sha256": "7cda1a55f78aa349780ea6e076bca9df47b042cbba7a1241b5ed49feac8a7633",
-  "sizeBytes": 36384555,
-  "commit": "51476e7",
-  "notes": "UX & icon polish release: collapsible source pickers on existing programs/populated slots, empty default slot drafts, scroll-preserving tree & episode pickers with icon-only expand/collapse toggle, full-width 2-row Up Next queue without index numbers, compact icon action buttons, and post-review fixes."
+  "versionCode": 26,
+  "versionName": "1.7.0",
+  "apkFile": "RadioProgram-v1.7.0-debug.apk",
+  "sha256": "613ea441b7c508293846879df130037864c21264f1de1fd4443bfc9e3328ced0",
+  "sizeBytes": 42836393,
+  "commit": "fd6fc66",
+  "notes": "Queue Now feature: search and manually queue up to 5 songs or podcast episodes across all sources from the Programs list or Next 30 preview, with FIFO preservation across reshuffles, immediate live radio preemption, and schedule recalculation behind queued items."
 }
