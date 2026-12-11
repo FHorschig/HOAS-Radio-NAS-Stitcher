@@ -50,10 +50,10 @@ RSS_TWO_EPS = """<rss version="2.0"
 
 PCM_BLOCK = b"\x01\x00\x02\x00" * (CHUNK_BYTES // 4)
 FAST_CFG = EngineConfig(
-    tick_sec=0.01,
-    watchdog_sec=0.15,
-    idle_shutdown_sec=0.05,
-    retries=RetryConfig(fallback_retry_sec=0.2, silent_retry_sec=0.04),
+    tick_sec=0.005,
+    watchdog_sec=0.4,
+    idle_shutdown_sec=0.015,
+    retries=RetryConfig(fallback_retry_sec=0.2, silent_retry_sec=0.02),
 )
 SLOT_START = 8 * 60
 SLOT_END = 8 * 60 + 15
@@ -202,6 +202,15 @@ def _configure_podcast_slot(db: Database) -> str:
     return pod.id
 
 
+async def _wait_dormant(engine: StreamEngine) -> None:
+    """Poll briefly until engine finishes idle shutdown to dormant."""
+    for _ in range(150):
+        if (await engine.get_status()).state == "dormant":
+            return
+        await asyncio.sleep(0.002)
+    raise AssertionError("Engine did not reach dormant state")
+
+
 async def test_dormancy_startup_and_idle_shutdown(tmp_path: Path) -> None:
     """0 listeners spawns nothing; 0->1 streams MP3; 1->0 shuts down cleanly."""
     spawned: list[FakeProcess] = []
@@ -216,7 +225,7 @@ async def test_dormancy_startup_and_idle_shutdown(tmp_path: Path) -> None:
         gen = engine.subscribe()
         assert await anext(gen) == b"ID3_FAKE_MP3"
         await gen.aclose()
-        await asyncio.sleep(0.09)
+        await _wait_dormant(engine)
         assert (await engine.get_status()).state == "dormant"
         assert all(p.terminated for p in spawned)
 
@@ -225,8 +234,11 @@ async def _start_stream(engine: StreamEngine) -> object:
     """Subscribe one listener, wait for first MP3 chunk + worker boot."""
     gen = engine.subscribe()
     assert await anext(gen) == b"ID3_FAKE_MP3"
-    await asyncio.sleep(0.03)
-    return gen
+    for _ in range(150):
+        if (await engine.get_status()).active_source_id is not None:
+            return gen
+        await asyncio.sleep(0.002)
+    raise AssertionError("Worker did not start after subscription")
 
 
 async def _close_stream(engine: StreamEngine, gen: object) -> None:
@@ -254,12 +266,12 @@ async def test_skip_song_first_third_rule_and_conflict(tmp_path: Path) -> None:
 
 async def _wait_duration_cached(db: Database, engine: StreamEngine) -> None:
     """Wait briefly until async file duration probe populates db metadata."""
-    for _ in range(PROBE_WAIT_TRIES):
+    for _ in range(150):
         path = (await engine.get_status()).current_file_path
         if path and db.metadata.get_many([path]):
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0)
             return
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.002)
 
 
 async def _verify_skip_song_thresholds(
@@ -298,8 +310,8 @@ async def test_stall_watchdog_triggers_fallback(tmp_path: Path) -> None:
             ),
         )
         gen = await _start_stream(engine)
-        clock.offset += 0.2
-        await asyncio.sleep(0.05)
+        clock.offset += 0.45
+        await _wait_source(engine, "br3_live")
         st = await engine.get_status()
         assert st.on_fallback is True and st.active_source_id == "br3_live"
         await _close_stream(engine, gen)
@@ -327,11 +339,12 @@ async def test_podcast_queue_overrun_and_completion(tmp_path: Path) -> None:
 
 async def _wait_source(engine: StreamEngine, source_id: str) -> None:
     """Wait until active_source_id matches source_id."""
-    max_steps = 30
+    max_steps = 150
     for _ in range(max_steps):
         if (await engine.get_status()).active_source_id == source_id:
             return
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.002)
+    raise AssertionError(f"Engine did not switch to {source_id}")
 
 
 async def _verify_overrun_then_eof(
@@ -344,8 +357,9 @@ async def _verify_overrun_then_eof(
     """Assert podcast overruns end_minute and returns to NAS on clean EOF."""
     await wait_playing(engine)
     assert (await engine.get_status()).current_title == "Ep One"
+    spawned[-1].push_pcm(PCM_BLOCK)
     clock.now = berlin_dt(2026, 3, 2, 8, 20)
-    await asyncio.sleep(0.04)
+    await asyncio.sleep(0.012)
     assert (await engine.get_status()).current_title == "Ep One"
     spawned[-1].finish(0)
     await _wait_source(engine, "nas_default")
@@ -364,7 +378,11 @@ async def test_empty_default_podcast_fallback_does_not_restart_worker(
     tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=feed_xml[0]))
     async with httpx.AsyncClient(transport=tr) as client:
         db, engine = _make_engine(
-            tmp_path, client, _make_pcm_factory(spawned), clock, rss_ttl_sec=0.5
+            tmp_path,
+            client,
+            _make_pcm_factory(spawned),
+            clock,
+            rss_ttl_sec=0.25,
         )
         prog = db.get_active_program()
         db.update_program(
@@ -388,9 +406,9 @@ async def _advance_healthy(
     """Advance monotonic clock in healthy PCM-fed steps below watchdog."""
     for _ in range(steps):
         spawned[-1].push_pcm(PCM_BLOCK)
-        await asyncio.sleep(0.015)
-        clock.offset += 0.05
-        await asyncio.sleep(0.015)
+        await asyncio.sleep(0.002)
+        clock.offset += 0.08
+        await asyncio.sleep(0.002)
 
 
 async def _verify_stable_fallback_then_recovery(
@@ -403,14 +421,17 @@ async def _verify_stable_fallback_then_recovery(
     st = await engine.get_status()
     assert st.on_fallback is True and st.active_source_id == "br3_live"
     initial_spawns = len(spawned)
-    await _advance_healthy(clock, spawned, 10)
+    await _advance_healthy(clock, spawned, 4)
     assert len(spawned) == initial_spawns
     assert (await engine.get_status()).active_source_id == "br3_live"
     feed_xml[0] = RSS_TWO_EPS
-    await _advance_healthy(clock, spawned, 8)
-    rec = await engine.get_status()
-    assert rec.on_fallback is False and rec.active_source_id == "ard_0630"
-    assert rec.current_title in ("Ep One", "Ep Two")
+    for _ in range(15):
+        await _advance_healthy(clock, spawned, 1)
+        rec = await engine.get_status()
+        if not rec.on_fallback and rec.active_source_id == "ard_0630":
+            assert rec.current_title in ("Ep One", "Ep Two")
+            return
+    raise AssertionError("Primary podcast source did not recover")
 
 
 async def test_three_source_fallback_cascade(tmp_path: Path) -> None:
@@ -431,10 +452,10 @@ async def test_three_source_fallback_cascade(tmp_path: Path) -> None:
             ),
         )
         gen = await _start_stream(engine)
-        clock.offset += 0.2
+        clock.offset += 0.45
         await _wait_source(engine, "br24_live")
         assert (await engine.get_status()).active_source_id == "br24_live"
-        clock.offset += 0.2
+        clock.offset += 0.45
         await _wait_source(engine, "br3_live")
         st = await engine.get_status()
         assert st.on_fallback is True and st.active_source_id == "br3_live"
@@ -487,12 +508,23 @@ def _assert_no_silent_ticks(proc: FakeProcess, offset: int) -> None:
 
 async def wait_playing(engine: StreamEngine) -> None:
     """Wait until stream engine reaches playing state with active PCM."""
-    max_steps = 30
+    max_steps = 150
     for _ in range(max_steps):
         if (await engine.get_status()).state == "playing":
             return
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.002)
     raise AssertionError("Engine did not reach playing state")
+
+
+async def _wait_written_growth(enc: FakeProcess, min_bytes: int) -> None:
+    """Poll until encoder stdin buffer grows by at least min_bytes."""
+    assert enc.stdin is not None
+    start = len(enc.stdin.written)
+    for _ in range(150):
+        if len(enc.stdin.written) - start >= min_bytes:
+            return
+        await asyncio.sleep(0.002)
+    raise AssertionError("Encoder stdin did not grow")
 
 
 async def test_source_switch_slow_incoming_has_no_silent_gap(
@@ -509,9 +541,9 @@ async def test_source_switch_slow_incoming_has_no_silent_gap(
         pre_len = len(spawned[0].stdin.written)  # type: ignore[union-attr]
         db.set_active_program_id(p2_id)
         await eng.on_program_changed()
-        await asyncio.sleep(0.04)
+        await _wait_written_growth(spawned[0], CHUNK_BYTES * 2)
         inputs[-1].push_pcm(PCM_BLOCK * 20)
-        await asyncio.sleep(0.04)
+        await _wait_written_growth(spawned[0], CHUNK_BYTES * 2)
         _assert_no_silent_ticks(spawned[0], pre_len)
         assert (await eng.get_status()).active_source_id == "br3_live"
         await _close_stream(eng, gen)
@@ -539,7 +571,9 @@ async def _setup_fade_policy_engine(
         tmp_path / "media", BERLIN_TZ, client, probe_fn=_probe_60s
     )
     opts = EngineOptions(
-        config=FAST_CFG,
+        config=EngineConfig(
+            tick_sec=0.05, watchdog_sec=0.4, idle_shutdown_sec=0.015
+        ),
         subprocess_factory=factory,  # type: ignore[arg-type]
         now_fn=clock.get_now,
         mono_fn=clock.get_mono,
@@ -570,10 +604,8 @@ async def _run_fade_transitions(
 ) -> None:
     """Trigger same-source song skip, cross-source switch, and podcast cut."""
     await eng.skip_song()
-    await asyncio.sleep(0)
     db.set_active_program_id(rad_id)
     await eng.on_program_changed()
-    await asyncio.sleep(0)
     db.set_active_program_id(pod_id)
     await eng.on_program_changed()
 
@@ -657,7 +689,8 @@ async def test_output_encoder_preroll_seeding_and_clear() -> None:
     )
     assert enc_procs[0].stdout is not None
     enc_procs[0].stdout.feed_data(payload)
-    await asyncio.sleep(0.02)
+    for _ in range(4):
+        await asyncio.sleep(0)
     joined = _drain_bytes(enc.register_client())
     assert joined.startswith(b"\xff\xfb") and len(joined) <= PREROLL_MAX_BYTES
     enc.clear_preroll()
@@ -679,7 +712,7 @@ async def test_stream_engine_prewarm_and_idle_shutdown(
         )
         await eng.prewarm()
         assert len(spawned) >= 1
-        await asyncio.sleep(FAST_CFG.idle_shutdown_sec + 0.06)
+        await _wait_dormant(eng)
         snap = await eng.get_status()
         assert snap.state == "dormant"
         await eng.shutdown()
@@ -697,10 +730,10 @@ def _raise_busy(calls: list[str], tag: str) -> Callable[..., None]:
 
 async def _wait_until(pred: Callable[[], bool]) -> None:
     """Poll predicate until true inside test timeout."""
-    for _ in range(PROBE_WAIT_TRIES):
+    for _ in range(150):
         if pred():
             return
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.002)
 
 
 def _patch_sqlite_busy(
@@ -711,6 +744,32 @@ def _patch_sqlite_busy(
     monkeypatch.setattr(
         db.history, "increment_music", _raise_busy(calls, "history")
     )
+
+
+def _make_watchdog_free_engine(
+    tmp_path: Path,
+    client: httpx.AsyncClient,
+    factory: object,
+    clock: _Clock,
+) -> tuple[Database, StreamEngine]:
+    """Build StreamEngine with high watchdog for teardown clock jumps."""
+    db = Database(tmp_path / "radio.db")
+    media_dir = tmp_path / "media"
+    media_dir.mkdir(exist_ok=True)
+    resolver = SourceResolver(media_dir, BERLIN_TZ, client, probe_fn=_probe_60s)
+    cfg = EngineConfig(
+        tick_sec=0.005, watchdog_sec=200.0, idle_shutdown_sec=0.015
+    )
+    opts = EngineOptions(
+        cfg,
+        factory,
+        clock.get_now,
+        clock.get_mono,  # type: ignore[arg-type]
+    )
+    deps = EngineDeps(
+        db, resolver, BERLIN_TZ, "Europe/Berlin", "http://x/s", opts
+    )
+    return db, StreamEngine(deps)
 
 
 async def test_probe_sqlite_error_does_not_leak_worker_on_teardown(
@@ -724,7 +783,7 @@ async def test_probe_sqlite_error_does_not_leak_worker_on_teardown(
     _seed_nas(tmp_path, ["song.mp3"])
     tr = httpx.MockTransport(lambda _r: httpx.Response(200, text=RSS_EMPTY))
     async with httpx.AsyncClient(transport=tr) as client:
-        db, eng = _make_engine(
+        db, eng = _make_watchdog_free_engine(
             tmp_path, client, _make_pcm_factory(spawned), clock
         )
         _patch_sqlite_busy(monkeypatch, db, calls)
@@ -762,7 +821,8 @@ async def _feed_preroll(
     sync_encoder_preroll("playing", True, enc)
     assert proc.stdout is not None
     proc.stdout.feed_data(payload)
-    await asyncio.sleep(0.02)
+    for _ in range(4):
+        await asyncio.sleep(0)
 
 
 async def test_sync_encoder_preroll_clears_on_crossfade_and_error() -> None:

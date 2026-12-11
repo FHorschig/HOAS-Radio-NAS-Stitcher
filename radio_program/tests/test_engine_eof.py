@@ -115,6 +115,12 @@ def _set_default_sources(
     db.update_program(prog.id, upd)
 
 
+async def _yield_turns(turns: int = 4) -> None:
+    """Yield control across event-loop turns without wall-clock sleep."""
+    for _ in range(turns):
+        await asyncio.sleep(0)
+
+
 async def _run_fade_edge_sequence(
     db: Database, mixer: PcmMixer, ctrl: PlaybackController
 ) -> None:
@@ -131,12 +137,12 @@ async def _run_fade_edge_sequence(
     p3 = db.create_program(ProgramCreate(name="Pod", source_ids=["ard_0630"]))
     await ctrl.switch_to_planned(p1, crossfade=True)
     await ctrl.switch_to_planned(p2, crossfade=True)
-    await asyncio.sleep(0.02)
+    await _yield_turns()
     await ctrl.switch_to_planned(p3, crossfade=True)
-    await asyncio.sleep(0.02)
+    await _yield_turns()
     await mixer.clear()
     await ctrl.switch_to_planned(p1, crossfade=True)
-    await asyncio.sleep(0.02)
+    await _yield_turns()
 
 
 async def test_engine_fade_policy_edge_cases_and_zero_fade_pcm(
@@ -206,15 +212,15 @@ async def _drive_slow_nas_after_podcast(
     await wait_playing(eng)
     while len(inputs) < EXPECTED_INPUTS:
         clock.advance(FAST_CFG.tick_sec)
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(FAST_CFG.tick_sec)
     for _ in range(3):
         clock.advance(FAST_CFG.tick_sec)
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(FAST_CFG.tick_sec)
     inputs[1].push_pcm(_pcm(SAMPLE_NAS, 10))
     nas_chunk = _pcm(SAMPLE_NAS)
     while nas_chunk not in _stdin_written(encoders[0]):
         clock.advance(FAST_CFG.tick_sec)
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(FAST_CFG.tick_sec)
     return _extract_chunks(_stdin_written(encoders[0]))
 
 
@@ -342,7 +348,7 @@ async def _step_and_wait_playing(eng: StreamEngine, clock: FrozenClock) -> None:
     assert await anext(gen) == b"ID3_FAKE_MP3"
     for _ in range(4):
         clock.advance(FAST_CFG.tick_sec)
-        await asyncio.sleep(0.015)
+        await asyncio.sleep(FAST_CFG.tick_sec)
     await wait_playing(eng)
     await gen.aclose()
     await eng.shutdown()
@@ -381,7 +387,7 @@ async def _start_zero_fade_eof_track(
     await ctrl.switch_to_planned(db.get_active_program(), crossfade=False)
     assert ctrl.active is not None
     while not ctrl.active.worker.eof:
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0)
 
 
 async def _verify_l2_drain(

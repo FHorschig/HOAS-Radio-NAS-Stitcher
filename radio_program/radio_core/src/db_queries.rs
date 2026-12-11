@@ -47,9 +47,20 @@ pub fn is_constraint_err(err: &rusqlite::Error) -> bool {
     )
 }
 
+pub(crate) fn sync_pragma_for(env_val: Option<&std::ffi::OsStr>, force_off: bool) -> &'static str {
+    if force_off || env_val == Some(std::ffi::OsStr::new("1")) {
+        "PRAGMA synchronous=OFF;"
+    } else {
+        "PRAGMA synchronous=NORMAL;"
+    }
+}
+
 pub fn open_connection(path: &Path) -> Result<Connection, CoreError> {
     let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+    let sync_pragma = sync_pragma_for(std::env::var_os("RADIO_DB_SYNC_OFF").as_deref(), cfg!(test));
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; {sync_pragma}"
+    ))?;
     Ok(conn)
 }
 
@@ -612,9 +623,8 @@ fn lookup_active_program_crossfade_ms(conn: &Connection) -> Result<Option<i32>, 
     Ok(fallback_ms)
 }
 
-pub fn backfill_fade_settings(conn: &mut Connection) -> Result<(), CoreError> {
-    let tx = conn.transaction()?;
-    tx.execute(
+pub fn backfill_fade_settings_in_tx(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute(
         "UPDATE programs \
          SET crossfade_ms = CASE \
              WHEN crossfade_ms < 0 THEN 0 \
@@ -624,29 +634,28 @@ pub fn backfill_fade_settings(conn: &mut Connection) -> Result<(), CoreError> {
          WHERE crossfade_ms < 0 OR crossfade_ms > ?1",
         params![MAX_CROSSFADE_MS],
     )?;
-    let existing_keys: i64 = tx.query_row(
+    let existing_keys: i64 = conn.query_row(
         "SELECT COUNT(*) FROM settings \
          WHERE key IN ('crossfade_ms', 'same_source_crossfade_ms')",
         [],
         |r| r.get(0),
     )?;
     let seed_ms = if existing_keys < 2 {
-        lookup_active_program_crossfade_ms(&tx)?
+        lookup_active_program_crossfade_ms(conn)?
     } else {
         None
     };
     if let Some(raw_ms) = seed_ms {
         let clamped = raw_ms.clamp(0, MAX_CROSSFADE_MS).to_string();
-        tx.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES ('crossfade_ms', ?1)",
             params![clamped],
         )?;
-        tx.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO settings (key, value) \
              VALUES ('same_source_crossfade_ms', ?1)",
             params![clamped],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }

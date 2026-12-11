@@ -197,30 +197,25 @@ fn song_vote_columns(conn: &Connection) -> Result<HashSet<String>, CoreError> {
     Ok(cols)
 }
 
-fn ensure_global_vote_columns(
-    conn: &mut Connection,
-    cols: &HashSet<String>,
-) -> Result<(), CoreError> {
-    let tx = conn.transaction()?;
+fn ensure_global_vote_columns(conn: &Connection, cols: &HashSet<String>) -> Result<(), CoreError> {
     if !cols.contains("like_count") {
-        tx.execute(
+        conn.execute(
             "ALTER TABLE song_votes ADD COLUMN like_count INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
     if !cols.contains("hotness") {
-        tx.execute(
+        conn.execute(
             "ALTER TABLE song_votes ADD COLUMN hotness REAL NOT NULL DEFAULT 0.0",
             [],
         )?;
     }
     if !cols.contains("hotness_updated_at") {
-        tx.execute(
+        conn.execute(
             "ALTER TABLE song_votes ADD COLUMN hotness_updated_at TEXT",
             [],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -259,13 +254,12 @@ fn collapse_legacy_group(
     (file_path, source_id, 0, 0, 0.0, None, updated_at)
 }
 
-pub fn migrate_song_votes_global(conn: &mut Connection) -> Result<(), CoreError> {
+pub fn migrate_song_votes_global_in_tx(conn: &Connection) -> Result<(), CoreError> {
     let cols = song_vote_columns(conn)?;
     if !cols.contains("program_id") {
         return ensure_global_vote_columns(conn, &cols);
     }
-    let tx = conn.transaction()?;
-    tx.execute_batch(
+    conn.execute_batch(
         "DROP TABLE IF EXISTS song_votes_new; \
          CREATE TABLE song_votes_new ( \
              file_path          TEXT PRIMARY KEY, \
@@ -280,7 +274,7 @@ pub fn migrate_song_votes_global(conn: &mut Connection) -> Result<(), CoreError>
     let mut grouped: HashMap<String, Vec<LegacyVoteRow>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     {
-        let mut stmt = tx.prepare(
+        let mut stmt = conn.prepare(
             "SELECT file_path, source_id, vote, updated_at \
              FROM song_votes ORDER BY updated_at DESC, program_id ASC",
         )?;
@@ -301,7 +295,7 @@ pub fn migrate_song_votes_global(conn: &mut Connection) -> Result<(), CoreError>
         }
     }
     {
-        let mut ins = tx.prepare(
+        let mut ins = conn.prepare(
             "INSERT INTO song_votes_new \
              (file_path, source_id, vote, like_count, hotness, hotness_updated_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -313,8 +307,7 @@ pub fn migrate_song_votes_global(conn: &mut Connection) -> Result<(), CoreError>
             }
         }
     }
-    tx.execute_batch("DROP TABLE song_votes; ALTER TABLE song_votes_new RENAME TO song_votes;")?;
-    tx.commit()?;
+    conn.execute_batch("DROP TABLE song_votes; ALTER TABLE song_votes_new RENAME TO song_votes;")?;
     Ok(())
 }
 

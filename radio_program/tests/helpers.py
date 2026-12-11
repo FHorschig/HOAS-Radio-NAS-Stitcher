@@ -1,11 +1,18 @@
 import asyncio
+import sqlite3
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from app.config import AppConfig
 from app.db import Database
 from app.models import ProgramSlot, ProgramSlotInput, ProgramUpdate, Source
+
+_T = TypeVar("_T")
 
 HTTP_OK = 200
 HTTP_CREATED = 201
@@ -191,3 +198,31 @@ class FakeProcess:
         out = await self.stdout.read()
         err = await self.stderr.read()
         return out, err
+
+
+def spy_sqlite_opens(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Wrap sqlite3.connect to count connection opens while delegating."""
+    opens: list[int] = []
+    real_connect = sqlite3.connect
+
+    def _counted(
+        database: str | Path, check_same_thread: bool = True
+    ) -> sqlite3.Connection:
+        opens.append(1)
+        return real_connect(database, check_same_thread=check_same_thread)
+
+    monkeypatch.setattr(sqlite3, "connect", _counted)
+    return opens
+
+
+def spy_db_reads(monkeypatch: pytest.MonkeyPatch, db: Database) -> list[int]:
+    """Wrap Database._read to count SQLite read transactions."""
+    reads: list[int] = []
+    orig_read = db._read  # pylint: disable=protected-access
+
+    def _counted(fn: Callable[[sqlite3.Connection], _T]) -> _T:
+        reads.append(1)
+        return orig_read(fn)
+
+    monkeypatch.setattr(db, "_read", _counted)
+    return reads

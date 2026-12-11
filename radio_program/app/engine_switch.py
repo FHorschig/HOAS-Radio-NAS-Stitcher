@@ -1,6 +1,7 @@
 import logging
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime
 
 from app import engine_actions
 from app.engine_actions import ControllerDeps
@@ -152,6 +153,7 @@ async def check_schedule_due(
     runtime: EngineRuntime,
     program: ProgramDetail,
     active: ActivePlayback,
+    now: datetime,
 ) -> bool:
     """Check whether active slot or Radio Content window requires switch."""
     rows = await deps.db.run(deps.db.list_sources)
@@ -159,7 +161,7 @@ async def check_schedule_due(
     return needs_schedule_switch(
         active,
         program,
-        deps.clocks.now_fn(),
+        now,
         runtime.skipped_for(program.id),
         ctx,
     )

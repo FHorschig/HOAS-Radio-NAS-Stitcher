@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 from array import array
 from pathlib import Path
 
@@ -29,7 +28,14 @@ from app.pcm import (
     mix_ramp_down,
 )
 from app.sources import SourceResolver
-from tests.helpers import BERLIN_TZ, FakeProcess, berlin_dt, make_source
+from tests.helpers import (
+    BERLIN_TZ,
+    FakeProcess,
+    berlin_dt,
+    make_source,
+    spy_db_reads,
+    spy_sqlite_opens,
+)
 
 SAMPLE_OLD = 1000
 SAMPLE_NEW = 2000
@@ -46,12 +52,24 @@ def _pcm(val: int, size: int = CHUNK_BYTES) -> bytes:
     return array("h", [val] * (size // 2)).tobytes()
 
 
+async def _wait_buffered(worker: InputWorker, min_bytes: int) -> None:
+    """Yield event loop turns until worker buffered min_bytes or EOF."""
+    while worker.buffered_bytes < min_bytes and not worker.eof:
+        await asyncio.sleep(0)
+
+
+async def _wait_eof(worker: InputWorker) -> None:
+    """Yield event loop turns until worker reaches EOF."""
+    while not worker.eof:
+        await asyncio.sleep(0)
+
+
 async def _eof_worker(chunks: list[bytes], exit_code: int = 0) -> InputWorker:
     """Create a non-live InputWorker pre-filled to EOF."""
     worker = InputWorker(
         FakeProcess(chunks=chunks, exit_code=exit_code), is_live=False
     )
-    await asyncio.sleep(0.01)
+    await _wait_eof(worker)
     return worker
 
 
@@ -73,19 +91,6 @@ async def _make_deps(tmp_path: Path) -> ControllerDeps:
         EngineConfig(),
         clocks,
     )
-
-
-def _spy_opens(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-    """Patch sqlite3.connect and return list capturing open calls."""
-    opens: list[object] = []
-    orig_connect = sqlite3.connect
-
-    def spy_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
-        opens.append(args)
-        return orig_connect(*args, **kwargs)
-
-    monkeypatch.setattr(sqlite3, "connect", spy_connect)
-    return opens
 
 
 async def test_eof_ready_for_switch_preroll_and_dirty_eof() -> None:
@@ -132,7 +137,7 @@ async def test_is_eof_ready_uses_same_source_or_zero_for_podcast(
 async def test_m3_is_eof_ready_zero_sqlite_opens_and_live_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Warm is_eof_ready opens 0 SQLite DBs and sees live fade updates."""
+    """Warm is_eof_ready runs 0 SQLite queries and sees live fade updates."""
     deps = await _make_deps(tmp_path)
     deps.db.set_fade_settings(
         FadeSettingsPayload(crossfade_ms=1000, same_source_crossfade_ms=500)
@@ -145,8 +150,9 @@ async def test_m3_is_eof_ready_zero_sqlite_opens_and_live_update(
         0.0,
     )
     assert await is_eof_ready(deps, active)
-    opens = _spy_opens(monkeypatch)
-    assert await is_eof_ready(deps, active) and not opens
+    opens = spy_sqlite_opens(monkeypatch)
+    reads = spy_db_reads(monkeypatch, deps.db)
+    assert await is_eof_ready(deps, active) and not opens and not reads
     deps.db.set_fade_settings(
         FadeSettingsPayload(crossfade_ms=1000, same_source_crossfade_ms=0)
     )
@@ -163,7 +169,7 @@ async def test_h2_eof_zero_fade_slow_incoming_preserves_full_tail() -> None:
     new_w = InputWorker(new_proc, is_live=True)
     mixer.begin_crossfade(old_w, 0, preserve_eof_tail=True)
     new_proc.push_pcm(_pcm(SAMPLE_NEW) * 4)
-    await asyncio.sleep(0.01)
+    await _wait_buffered(new_w, CHUNK_BYTES * 4)
     ticks = [mixer.next_tick(new_w) for _ in range(5)]
     assert ticks[:3] == [_pcm(SAMPLE_OLD)] * 3
     assert ticks[3][:half] == _pcm(SAMPLE_OLD, half)
@@ -217,17 +223,17 @@ async def test_m5_http_min_ready_bytes_and_short_eof_clip() -> None:
     http_w = await spawn_worker(_factory, plan, lambda: 100.0)
     assert http_w.status.min_ready_bytes == HTTP_MIN_READY_BYTES
     http_proc.push_pcm(_pcm(SAMPLE_NEW) * 2)
-    await asyncio.sleep(0.01)
+    await _wait_buffered(http_w, CHUNK_BYTES * 2)
     assert not http_w.ready_for_tick()
     http_proc.push_pcm(_pcm(SAMPLE_NEW) * 3)
-    await asyncio.sleep(0.01)
+    await _wait_buffered(http_w, HTTP_MIN_READY_BYTES)
     assert http_w.ready_for_tick()
     short_w = InputWorker(
         FakeProcess(chunks=[_pcm(SAMPLE_NEW)]),
         is_live=False,
         min_ready_bytes=HTTP_MIN_READY_BYTES,
     )
-    await asyncio.sleep(0.01)
+    await _wait_eof(short_w)
     assert short_w.ready_for_tick()
     await asyncio.gather(http_w.stop(), short_w.stop())
 

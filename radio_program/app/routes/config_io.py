@@ -37,6 +37,7 @@ def _export_sync(
 ) -> str:
     """Export portable config or sources-only JSON under exclusive gate."""
     with db.io_gate.exclusive():
+        db.pool.close()
         return _run_export_core(str(db.db_path), program_id, scope)
 
 
@@ -63,6 +64,7 @@ def _run_import_core(db_path: str, text: str) -> ConfigImportResponse:
 def _import_sync(db: Database, text: str) -> ConfigImportResponse:
     """Import portable config JSON and unconditionally invalidate DB cache."""
     with db.io_gate.exclusive():
+        db.pool.close()
         try:
             return _run_import_core(str(db.db_path), text)
         finally:

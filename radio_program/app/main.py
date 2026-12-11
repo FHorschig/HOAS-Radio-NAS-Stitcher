@@ -186,10 +186,11 @@ def _warm_podcast_caches(services: AppServices) -> None:
 
 
 async def _shutdown_services(services: AppServices) -> None:
-    """Shut down StreamEngine, resolver cache, and CastManager cleanly."""
+    """Shut down engine, resolver, cast manager, and SQLite pool."""
     await services.engine.shutdown()
     await services.resolver.shutdown()
     await services.cast_manager.shutdown()
+    services.db.pool.close()
 
 
 def _prepare_servers(services: AppServices) -> list[uvicorn.Server]:

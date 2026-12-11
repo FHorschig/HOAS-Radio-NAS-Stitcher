@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -185,6 +186,18 @@ async def test_nas_cache_hit_bypass_and_stale_refresh(tmp_path: Path) -> None:
         await _verify_stale_refresh(res, tmp_path, clock)
 
 
+async def _wait_equal(
+    fn: Callable[[], Awaitable[list[str]]],
+    expected: list[str],
+) -> None:
+    """Poll async list getter briefly until background refresh completes."""
+    for _ in range(150):
+        if await fn() == expected:
+            return
+        await asyncio.sleep(0.002)
+    raise AssertionError(f"Timed out waiting for {expected}")
+
+
 async def _verify_stale_refresh(
     res: SourceResolver,
     tmp_path: Path,
@@ -194,8 +207,9 @@ async def _verify_stale_refresh(
     (tmp_path / "c.mp3").write_bytes(b"3")
     clock[0] += CACHE_ADVANCE_SEC
     assert await res.list_nas_files("") == ["a.mp3", "b.mp3"]
-    await asyncio.sleep(0.05)
-    assert await res.list_nas_files("") == ["a.mp3", "b.mp3", "c.mp3"]
+    await _wait_equal(
+        lambda: res.list_nas_files(""), ["a.mp3", "b.mp3", "c.mp3"]
+    )
 
 
 async def test_nas_cache_warmup_dedup_and_shutdown(tmp_path: Path) -> None:
@@ -225,8 +239,7 @@ async def test_nas_folders_cache_and_stale_refresh(tmp_path: Path) -> None:
         assert await res.list_folders() == ["", "rock"]
         clock[0] += CACHE_ADVANCE_SEC
         assert await res.list_folders() == ["", "rock"]
-        await asyncio.sleep(0.05)
-        assert await res.list_folders() == ["", "jazz", "rock"]
+        await _wait_equal(res.list_folders, ["", "jazz", "rock"])
         await res.shutdown()
 
 

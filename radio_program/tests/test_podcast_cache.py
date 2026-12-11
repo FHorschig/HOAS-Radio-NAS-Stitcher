@@ -246,7 +246,7 @@ async def _poll_precache_done(
         res = (await api_client.get(f"/api/contents/{cid}/precache")).json()
         if res["status"] in {"done", "error"}:
             return dict(res)
-        await asyncio.sleep(0.005)
+        await asyncio.sleep(0.001)
     raise AssertionError("Precache job did not finish")
 
 
@@ -660,7 +660,8 @@ async def _run_locked_delete_race(
     await started.wait()
     key = PodcastCacheKey(source_id=parent.id, episode_guid="ep-today")
     del_task = asyncio.create_task(mgr.delete_selected([key]))
-    await asyncio.sleep(0.01)
+    for _ in range(4):
+        await asyncio.sleep(0)
     assert not del_task.done()
     gate.set()
     sync_res, del_res = await asyncio.gather(sync_task, del_task)

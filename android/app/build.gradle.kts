@@ -12,8 +12,8 @@ android {
         applicationId = "com.fhorschig.radioprogram"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "1.7.1"
+        versionCode = 28
+        versionName = "1.7.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -54,6 +54,7 @@ android {
                 .resolve("../radio_program/radio_core/target/release")
                 .canonicalPath
             it.systemProperty("jna.library.path", hostLibDir)
+            it.environment("RADIO_DB_SYNC_OFF", "1")
         }
     }
 }

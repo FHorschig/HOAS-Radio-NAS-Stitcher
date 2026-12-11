@@ -33,7 +33,14 @@ from app.models_api import FadeSettingsPayload, VoteRequest
 from app.pcm import CHUNK_BYTES
 from app.sources import SourceResolver
 from app.sources_media import ProbeResult
-from tests.helpers import BERLIN_TZ, HTTP_BAD_REQUEST, FakeProcess, berlin_dt
+from tests.helpers import (
+    BERLIN_TZ,
+    HTTP_BAD_REQUEST,
+    FakeProcess,
+    berlin_dt,
+    spy_db_reads,
+    spy_sqlite_opens,
+)
 
 EXPECTED_SEED_SOURCES = 6
 EXPECTED_TWO = 2
@@ -256,19 +263,6 @@ def _read_program_crossfade(db_path: Path, program_id: str) -> int:
     return int(row[0])
 
 
-def _spy_sqlite_opens(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """Wrap sqlite3.connect to count connection opens while delegating."""
-    opens: list[int] = []
-    real_connect = sqlite3.connect
-
-    def _counted(database: str | Path) -> sqlite3.Connection:
-        opens.append(1)
-        return real_connect(database)
-
-    monkeypatch.setattr(sqlite3, "connect", _counted)
-    return opens
-
-
 def _assert_invalid_fade(value: int) -> None:
     """Assert FadeSettingsPayload, ProgramCreate, ProgramUpdate reject value."""
     with pytest.raises(ValidationError):
@@ -315,21 +309,22 @@ def test_cache_cold_opens_and_steady_state_zero_opens(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cold reads open SQLite once; warm steady-state reads open 0 times."""
+    """Cold reads query SQLite once; warm reads make 0 DB calls or opens."""
     db = Database(tmp_path / "radio.db")
     child = db.create_source(
         SourcePayload(name="Morning", parent_source_id="br3_live")
     )
     db.cache.invalidate()
-    opens = _spy_sqlite_opens(monkeypatch)
+    opens = spy_sqlite_opens(monkeypatch)
+    reads = spy_db_reads(monkeypatch, db)
     assert db.get_active_program().id == db_schema.DEFAULT_PROGRAM_ID
-    assert len(opens) == 1
+    assert len(reads) == 1
     assert len(db.list_sources()) == EXPECTED_SEED_SOURCES + 1
     assert db.get_fade_settings().crossfade_ms == FADE_DEFAULT
-    assert db.get_language() == "de" and len(opens) == EXPECTED_FOUR
-    opens.clear()
+    assert db.get_language() == "de" and len(reads) == EXPECTED_FOUR
+    reads.clear()
     _exercise_warm_reads(db, child.id)
-    assert not opens
+    assert not reads and not opens
 
 
 def _seed_nested_cache_models(db: Database) -> tuple[str, str]:
@@ -410,11 +405,12 @@ def test_cache_deep_copy_mutation_isolation(
     db.get_active_program()
     db.list_sources()
     db.get_fade_settings()
-    opens = _spy_sqlite_opens(monkeypatch)
+    opens = spy_sqlite_opens(monkeypatch)
+    reads = spy_db_reads(monkeypatch, db)
     _mutate_program_and_sources(db)
     _mutate_content_and_fade(db, r_id, f_id)
     _assert_nested_cache_intact(db, r_id, f_id)
-    assert not opens
+    assert not opens and not reads
 
 
 def test_cache_invalidates_on_settings_and_manual(tmp_path: Path) -> None:
@@ -582,7 +578,7 @@ async def test_controller_step_hot_path_zero_sqlite_opens(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Steady-state PlaybackController.step() ticks make 0 SQLite opens."""
+    """Steady-state PlaybackController.step() ticks make 0 SQLite queries."""
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _r: httpx.Response(200))
     ) as http_client:
@@ -592,11 +588,12 @@ async def test_controller_step_hot_path_zero_sqlite_opens(
         while not ctrl.active.worker.eof:
             await asyncio.sleep(0)
         await ctrl.step()
-        opens = _spy_sqlite_opens(monkeypatch)
+        opens = spy_sqlite_opens(monkeypatch)
+        reads = spy_db_reads(monkeypatch, db)
         for _ in range(CONTROLLER_STEP_TICKS):
             await ctrl.step()
         assert ctrl.state == "playing" and ctrl.active.worker.eof
-        assert not opens
+        assert not opens and not reads
         await ctrl.teardown(clean_eof=False)
 
 
@@ -815,8 +812,10 @@ def _install_reader_sql_pause(
             at_mid.set()
             writer_done.wait(timeout=SYNC_TIMEOUT)
 
-    def _wrapped(database: str | Path) -> sqlite3.Connection:
-        conn = real_connect(database)
+    def _wrapped(
+        database: str | Path, check_same_thread: bool = True
+    ) -> sqlite3.Connection:
+        conn = real_connect(database, check_same_thread=check_same_thread)
         if threading.current_thread().name == READER_THREAD_NAME:
             conn.set_trace_callback(_trace)
         return conn

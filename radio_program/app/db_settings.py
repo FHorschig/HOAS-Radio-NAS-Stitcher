@@ -150,6 +150,10 @@ def _seed_missing_fade_settings(conn: sqlite3.Connection) -> None:
 
 def backfill_fade_settings(conn: sqlite3.Connection) -> None:
     """Clamp legacy program crossfades and backfill missing fade settings."""
+    if conn.in_transaction:
+        _clamp_program_crossfade(conn)
+        _seed_missing_fade_settings(conn)
+        return
     with conn:
         _clamp_program_crossfade(conn)
         _seed_missing_fade_settings(conn)

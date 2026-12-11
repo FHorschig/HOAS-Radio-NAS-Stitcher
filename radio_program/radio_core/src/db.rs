@@ -1,18 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use uuid::Uuid;
 
 use crate::db_history;
 use crate::db_podcast_cache;
 use crate::db_queries::{
-    backfill_fade_settings, backfill_program_sources, backfill_seed_urls, ensure_sources_exist,
-    fetch_program_detail_conn, fetch_program_sources, fetch_source_conn, is_constraint_err,
-    migrate_slot_repeat_until, migrate_source_content_columns, normalize_program_sources,
-    open_connection, replace_program_sources, resolve_and_validate_source_input, row_to_source,
-    seed_if_empty, utc_now_iso, validate_slot_input, SOURCE_SELECT_SQL,
+    backfill_fade_settings_in_tx, backfill_program_sources, backfill_seed_urls,
+    ensure_sources_exist, fetch_program_detail_conn, fetch_program_sources, fetch_source_conn,
+    is_constraint_err, migrate_slot_repeat_until, migrate_source_content_columns,
+    normalize_program_sources, open_connection, replace_program_sources,
+    resolve_and_validate_source_input, row_to_source, seed_if_empty, utc_now_iso,
+    validate_slot_input, SOURCE_SELECT_SQL,
 };
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
@@ -27,51 +28,70 @@ pub const MAX_CROSSFADE_MS: i32 = 5000;
 
 #[derive(uniffi::Object)]
 pub struct RadioDb {
-    path: PathBuf,
-    lock: Mutex<()>,
+    conn: Mutex<Connection>,
+}
+
+fn init_schema_conn(conn: &mut Connection) -> Result<(), CoreError> {
+    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA_SQL)?;
+    migrate_source_content_columns(&tx)?;
+    migrate_slot_repeat_until(&tx)?;
+    db_history::migrate_song_votes_global_in_tx(&tx)?;
+    let now = utc_now_iso();
+    seed_if_empty(&tx, &now)?;
+    backfill_seed_urls(&tx, &now)?;
+    backfill_program_sources(&tx)?;
+    backfill_fade_settings_in_tx(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn get_setting_conn(
+    conn: &Connection,
+    key: &str,
+    default_value: &str,
+) -> Result<String, CoreError> {
+    let val: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(val.unwrap_or_else(|| default_value.to_string()))
+}
+
+fn read_fade_ms_conn(conn: &Connection, key: &str) -> Result<i32, CoreError> {
+    let raw = get_setting_conn(conn, key, &DEFAULT_CROSSFADE_MS.to_string())?;
+    Ok(raw
+        .trim()
+        .parse::<i32>()
+        .unwrap_or(DEFAULT_CROSSFADE_MS)
+        .clamp(0, MAX_CROSSFADE_MS))
 }
 
 impl RadioDb {
     pub fn open_internal(db_path: &str) -> Result<Self, CoreError> {
         let path = PathBuf::from(db_path);
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|e| CoreError::Db {
-                    detail: e.to_string(),
-                })?;
+        if db_path != ":memory:" {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(|e| CoreError::Db {
+                        detail: e.to_string(),
+                    })?;
+                }
             }
         }
-        let db = Self {
-            path,
-            lock: Mutex::new(()),
-        };
-        db.init_schema()?;
-        Ok(db)
+        let mut conn = open_connection(&path)?;
+        init_schema_conn(&mut conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
-    fn init_schema(&self) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL;")?;
-        conn.execute_batch(SCHEMA_SQL)?;
-        migrate_source_content_columns(&conn)?;
-        migrate_slot_repeat_until(&conn)?;
-        db_history::migrate_song_votes_global(&mut conn)?;
-        let now = utc_now_iso();
-        seed_if_empty(&conn, &now)?;
-        backfill_seed_urls(&conn, &now)?;
-        backfill_program_sources(&conn)?;
-        backfill_fade_settings(&mut conn)?;
-        Ok(())
-    }
-
-    fn read_fade_ms(&self, key: &str) -> Result<i32, CoreError> {
-        let raw = self.get_setting(key.into(), DEFAULT_CROSSFADE_MS.to_string())?;
-        Ok(raw
-            .trim()
-            .parse::<i32>()
-            .unwrap_or(DEFAULT_CROSSFADE_MS)
-            .clamp(0, MAX_CROSSFADE_MS))
+    fn lock_conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -93,20 +113,14 @@ impl RadioDb {
     }
 
     pub fn get_setting(&self, key: String, default_value: String) -> Result<String, CoreError> {
-        let conn = open_connection(&self.path)?;
-        let val: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = ?1",
-                params![key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(val.unwrap_or(default_value))
+        let conn = self.lock_conn();
+        get_setting_conn(&conn, &key, &default_value)
     }
 
     pub fn get_fade_settings(&self) -> Result<FadeSettings, CoreError> {
-        let crossfade_ms = self.read_fade_ms("crossfade_ms")?;
-        let same_source_crossfade_ms = self.read_fade_ms("same_source_crossfade_ms")?;
+        let conn = self.lock_conn();
+        let crossfade_ms = read_fade_ms_conn(&conn, "crossfade_ms")?;
+        let same_source_crossfade_ms = read_fade_ms_conn(&conn, "same_source_crossfade_ms")?;
         Ok(FadeSettings {
             crossfade_ms,
             same_source_crossfade_ms,
@@ -122,8 +136,7 @@ impl RadioDb {
                 "fade duration must be in 0..=5000",
             ));
         }
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('crossfade_ms', ?1)",
@@ -138,13 +151,13 @@ impl RadioDb {
     }
 
     pub fn get_auto_delete_played_episodes(&self) -> Result<bool, CoreError> {
-        let val = self.get_setting("auto_delete_played_episodes".into(), "0".into())?;
+        let conn = self.lock_conn();
+        let val = get_setting_conn(&conn, "auto_delete_played_episodes", "0")?;
         Ok(val == "1" || val.eq_ignore_ascii_case("true"))
     }
 
     pub fn set_auto_delete_played_episodes(&self, enabled: bool) -> Result<bool, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) \
              VALUES ('auto_delete_played_episodes', ?1)",
@@ -154,14 +167,14 @@ impl RadioDb {
     }
 
     pub fn get_language(&self) -> Result<String, CoreError> {
-        let val = self.get_setting("language".into(), "de".into())?;
+        let conn = self.lock_conn();
+        let val = get_setting_conn(&conn, "language", "de")?;
         Ok(if val == "en" { "en" } else { "de" }.to_string())
     }
 
     pub fn set_language(&self, language: String) -> Result<String, CoreError> {
         let lang = if language == "en" { "en" } else { "de" }.to_string();
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('language', ?1)",
             params![lang],
@@ -170,12 +183,12 @@ impl RadioDb {
     }
 
     pub fn get_active_program_id(&self) -> Result<String, CoreError> {
-        self.get_setting("active_program_id".into(), DEFAULT_PROGRAM_ID.into())
+        let conn = self.lock_conn();
+        get_setting_conn(&conn, "active_program_id", DEFAULT_PROGRAM_ID)
     }
 
     pub fn set_active_program_id(&self, program_id: String) -> Result<ProgramDetail, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let detail = fetch_program_detail_conn(&conn, &program_id)?
             .ok_or_else(|| CoreError::not_found("program_not_found", &program_id))?;
         conn.execute(
@@ -186,7 +199,7 @@ impl RadioDb {
     }
 
     pub fn list_sources(&self) -> Result<Vec<Source>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let sql = format!(
             "{SOURCE_SELECT_SQL} ORDER BY (s.parent_source_id IS NOT NULL) ASC, \
              s.created_at ASC, s.name ASC"
@@ -201,7 +214,7 @@ impl RadioDb {
     }
 
     pub fn list_root_sources(&self) -> Result<Vec<Source>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let sql = format!(
             "{SOURCE_SELECT_SQL} WHERE s.parent_source_id IS NULL \
              ORDER BY s.created_at ASC, s.name ASC"
@@ -219,7 +232,7 @@ impl RadioDb {
         &self,
         parent_source_id: Option<String>,
     ) -> Result<Vec<Source>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let mut out = Vec::new();
         if let Some(pid) = parent_source_id {
             let sql = format!(
@@ -246,13 +259,12 @@ impl RadioDb {
     }
 
     pub fn get_source(&self, source_id: String) -> Result<Option<Source>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         fetch_source_conn(&conn, &source_id)
     }
 
     pub fn create_source(&self, input: SourceInput) -> Result<Source, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let norm = resolve_and_validate_source_input(&conn, &input, None)?;
         let id = Uuid::new_v4().to_string();
         let now = utc_now_iso();
@@ -284,8 +296,7 @@ impl RadioDb {
         source_id: String,
         input: SourceInput,
     ) -> Result<Source, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let norm = resolve_and_validate_source_input(&conn, &input, Some(&source_id))?;
         let now = utc_now_iso();
         let changed = conn.execute(
@@ -314,8 +325,7 @@ impl RadioDb {
     }
 
     pub fn delete_source(&self, source_id: String) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let changed = match conn.execute("DELETE FROM sources WHERE id = ?1", params![source_id]) {
             Ok(n) => n,
             Err(err) if is_constraint_err(&err) => {
@@ -330,7 +340,7 @@ impl RadioDb {
     }
 
     pub fn list_programs(&self) -> Result<ProgramsList, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT p.id, p.name, p.default_source_id, p.fallback_source_id, \
              p.crossfade_ms, COUNT(s.id) AS slot_count \
@@ -376,14 +386,14 @@ impl RadioDb {
     }
 
     pub fn get_program(&self, program_id: String) -> Result<ProgramDetail, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         fetch_program_detail_conn(&conn, &program_id)?
             .ok_or_else(|| CoreError::not_found("program_not_found", program_id))
     }
 
     pub fn get_active_program(&self) -> Result<ProgramDetail, CoreError> {
-        let active_id = self.get_active_program_id()?;
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
+        let active_id = get_setting_conn(&conn, "active_program_id", DEFAULT_PROGRAM_ID)?;
         if let Some(detail) = fetch_program_detail_conn(&conn, &active_id)? {
             return Ok(detail);
         }
@@ -415,8 +425,7 @@ impl RadioDb {
             .cloned()
             .unwrap_or_else(|| default_source_id.clone());
 
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         ensure_sources_exist(&tx, &normalized)?;
         let prog_id = Uuid::new_v4().to_string();
@@ -466,8 +475,7 @@ impl RadioDb {
             refs.extend(slot.source_ids.iter().cloned());
         }
 
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         ensure_sources_exist(&tx, &refs)?;
         let now = utc_now_iso();
@@ -552,8 +560,7 @@ impl RadioDb {
     }
 
     pub fn delete_program(&self, program_id: String) -> Result<bool, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         let tx = conn.transaction()?;
         let total: i64 = tx.query_row("SELECT COUNT(*) FROM programs", [], |r| r.get(0))?;
         if total <= 1 {
@@ -596,14 +603,12 @@ impl RadioDb {
         program_id: String,
         source_id: String,
     ) -> Result<i64, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::start_radio(&conn, &program_id, &source_id)
     }
 
     pub fn update_radio_history(&self, row_id: i64) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::update_radio(&conn, row_id)
     }
 
@@ -613,8 +618,7 @@ impl RadioDb {
         source_id: Option<String>,
         file_path: String,
     ) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::increment_music(&conn, &program_id, source_id.as_deref(), &file_path)
     }
 
@@ -627,8 +631,7 @@ impl RadioDb {
         episode_url: Option<String>,
         published_at: Option<String>,
     ) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::record_podcast(
             &conn,
             &program_id,
@@ -645,12 +648,12 @@ impl RadioDb {
         program_id: String,
         source_id: String,
     ) -> Result<Vec<String>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_played_guids(&conn, &program_id, &source_id)
     }
 
     pub fn get_all_played_guids(&self, source_id: String) -> Result<Vec<String>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_all_played_guids(&conn, &source_id)
     }
 
@@ -662,8 +665,7 @@ impl RadioDb {
         position_sec: f64,
         duration_sec: Option<f64>,
     ) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::upsert_podcast_progress(
             &conn,
             &program_id,
@@ -680,7 +682,7 @@ impl RadioDb {
         source_id: String,
         episode_guid: String,
     ) -> Result<Option<f64>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_podcast_progress(&conn, &program_id, &source_id, &episode_guid)
     }
 
@@ -690,8 +692,7 @@ impl RadioDb {
         source_id: String,
         episode_guid: String,
     ) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::clear_podcast_progress(&conn, &program_id, &source_id, &episode_guid)
     }
 
@@ -701,8 +702,7 @@ impl RadioDb {
         source_id: Option<String>,
         vote: i32,
     ) -> Result<TrackVoteState, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         db_history::upsert_vote(&mut conn, &file_path, source_id.as_deref(), vote, None)
     }
 
@@ -713,8 +713,7 @@ impl RadioDb {
         vote: i32,
         now_iso: String,
     ) -> Result<TrackVoteState, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         db_history::upsert_vote(
             &mut conn,
             &file_path,
@@ -725,12 +724,12 @@ impl RadioDb {
     }
 
     pub fn get_vote(&self, file_path: String) -> Result<i32, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_vote(&conn, &file_path)
     }
 
     pub fn get_vote_state(&self, file_path: String) -> Result<TrackVoteState, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_vote_state(&conn, &file_path, None)
     }
 
@@ -739,17 +738,17 @@ impl RadioDb {
         file_path: String,
         now_iso: String,
     ) -> Result<TrackVoteState, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_vote_state(&conn, &file_path, Some(&now_iso))
     }
 
     pub fn list_votes(&self, now_iso: Option<String>) -> Result<Vec<TrackVoteState>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::list_votes(&conn, now_iso.as_deref())
     }
 
     pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_program_history(&conn, &program_id)
     }
 
@@ -757,7 +756,7 @@ impl RadioDb {
         &self,
         file_path: String,
     ) -> Result<Option<FileMetadataRow>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_file_metadata(&conn, &file_path)
     }
 
@@ -765,13 +764,12 @@ impl RadioDb {
         &self,
         file_paths: Vec<String>,
     ) -> Result<HashMap<String, FileMetadataRow>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_history::get_file_metadata_many(&conn, &file_paths)
     }
 
     pub fn upsert_file_metadata_many(&self, rows: Vec<FileMetadataRow>) -> Result<(), CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         db_history::upsert_file_metadata_many(&mut conn, &rows)
     }
 
@@ -787,8 +785,7 @@ impl RadioDb {
         duration_sec: Option<f64>,
         file_size_bytes: i64,
     ) -> Result<CachedPodcastEpisode, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_podcast_cache::upsert_cached_podcast_episode(
             &conn,
             &source_id,
@@ -807,12 +804,12 @@ impl RadioDb {
         source_id: String,
         episode_guid: String,
     ) -> Result<Option<CachedPodcastEpisode>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_podcast_cache::get_cached_podcast_episode(&conn, &source_id, &episode_guid)
     }
 
     pub fn list_cached_podcast_episodes(&self) -> Result<Vec<CachedPodcastEpisode>, CoreError> {
-        let conn = open_connection(&self.path)?;
+        let conn = self.lock_conn();
         db_podcast_cache::list_cached_podcast_episodes(&conn)
     }
 
@@ -820,8 +817,7 @@ impl RadioDb {
         &self,
         keys: Vec<PodcastCacheKey>,
     ) -> Result<Vec<String>, CoreError> {
-        let _guard = self.lock.lock().unwrap();
-        let mut conn = open_connection(&self.path)?;
+        let mut conn = self.lock_conn();
         db_podcast_cache::delete_cached_podcast_episodes(&mut conn, &keys)
     }
 }
@@ -2055,6 +2051,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated.slots[0].repeat_until_minute, Some(18 * 60));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn persistent_conn_memory_wal_and_sync_pragma() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            crate::db_queries::sync_pragma_for(None, false),
+            "PRAGMA synchronous=NORMAL;"
+        );
+        assert_eq!(
+            crate::db_queries::sync_pragma_for(Some(OsStr::new("0")), false),
+            "PRAGMA synchronous=NORMAL;"
+        );
+        assert_eq!(
+            crate::db_queries::sync_pragma_for(Some(OsStr::new("1")), false),
+            "PRAGMA synchronous=OFF;"
+        );
+        assert_eq!(
+            crate::db_queries::sync_pragma_for(None, true),
+            "PRAGMA synchronous=OFF;"
+        );
+
+        let mem = RadioDb::open_internal(":memory:").unwrap();
+        assert_eq!(mem.list_sources().unwrap().len(), 6);
+        let prog = mem
+            .create_program(ProgramCreateInput {
+                name: "MemProg".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        assert_eq!(mem.get_program(prog.id).unwrap().name, "MemProg");
+        assert_eq!(mem.get_fade_settings().unwrap().crossfade_ms, 500);
+
+        let (path, db) = temp_db("wal_fk_pragmas");
+        {
+            let conn = db.lock_conn();
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+                .unwrap();
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            assert_eq!(fk, 1);
+        }
         let _ = std::fs::remove_file(path);
     }
 }

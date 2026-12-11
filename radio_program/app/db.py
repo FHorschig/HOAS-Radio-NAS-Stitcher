@@ -1,8 +1,7 @@
 import asyncio
 import sqlite3
-import threading
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, TypeVar
@@ -16,6 +15,7 @@ from app import (
     db_votes,
 )
 from app.db_cache import DbCache, DbIoGate
+from app.db_conn import ConnectionPool, apply_schema_ddl
 from app.db_history import HistoryStore
 from app.db_metadata import FileMetadataStore
 from app.db_podcast_cache import PodcastCacheStore
@@ -39,9 +39,10 @@ def _utc_now_iso() -> str:
 
 
 def _apply_schema(conn: sqlite3.Connection, now: str) -> None:
-    """Apply WAL pragma, schema DDL, migrations, and bootstrap seeds."""
+    """Apply WAL pragma and run DDL, migrations, and seeds in one tx."""
     conn.execute("PRAGMA journal_mode=WAL;")
-    conn.executescript(db_schema.SCHEMA_SQL)
+    conn.execute("BEGIN IMMEDIATE")
+    apply_schema_ddl(conn, db_schema.SCHEMA_SQL)
     db_sources.migrate_source_content_columns(conn)
     db_queries.migrate_slot_repeat_until(conn)
     db_votes.migrate_song_votes_global(conn)
@@ -54,7 +55,7 @@ class Database:
     def __init__(self, db_path: Path) -> None:
         """Initialize SQLite schema and seed presets when empty."""
         self.db_path = db_path
-        self._lock = threading.Lock()
+        self.pool = ConnectionPool(db_path)
         self.io_gate = DbIoGate()
         self.cache = DbCache()
         self._init_stores()
@@ -62,17 +63,15 @@ class Database:
 
     def _init_stores(self) -> None:
         """Initialize typed domain sub-stores sharing lock and connection."""
-        self.history = HistoryStore(self._connect, self._lock)
-        self.metadata = FileMetadataStore(self._connect, self._lock)
-        self.podcast_cache = PodcastCacheStore(self._connect, self._lock)
+        self.history = HistoryStore(self._connect, self.pool.lock)
+        self.metadata = FileMetadataStore(self._connect, self.pool.lock)
+        self.podcast_cache = PodcastCacheStore(self._connect, self.pool.lock)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        """Yield a configured SQLite connection, committing on normal exit."""
-        with (
-            self.io_gate.shared(),
-            closing(db_schema.open_connection(self.db_path)) as conn,
-        ):
+        """Yield persistent thread-local connection, committing on exit."""
+        with self.io_gate.shared():
+            conn = self.pool.get()
             with conn:
                 yield conn
 
@@ -88,7 +87,7 @@ class Database:
         invalidate: Callable[[], None],
     ) -> T:
         """Run a locked SQLite write transaction and invalidate cache."""
-        with self._lock:
+        with self.pool.lock:
             with self._connect() as conn:
                 result = fn(conn)
             invalidate()
@@ -98,7 +97,11 @@ class Database:
         """Create tables in WAL mode and seed initial presets if empty."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         now = _utc_now_iso()
-        self._write(lambda c: _apply_schema(c, now), self.cache.invalidate)
+        try:
+            self._write(lambda c: _apply_schema(c, now), self.cache.invalidate)
+        except sqlite3.Error:
+            self.pool.close()
+            raise
 
     def _get_setting(self, key: str, default: str) -> str:
         """Read a single string value from the settings table."""

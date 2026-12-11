@@ -82,7 +82,7 @@ class PlaybackController:
         ):
             return
         if await engine_switch.check_schedule_due(
-            self._deps, self.runtime, program, active
+            self._deps, self.runtime, program, active, now
         ):
             self.runtime.failed_sources.clear()
             await self.switch_to_planned(program, crossfade=True)

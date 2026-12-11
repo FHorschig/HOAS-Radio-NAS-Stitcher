@@ -1,5 +1,4 @@
-import sqlite3
-from pathlib import Path
+from app.db_conn import open_connection
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -219,11 +218,14 @@ DEFAULT_PROGRAM_NAME = "Standardprogramm"
 DEFAULT_SOURCE_ID = "nas_default"
 FALLBACK_SOURCE_ID = "br3_live"
 
-
-def open_connection(db_path: Path) -> sqlite3.Connection:
-    """Open SQLite connection with row factory, FK enforcement, and timeout."""
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    return conn
+__all__ = [
+    "ARD_0630_URL",
+    "DEFAULT_PROGRAM_ID",
+    "DEFAULT_PROGRAM_NAME",
+    "DEFAULT_SOURCE_ID",
+    "FALLBACK_SOURCE_ID",
+    "SCHEMA_SQL",
+    "SEED_SOURCES",
+    "TAGESSCHAU_URL",
+    "open_connection",
+]

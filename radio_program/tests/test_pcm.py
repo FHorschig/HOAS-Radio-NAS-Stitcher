@@ -88,9 +88,15 @@ class _BackpressuredProc(FakeProcess):
     async def wait(self) -> int:
         """Resolve only after terminated and stdout is fully drained."""
         while not (self.terminated and self.stdout.at_eof()):
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(0)
         self.returncode = 0
         return 0
+
+
+async def _wait_buffered(worker: InputWorker, min_bytes: int) -> None:
+    """Yield event loop turns until worker buffered at least min_bytes."""
+    while worker.buffered_bytes < min_bytes and not worker.eof:
+        await asyncio.sleep(0)
 
 
 async def test_input_worker_stop_drains_backpressured_stdout() -> None:
@@ -98,7 +104,7 @@ async def test_input_worker_stop_drains_backpressured_stdout() -> None:
     proc = _BackpressuredProc(stall=True)
     proc.push_pcm(b"\x01\x00" * (FILE_MAX_BUFFER_BYTES + CHUNK_BYTES))
     worker = InputWorker(proc, is_live=False)
-    await asyncio.sleep(0.02)
+    await _wait_buffered(worker, FILE_MAX_BUFFER_BYTES)
     assert not worker.eof
     await asyncio.wait_for(worker.stop(), timeout=0.5)
     assert proc.terminated
@@ -119,7 +125,7 @@ async def _spawn_worker(
     if sample is not None:
         proc.push_pcm(_solid_pcm(sample, CHUNK_BYTES * chunks))
     worker = InputWorker(proc, is_live=is_live)
-    await asyncio.sleep(0.01)
+    await _wait_buffered(worker, CHUNK_BYTES * chunks if sample else 0)
     return worker
 
 
@@ -131,10 +137,10 @@ async def test_mixer_holds_outgoing_until_incoming_has_full_chunk() -> None:
     mixer.begin_crossfade(old_w, 200)
     assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_OLD)
     new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, HALF_CHUNK))  # type: ignore[attr-defined]
-    await asyncio.sleep(0.01)
+    await _wait_buffered(new_w, HALF_CHUNK)
     assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_OLD)
     new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, CHUNK_BYTES * 2))  # type: ignore[attr-defined]
-    await asyncio.sleep(0.01)
+    await _wait_buffered(new_w, CHUNK_BYTES * 2 + HALF_CHUNK)
     t3, t4 = (
         array("h", mixer.next_tick(new_w)),
         array("h", mixer.next_tick(new_w)),
@@ -154,7 +160,7 @@ async def test_mixer_zero_crossfade_holds_until_ready_and_cuts_cleanly() -> (
     mixer.begin_crossfade(old_w, 0)
     assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_OLD)
     new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, CHUNK_BYTES * 2))  # type: ignore[attr-defined]
-    await asyncio.sleep(0.01)
+    await _wait_buffered(new_w, CHUNK_BYTES * 2)
     assert mixer.next_tick(new_w) == _solid_pcm(SAMPLE_NEW)
     assert mixer.crossfade is None
     await asyncio.gather(mixer.clear(), new_w.stop())
@@ -172,7 +178,7 @@ async def test_mixer_clamps_eof_tail_and_preserves_rapid_switch() -> None:
     mixer.begin_crossfade(mid_w, 500)
     assert mixer.crossfade is not None and mixer.crossfade.outgoing is old_w
     new_w.proc.push_pcm(_solid_pcm(SAMPLE_NEW, CHUNK_BYTES * 2))  # type: ignore[attr-defined]
-    await asyncio.sleep(0.01)
+    await _wait_buffered(new_w, CHUNK_BYTES * 2)
     mixed = array("h", mixer.next_tick(new_w))
     assert mixed[0] == SAMPLE_OLD and mixed[-1] > SAMPLE_TAIL_THRESH
     assert (CHUNK_BYTES // FRAME_BYTES) > 0 and mixer.crossfade is None
