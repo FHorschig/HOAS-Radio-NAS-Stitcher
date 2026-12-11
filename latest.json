@@ -1,9 +1,9 @@
 {
-  "versionCode": 28,
-  "versionName": "1.7.2",
-  "apkFile": "RadioProgram-v1.7.2-debug.apk",
-  "sha256": "0c38d9fb3738dfbb5b2b1953df17cbf9bc1587405b928668e74ba09729296c74",
-  "sizeBytes": 35966585,
-  "commit": "dd5be56",
-  "notes": "Shared Rust SQLite core now uses persistent connection pooling, single-transaction schema init, and WAL synchronous=NORMAL with consistent check_schedule_due clock handling across Python and Android."
+  "versionCode": 29,
+  "versionName": "1.8.0",
+  "apkFile": "RadioProgram-v1.8.0-release.apk",
+  "sha256": "f6f64ba08aaa93710ceaf3521b4b5b1ad1b3bffdf18cda834b6f16668db2a96d",
+  "sizeBytes": 14472930,
+  "commit": "0013c32",
+  "notes": "Release build with R8 full-mode shrinking/minification (14.47 MB / 13.80 MiB), stripped Rust core (lto=thin), fast SAF DocumentsContract directory scanning, and lazy HTTP startup. Upgrading from prior debug-signed APKs requires a one-time uninstall."
 }
