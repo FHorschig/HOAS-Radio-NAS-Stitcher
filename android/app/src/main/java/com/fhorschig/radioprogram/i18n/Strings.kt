@@ -203,6 +203,14 @@ data class AppStrings(
     val timePickOk: String,
     val slotUntilInvalid: String,
     val endOfDay24: String,
+    val queueNow: String,
+    val queueNowSearch: String,
+    val queueNowLimitFmt: String,
+    val queueNowFull: String,
+    val queueNowAddedFmt: String,
+    val queueNowEmpty: String,
+    val queueNowAll: String,
+    val manualBadge: String,
 )
 
 object Strings {
@@ -409,6 +417,14 @@ object Strings {
         timePickOk = "OK",
         slotUntilInvalid = "Wiederholen-bis muss >= Start sein.",
         endOfDay24 = "24:00",
+        queueNow = "Jetzt einreihen",
+        queueNowSearch = "Songs oder Podcast-Folgen suchen…",
+        queueNowLimitFmt = "%1\$d/%2\$d manuell eingereiht",
+        queueNowFull = "Maximal 5 Titel können manuell eingereiht werden.",
+        queueNowAddedFmt = "Eingereiht: %1\$s",
+        queueNowEmpty = "Keine passenden Songs oder Podcast-Folgen gefunden.",
+        queueNowAll = "Alle",
+        manualBadge = "Manuell",
     )
 
     val en = AppStrings(
@@ -614,6 +630,14 @@ object Strings {
         timePickOk = "OK",
         slotUntilInvalid = "Repeat-until time must be >= start.",
         endOfDay24 = "24:00",
+        queueNow = "Queue Now",
+        queueNowSearch = "Search songs or podcast episodes…",
+        queueNowLimitFmt = "%1\$d/%2\$d queued manually",
+        queueNowFull = "Up to 5 titles can be queued manually.",
+        queueNowAddedFmt = "Queued: %1\$s",
+        queueNowEmpty = "No matching songs or podcast episodes found.",
+        queueNowAll = "All",
+        manualBadge = "Manual",
     )
 
     fun forLang(lang: String): AppStrings = if (lang == "en") en else de

@@ -42,6 +42,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.radio_core.ActiveSnapshot
 import uniffi.radio_core.EpisodeInfo
 import uniffi.radio_core.FadeSettings
+import uniffi.radio_core.ManualQueueInput
 import uniffi.radio_core.PlaybackItem
 import uniffi.radio_core.ProgramDetail
 import uniffi.radio_core.ProjectionResult
@@ -583,8 +584,15 @@ class PlaybackEngine(
 
     fun skipSong() {
         val cur = activeItem ?: return
-        if (cur.source.sourceType != SourceType.FILE) return
+        if (cur.source.sourceType != SourceType.FILE && !cur.isManual) return
         scope.launch {
+            val usePlanned = cur.isManual || withContext(Dispatchers.IO) {
+                runCatching { core.hasManualQueue() }.getOrDefault(false)
+            }
+            if (usePlanned) {
+                switchToPlanned(crossfade = true)
+                return@launch
+            }
             if (switchLock) return@launch
             switchLock = true
             try {
@@ -740,6 +748,7 @@ class PlaybackEngine(
                     activeSlotId = cur.slotMatch?.slot?.id,
                     activeWindowStart = cur.slotMatch?.windowStart,
                     activeSourceId = cur.source.id,
+                    activeIsManual = cur.isManual,
                     nowIso = nowIso(),
                 )
             }.getOrDefault(false)
@@ -915,28 +924,33 @@ class PlaybackEngine(
                 finalizeHistory(cleanEof = true)
             }
             if (cur.source.sourceType == SourceType.FILE) {
-                if (switchLock) return
-                switchLock = true
-                try {
-                    val env = gatherEnv(includeAllSources = false)
-                    val dec = withContext(Dispatchers.IO) {
-                        core.resolveSourceItem(
-                            sourceId = cur.source.id,
-                            onFallback = cur.onFallback,
-                            slotMatch = cur.slotMatch,
-                            nowIso = nowIso(),
-                            filesBySource = env.filesBySource,
-                            episodesBySource = env.episodesBySource,
-                            durations = env.durations,
-                            sourceErrors = env.sourceErrors,
-                        )
-                    }
-                    if (!transitions.isTokenCurrent(startToken)) return
-                    applyDecision(dec, crossfade = true, oldCleanEof = true)
-                } finally {
-                    switchLock = false
+                val usePlanned = cur.isManual || withContext(Dispatchers.IO) {
+                    runCatching { core.hasManualQueue() }.getOrDefault(false)
                 }
-                return
+                if (!usePlanned) {
+                    if (switchLock) return
+                    switchLock = true
+                    try {
+                        val env = gatherEnv(includeAllSources = false)
+                        val dec = withContext(Dispatchers.IO) {
+                            core.resolveSourceItem(
+                                sourceId = cur.source.id,
+                                onFallback = cur.onFallback,
+                                slotMatch = cur.slotMatch,
+                                nowIso = nowIso(),
+                                filesBySource = env.filesBySource,
+                                episodesBySource = env.episodesBySource,
+                                durations = env.durations,
+                                sourceErrors = env.sourceErrors,
+                            )
+                        }
+                        if (!transitions.isTokenCurrent(startToken)) return
+                        applyDecision(dec, crossfade = true, oldCleanEof = true)
+                    } finally {
+                        switchLock = false
+                    }
+                    return
+                }
             }
             cur.slotMatch?.let { sm ->
                 if (!cur.onFallback && cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
@@ -958,7 +972,7 @@ class PlaybackEngine(
             errorCode = code,
             errorDetail = detail,
         )
-        if (cur != null) {
+        if (cur != null && !cur.isManual) {
             failedMediaTargets.add(cur.mediaTarget)
             if (cur.source.sourceType == SourceType.FILE) {
                 consecutiveFileErrors += 1
@@ -1418,10 +1432,14 @@ class PlaybackEngine(
         val neededIds = if (includeAllSources) {
             sources.map { it.id }.toSet()
         } else {
+            val manualIds = withContext(Dispatchers.IO) {
+                runCatching { core.listManualQueue().map { it.sourceId } }.getOrDefault(emptyList())
+            }
             buildSet {
                 addAll(prog.sourceIds)
                 add(prog.defaultSourceId)
                 add(prog.fallbackSourceId)
+                addAll(manualIds)
                 prog.slots.filter { it.enabled }.forEach { addAll(it.sourceIds) }
             }
         }
@@ -1495,6 +1513,7 @@ class PlaybackEngine(
                 episode = cur.episode,
                 slotMatch = cur.slotMatch,
                 onFallback = cur.onFallback,
+                isManual = cur.isManual,
                 elapsedSec = computeElapsedSec(cur),
                 durationSec = cur.durationSec ?: playerDurationSec(),
                 overrunElapsedSec = overrunElapsed,
@@ -1558,6 +1577,44 @@ class PlaybackEngine(
     fun restoreSkippedSlots() {
         scope.launch {
             withContext(Dispatchers.IO) { core.restoreSkippedSlots(nowIso()) }
+            refreshUpcoming()
+        }
+    }
+
+    suspend fun loadQueueCatalog(bypassCache: Boolean = false): List<QueueCatalogItem> =
+        ManualQueueCatalog.loadCatalog(core, library, fetcher, bypassCache)
+
+    suspend fun enqueueManualItem(item: QueueCatalogItem): Result<Unit> {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                core.enqueueManualItem(
+                    ManualQueueInput(
+                        sourceId = item.sourceId,
+                        filePath = item.filePath,
+                        episode = item.episode,
+                        durationSec = item.durationSec,
+                    )
+                )
+            }.map { Unit }
+        }
+        if (result.isSuccess) {
+            val cur = activeItem
+            val st = _uiState.value.state
+            val liveRadio = (st == UiStreamState.PLAYING || st == UiStreamState.CONNECTING) &&
+                cur?.source?.sourceType == SourceType.RADIO
+            if (liveRadio) {
+                switchToPlanned(crossfade = true)
+            }
+            refreshUpcoming()
+        }
+        return result
+    }
+
+    fun removeManualItem(manualId: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { core.removeManualItem(manualId) }
+            }
             refreshUpcoming()
         }
     }

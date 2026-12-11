@@ -26,7 +26,7 @@ class PlaybackPlanner:
     ) -> None:
         """Initialize planner with database, source resolver, and RNG."""
         self._db = db
-        self._resolver = resolver
+        self.resolver = resolver
         self._rng = rng if rng is not None else random.Random()
         self.picker = TrackQueueManager(self._rng)
         self._builder = pb.TrackPlanBuilder(resolver, self.picker, db, now_fn)

@@ -2,6 +2,7 @@ import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
 import {
   closeIcon,
+  playlistAddIcon,
   refreshIcon,
   restoreIcon,
   shuffleIcon,
@@ -42,9 +43,11 @@ function buildHeaderBar(state, data, actions) {
   const controls = el("div", { className: "upcoming-controls" }, [
     progName ? el("span", { className: "badge", text: progName }) : el("span"),
     el("div", { className: "row" }, [
-      svgBtn(
-        shuffleIcon(), t("upcoming_reshuffle"), busy || !data,
-        () => actions.reshuffleUpcoming()
+      svgBtn(playlistAddIcon(), t("queue_now"), false, () =>
+        actions.openQueueNow(true)
+      ),
+      svgBtn(shuffleIcon(), t("upcoming_reshuffle"), busy || !data, () =>
+        actions.reshuffleUpcoming()
       ),
       skipCnt > 0
         ? svgBtn(skipNodes, skipLbl, busy, actions.restoreSkippedSlots) : null,
@@ -148,13 +151,14 @@ function buildBadgesRow(entry, durInfo) {
     el("span", { className: `badge ${tCls}`, text: t(tKey) }),
     el("span", { className: "muted", text: entry.source_name }),
   ];
-  if (entry.slot_name) {
+  if (entry.is_manual) {
     badges.push(
-      el("span", {
-        className: "badge",
-        text: t("slot_prefix", { name: entry.slot_name }),
-      })
+      el("span", { className: "badge badge-manual", text: t("manual_badge") })
     );
+  }
+  if (entry.slot_name) {
+    const txt = t("slot_prefix", { name: entry.slot_name });
+    badges.push(el("span", { className: "badge", text: txt }));
   }
   if (entry.on_fallback) {
     badges.push(
@@ -162,13 +166,9 @@ function buildBadgesRow(entry, durInfo) {
     );
   }
   if (entry.truncated) {
-    badges.push(
-      el("span", {
-        className: "badge badge-warn",
-        text: "✂",
-        title: t("upcoming_truncated"),
-      })
-    );
+    badges.push(el("span", {
+      className: "badge badge-warn", text: "✂", title: t("upcoming_truncated"),
+    }));
   }
   return el("div", { className: "upcoming-sub" }, badges);
 }
@@ -189,23 +189,18 @@ function buildActionButtons(entry, busy, showSkip, actions) {
       )
     );
   }
-  if (entry.can_remove && entry.deck_index !== null) {
-    btns.push(
-      iconBtn(
-        "✕",
-        "queue_remove",
-        busy,
-        () => actions.removeUpcoming(entry),
-        "btn-icon btn-danger"
-      )
-    );
+  const canRmManual = entry.is_manual && entry.manual_id;
+  const canRmDeck = entry.can_remove && entry.deck_index !== null;
+  if (canRmManual || canRmDeck) {
+    const onRm = canRmManual
+      ? () => actions.removeManualUpcoming(entry.manual_id)
+      : () => actions.removeUpcoming(entry);
+    btns.push(iconBtn("✕", "queue_remove", busy, onRm, "btn-icon btn-danger"));
   }
   if (showSkip) {
-    btns.push(
-      iconBtn("⏭", "queue_skip_slot", busy, () =>
-        actions.skipUpcomingSlot(entry)
-      )
-    );
+    btns.push(iconBtn("⏭", "queue_skip_slot", busy, () =>
+      actions.skipUpcomingSlot(entry)
+    ));
   }
   return el("div", { className: "upcoming-actions" }, btns);
 }

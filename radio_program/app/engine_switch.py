@@ -19,6 +19,7 @@ from app.engine_transitions import (
     needs_schedule_switch,
     resolve_crossfade_ms,
 )
+from app.manual_queue import pop_manual_outcome
 from app.models import ProgramDetail
 from app.pcm import CHUNK_BYTES, FRAME_BYTES, SAMPLE_RATE
 from app.proc_utils import build_file_input_cmd, build_http_input_cmd
@@ -175,24 +176,32 @@ async def probe_recovery(
     return None
 
 
+async def resolve_planned_next(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program: ProgramDetail,
+) -> PlanOutcome:
+    """Resolve next manual queue item first, else scheduled program item."""
+    return await engine_actions.resolve_planned_next(deps, runtime, program)
+
+
 async def resolve_eof_next(
     deps: ControllerDeps,
     runtime: EngineRuntime,
     program: ProgramDetail,
     active: ActivePlayback,
 ) -> tuple[PlanOutcome, TransitionMode]:
-    """Resolve next track after clean EOF for file or podcast/radio."""
+    """Resolve next track after clean EOF (manual queue takes precedence)."""
     mode = TransitionMode(crossfade=True, preserve_eof_tail=True)
-    if active.plan.source.type == "file":
+    manual = await pop_manual_outcome(
+        deps.db, deps.planner.resolver, runtime, program.id
+    )
+    if manual is not None:
+        return manual, mode
+    if active.plan.source.type == "file" and not active.plan.details.is_manual:
         return await resolve_same_source(deps, program.id, active), mode
     engine_actions.mark_podcast_slot_done(runtime, program.id, active)
-    out = await deps.planner.resolve_next(
-        program,
-        deps.clocks.now_fn(),
-        runtime.skipped_for(program.id),
-        runtime.failed_sources,
-    )
-    return out, mode
+    return await resolve_planned_next(deps, runtime, program), mode
 
 
 async def resolve_failure_next(
@@ -209,9 +218,4 @@ async def resolve_failure_next(
     ):
         return await resolve_same_source(deps, program.id, active)
     runtime.failed_sources.add(active.plan.source.id)
-    return await deps.planner.resolve_next(
-        program,
-        deps.clocks.now_fn(),
-        runtime.skipped_for(program.id),
-        runtime.failed_sources,
-    )
+    return await resolve_planned_next(deps, runtime, program)

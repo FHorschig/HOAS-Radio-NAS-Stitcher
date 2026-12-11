@@ -506,6 +506,19 @@ body.is-dragging, body.is-dragging * {
   background: rgba(168, 85, 247, 0.22);
   color: #d8b4fe;
 }
+.badge-manual {
+  background: rgba(14, 165, 233, 0.24);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.queue-now-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
 .order-editor {
   display: flex;
   flex-direction: column;

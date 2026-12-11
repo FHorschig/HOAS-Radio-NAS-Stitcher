@@ -364,3 +364,31 @@ def test_web_dismissals_and_upcoming_close_top_right() -> None:
     assert "upcoming-head" in up_js and "upcoming-controls" in up_js
     assert up_js.index("closeIcon()") < up_js.index("shuffleIcon()")
     assert ".upcoming-head" in css and "flex-wrap: nowrap" in css
+
+
+def test_web_queue_now_buttons_and_modal() -> None:
+    """Assert Queue Now triggers on program list & Next 30 and modal rules."""
+    progs_js = (STATIC / "programs_view.js").read_text(encoding="utf-8")
+    up_js = (STATIC / "upcoming_modal.js").read_text(encoding="utf-8")
+    qn_js = (STATIC / "queue_now_modal.js").read_text(encoding="utf-8")
+    dism_js = (STATIC / "dismissals.js").read_text(encoding="utf-8")
+    assert "openQueueNow(false)" in progs_js
+    assert "openQueueNow(true)" in up_js
+    assert "removeManualUpcoming(" in up_js and "badge-manual" in up_js
+    assert "innerHTML" not in qn_js and "addManualUpcoming" in qn_js
+    assert 'kind === "queue_now"' in dism_js
+
+
+def test_android_queue_now_buttons_and_strings() -> None:
+    """Assert Android Queue Now buttons, sheet, catalog, and DE/EN strings."""
+    root = STRINGS_KT.parent.parent
+    progs_kt = (root / "ui" / "ProgramsScreen.kt").read_text(encoding="utf-8")
+    up_kt = (root / "ui" / "UpcomingSheet.kt").read_text(encoding="utf-8")
+    app_kt = (root / "ui" / "RadioApp.kt").read_text(encoding="utf-8")
+    sheet_kt = (root / "ui" / "QueueNowSheet.kt").read_text(encoding="utf-8")
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+    assert "onOpenQueueNow" in progs_kt and "onOpenQueueNow" in up_kt
+    assert "QueueNowSheet(" in app_kt and "removeManualItem(" in app_kt
+    assert "MAX_MANUAL_QUEUE" in sheet_kt and "entry.isManual" in up_kt
+    for key in ("queueNow =", "queueNowFull =", "manualBadge ="):
+        assert strings_kt.count(key) == EXPECTED_LANG_COUNT

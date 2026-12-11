@@ -25,7 +25,8 @@ class EngineHooks:
     active_fn: Callable[[], ActivePlayback | None]
     state_fn: Callable[[], StreamState]
     skip_active_slot_fn: Callable[[], Awaitable[None]]
-    overrun_cap_sec: float
+    preempt_radio_fn: Callable[[ProgramDetail], Awaitable[None]] | None = None
+    overrun_cap_sec: float = 3600.0
 
 
 @dataclass(frozen=True)
@@ -51,12 +52,17 @@ class FetchedInputs:
     played_by_src: dict[str, set[str]]
 
 
-def needed_source_ids(program: ProgramDetail) -> set[str]:
-    """Collect source IDs referenced by program chain and enabled slots."""
+def needed_source_ids(
+    program: ProgramDetail,
+    extra_ids: set[str] | None = None,
+) -> set[str]:
+    """Collect source IDs referenced by program chain, slots, and manual."""
     ids = set(program.effective_source_ids())
     for slot in program.slots:
         if slot.enabled:
             ids.update(slot.source_ids)
+    if extra_ids:
+        ids.update(extra_ids)
     return ids
 
 
@@ -98,9 +104,12 @@ def active_slot_key(
 def collect_paths(
     peeked_decks: dict[str, list[str]],
     active: ActivePlayback | None,
+    manual_paths: list[str] | None = None,
 ) -> list[str]:
-    """Collect unique relative paths across peeked decks and active track."""
+    """Collect relative paths across peeked decks, manual queue, and active."""
     paths = [path for deck in peeked_decks.values() for path in deck]
+    if manual_paths:
+        paths.extend(manual_paths)
     if active is not None and active.trackers.duration_sec is None:
         if active.plan.details.file_path is not None:
             paths.append(active.plan.details.file_path)
@@ -125,9 +134,10 @@ def peek_all(
 async def load_program_sources(
     db: Database,
     program: ProgramDetail,
+    extra_ids: set[str] | None = None,
 ) -> dict[str, Source]:
     """Load all referenced Source models in one database query."""
-    needed = needed_source_ids(program)
+    needed = needed_source_ids(program, extra_ids)
     all_sources = await db.run(db.list_sources)
     return {src.id: src for src in all_sources if src.id in needed}
 

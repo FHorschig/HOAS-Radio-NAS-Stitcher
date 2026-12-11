@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -66,6 +67,7 @@ fun ProgramsScreen(
     onDelete: (String) -> Unit,
     onExportProgram: (ProgramSummary) -> Unit,
     onImportJson: () -> Unit,
+    onOpenQueueNow: () -> Unit,
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<ProgramSummary?>(null) }
@@ -92,6 +94,12 @@ fun ProgramsScreen(
                 fontWeight = FontWeight.Bold,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onOpenQueueNow) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                        contentDescription = strings.queueNow,
+                    )
+                }
                 IconButton(onClick = onImportJson) {
                     Icon(
                         Icons.Default.FileDownload,

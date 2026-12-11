@@ -125,6 +125,8 @@ fun RadioApp(container: AppContainer) {
         )
     }
     var showUpcoming by remember { mutableStateOf(false) }
+    var showQueueNow by remember { mutableStateOf(false) }
+    var returnToUpcomingAfterQueueNow by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var pendingExportProgramId by remember { mutableStateOf<String?>(null) }
     var pendingExportSources by remember { mutableStateOf(false) }
@@ -179,6 +181,7 @@ fun RadioApp(container: AppContainer) {
     BackHandler(
         enabled = (selectedTab == 1 || selectedTab == 4) &&
             !showUpcoming &&
+            !showQueueNow &&
             !showUpdateDialog
     ) {
         requestTabChange(0)
@@ -451,6 +454,11 @@ fun RadioApp(container: AppContainer) {
                     onImportJson = {
                         importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                     },
+                    onOpenQueueNow = {
+                        returnToUpcomingAfterQueueNow = false
+                        showQueueNow = true
+                        scope.launch { engine.refreshUpcoming() }
+                    },
                 )
 
                 1 -> ProgramEditorScreen(
@@ -628,6 +636,11 @@ fun RadioApp(container: AppContainer) {
             strings = strings,
             projection = upcomingState,
             onDismiss = { showUpcoming = false },
+            onOpenQueueNow = {
+                showUpcoming = false
+                returnToUpcomingAfterQueueNow = true
+                showQueueNow = true
+            },
             onReshuffle = { engine.reshuffleUpcoming() },
             onRestoreSkipped = { engine.restoreSkippedSlots() },
             onPlayNext = { e ->
@@ -646,6 +659,11 @@ fun RadioApp(container: AppContainer) {
                 engine.moveUpcoming(e.sourceId, fp, di, di + 1)
             },
             onRemove = { e ->
+                val mid = e.manualId
+                if (e.isManual && mid != null) {
+                    engine.removeManualItem(mid)
+                    return@UpcomingSheet
+                }
                 val fp = e.filePath ?: return@UpcomingSheet
                 val di = e.deckIndex ?: return@UpcomingSheet
                 engine.removeUpcoming(e.sourceId, fp, di)
@@ -654,6 +672,23 @@ fun RadioApp(container: AppContainer) {
                 val sid = e.slotId ?: return@UpcomingSheet
                 val ws = e.slotWindowStart ?: return@UpcomingSheet
                 engine.skipFutureSlot(sid, ws)
+            },
+        )
+    }
+
+    if (showQueueNow) {
+        QueueNowSheet(
+            strings = strings,
+            manualCount = upcomingState?.manualQueueCount ?: 0,
+            onLoadCatalog = { bypass -> engine.loadQueueCatalog(bypass) },
+            onQueueItem = { item -> engine.enqueueManualItem(item) },
+            onDismiss = {
+                showQueueNow = false
+                if (returnToUpcomingAfterQueueNow) {
+                    returnToUpcomingAfterQueueNow = false
+                    showUpcoming = true
+                    scope.launch { engine.refreshUpcoming() }
+                }
             },
         )
     }

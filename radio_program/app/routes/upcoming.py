@@ -1,6 +1,14 @@
 from fastapi import APIRouter, Query
 
+from app.manual_catalog import (
+    enqueue_manual_upcoming,
+    fetch_queue_catalog,
+    remove_manual_upcoming,
+)
 from app.models_upcoming import (
+    QueueCatalogResponse,
+    QueueManualAddRequest,
+    QueueManualRemoveRequest,
     QueueMoveRequest,
     QueueRemoveRequest,
     QueueReshuffleRequest,
@@ -20,6 +28,34 @@ async def get_upcoming(
 ) -> UpcomingResponse:
     """Return current playback and next scheduled entries without waking."""
     return await svc.engine.upcoming.get_upcoming(limit=limit)
+
+
+@router.get("/catalog", response_model=QueueCatalogResponse)
+async def get_queue_catalog(
+    svc: ServicesDep,
+    q: str = Query(default=""),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> QueueCatalogResponse:
+    """Search songs and podcast episodes across all root sources."""
+    return await fetch_queue_catalog(svc.engine.upcoming, q, limit)
+
+
+@router.post("/manual", response_model=UpcomingResponse)
+async def add_manual_upcoming(
+    payload: QueueManualAddRequest,
+    svc: ServicesDep,
+) -> UpcomingResponse:
+    """Queue a song or podcast episode manually (max 5; preempts radio)."""
+    return await enqueue_manual_upcoming(svc.engine.upcoming, payload)
+
+
+@router.post("/manual/remove", response_model=UpcomingResponse)
+async def remove_manual_upcoming_route(
+    payload: QueueManualRemoveRequest,
+    svc: ServicesDep,
+) -> UpcomingResponse:
+    """Remove a single manually queued item without disturbing others."""
+    return await remove_manual_upcoming(svc.engine.upcoming, payload)
 
 
 @router.post("/move", response_model=UpcomingResponse)

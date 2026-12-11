@@ -717,3 +717,20 @@ docker run --rm -p 8099:8099 -p 8000:8000 \
          title: "Radioprogramm"
          stream_type: "LIVE"
    ```
+
+---
+
+## 7. Queue Now (Manual Priority Queue)
+
+- **Entry points (Web UI & Android):** Accessible from both the top of the **Programs** view and the **Next 30** upcoming sheet via the `Queue Now` (`PlaylistAdd`) action.
+- **Cross-source search:** Searches all root `file` (music) and `podcast` sources across the library, with `All` / `Music` / `Podcast` filtering and instant add without losing scroll/query state.
+- **Queue semantics (shared in `radio_core`):**
+  - Up to **5** items may be manually queued per program (`MAX_MANUAL_QUEUE = 5`; additional attempts return `409 manual_queue_full` / disabled UI).
+  - Manual entries are stored in FIFO order; queueing another item never deletes earlier manual entries. Only playback, skipping, or explicit per-item removal (`✕`) removes an entry; reshuffling preserves manual entries untouched.
+  - Queued entries play **immediately after the currently playing track/episode**. If a live **radio** stream is currently playing, queueing immediately preempts the radio stream (pushing the radio back behind the manual item(s)).
+  - Projection (`project_upcoming`) emits manual items ahead of scheduled items and recalculates all subsequent timestamps, slot boundaries, and radio push-backs so the rest of the program fits cleanly behind them.
+- **HAOS API endpoints:**
+  - `GET /api/stream/upcoming/catalog?q=&kind=&refresh=` — cross-source searchable catalog of root music files and podcast episodes.
+  - `POST /api/stream/upcoming/manual` — enqueue a manual song or podcast episode (preempts live radio immediately).
+  - `POST /api/stream/upcoming/manual/remove` — remove a single queued manual item by `manual_id`.
+

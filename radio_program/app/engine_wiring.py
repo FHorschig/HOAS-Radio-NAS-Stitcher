@@ -107,6 +107,7 @@ def build_upcoming(
         active_fn=lambda: ctrl.active,
         state_fn=lambda: ctrl.state,
         skip_active_slot_fn=skip_slot_fn,
+        preempt_radio_fn=lambda prog: ctrl.switch_to_planned(prog, True),
         overrun_cap_sec=deps.options.config.retries.overrun_cap_sec,
     )
     ctx = UpcomingContext(

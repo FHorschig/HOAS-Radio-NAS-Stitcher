@@ -9,8 +9,8 @@ use crate::content_rules::{
     radio_window_of,
 };
 use crate::models::{
-    ActiveSnapshot, EpisodeInfo, ProgramDetail, ProjectionData, SelectionMode, SlotCandidate,
-    SlotMatch, Source, SourceType, UpcomingEntry,
+    ActiveSnapshot, EpisodeInfo, ManualQueueEntry, ProgramDetail, ProjectionData, SelectionMode,
+    SlotCandidate, SlotMatch, Source, SourceType, UpcomingEntry,
 };
 use crate::projector_time::{next_any_slot_start, next_interrupt_time, next_preempt_start};
 use crate::scheduler::{format_dt, parse_dt};
@@ -84,6 +84,8 @@ pub fn build_entry(spec: EntrySpec<'_>) -> UpcomingEntry {
     UpcomingEntry {
         index: 0,
         is_current: false,
+        is_manual: false,
+        manual_id: None,
         starts_at: format_dt(spec.starts_at),
         ends_at: spec.ends_at.map(format_dt),
         duration_sec: dur,
@@ -182,7 +184,22 @@ pub fn build_active_entry(
     snap: &ActiveSnapshot,
 ) -> UpcomingEntry {
     let (total_dur, estimated) = active_duration(data, snap);
-    let (ends_at, truncated) = if snap.source.source_type == SourceType::Podcast {
+    let (ends_at, truncated) = if snap.is_manual {
+        if let Some(ref ep) = snap.episode {
+            state
+                .played_guids
+                .entry(history_source_id(&snap.source).to_string())
+                .or_default()
+                .insert(ep.guid.clone());
+        }
+        let fallback = if snap.source.source_type == SourceType::Podcast {
+            DEFAULT_PODCAST_DURATION_SEC
+        } else {
+            DEFAULT_TRACK_DURATION_SEC
+        };
+        let rem = (total_dur.unwrap_or(fallback) - snap.elapsed_sec).max(MIN_REMAINING_SEC);
+        (Some(add_secs(now, rem)), false)
+    } else if snap.source.source_type == SourceType::Podcast {
         if let Some(ref slot_match) = snap.slot_match {
             active_podcast_slot_end(
                 program,
@@ -263,9 +280,101 @@ pub fn build_active_entry(
         truncated,
     });
     entry.is_current = true;
+    entry.is_manual = snap.is_manual;
+    if snap.is_manual {
+        entry.can_skip_slot = false;
+    }
     entry.file_path = snap.file_path.clone();
     entry.episode_guid = snap.episode.as_ref().map(|e| e.guid.clone());
     entry
+}
+
+pub fn emit_manual_entry(
+    state: &mut SimState,
+    data: &ProjectionData,
+    manual: &ManualQueueEntry,
+) -> bool {
+    let (dur, estimated) = match manual.source_type {
+        SourceType::File => {
+            if let Some(fp) = manual.file_path.as_deref() {
+                let (d, est) = file_duration(data, fp);
+                if !est {
+                    (d, false)
+                } else if let Some(md) = manual.duration_sec.filter(|v| *v > 0.0) {
+                    (md, false)
+                } else {
+                    (d, true)
+                }
+            } else {
+                (DEFAULT_TRACK_DURATION_SEC, true)
+            }
+        }
+        SourceType::Podcast => {
+            if let Some(ref ep) = manual.episode {
+                let hist_sid = data
+                    .sources
+                    .get(&manual.source_id)
+                    .map(history_source_id)
+                    .unwrap_or(manual.source_id.as_str())
+                    .to_string();
+                state
+                    .played_guids
+                    .entry(hist_sid)
+                    .or_default()
+                    .insert(ep.guid.clone());
+                let (d, est) = episode_duration(ep);
+                if !est {
+                    (d, false)
+                } else if let Some(md) = manual.duration_sec.filter(|v| *v > 0.0) {
+                    (md, false)
+                } else {
+                    (d, true)
+                }
+            } else {
+                (DEFAULT_PODCAST_DURATION_SEC, true)
+            }
+        }
+        SourceType::Radio => return false,
+    };
+    let ends_at = add_secs(state.cursor, dur);
+    let title = if !manual.title.is_empty() {
+        manual.title.clone()
+    } else if let Some(fp) = manual.file_path.as_deref() {
+        file_stem(fp)
+    } else if let Some(ref ep) = manual.episode {
+        ep.title.clone()
+    } else {
+        manual.source_name.clone()
+    };
+    let entry = UpcomingEntry {
+        index: 0,
+        is_current: false,
+        is_manual: true,
+        manual_id: Some(manual.id.clone()),
+        starts_at: format_dt(state.cursor),
+        ends_at: Some(format_dt(ends_at)),
+        duration_sec: Some(dur),
+        duration_estimated: estimated,
+        truncated: false,
+        title,
+        source_id: manual.source_id.clone(),
+        source_name: manual.source_name.clone(),
+        source_type: manual.source_type.clone(),
+        file_path: manual.file_path.clone(),
+        episode_guid: manual.episode.as_ref().map(|e| e.guid.clone()),
+        slot_id: None,
+        slot_name: None,
+        slot_window_start: None,
+        slot_selection_mode: None,
+        on_fallback: false,
+        deck_index: None,
+        can_reorder: false,
+        can_remove: true,
+        can_skip_slot: false,
+    };
+    state.items.push(entry);
+    state.cursor = ends_at;
+    true
 }
 
 pub fn eval_sim_source(data: &ProjectionData, state: &SimState, src: &Source) -> SlotCandidate {

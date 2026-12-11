@@ -353,6 +353,28 @@ pub struct ProgramHistory {
     pub podcasts: Vec<PodcastPlayedEntry>,
 }
 
+pub const MAX_MANUAL_QUEUE: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ManualQueueEntry {
+    pub id: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub source_type: SourceType,
+    pub title: String,
+    pub file_path: Option<String>,
+    pub episode: Option<EpisodeInfo>,
+    pub duration_sec: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ManualQueueInput {
+    pub source_id: String,
+    pub file_path: Option<String>,
+    pub episode: Option<EpisodeInfo>,
+    pub duration_sec: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ActiveSnapshot {
     pub source: Source,
@@ -361,6 +383,7 @@ pub struct ActiveSnapshot {
     pub episode: Option<EpisodeInfo>,
     pub slot_match: Option<SlotMatch>,
     pub on_fallback: bool,
+    pub is_manual: bool,
     pub elapsed_sec: f64,
     pub duration_sec: Option<f64>,
     pub overrun_elapsed_sec: f64,
@@ -370,6 +393,8 @@ pub struct ActiveSnapshot {
 pub struct UpcomingEntry {
     pub index: i32,
     pub is_current: bool,
+    pub is_manual: bool,
+    pub manual_id: Option<String>,
     pub starts_at: String,
     pub ends_at: Option<String>,
     pub duration_sec: Option<f64>,
@@ -399,6 +424,7 @@ pub struct ProjectionData {
     pub durations: HashMap<String, f64>,
     pub episodes_by_source: HashMap<String, Vec<EpisodeInfo>>,
     pub played_guids: HashMap<String, Vec<String>>,
+    pub manual_queue: Vec<ManualQueueEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -406,6 +432,7 @@ pub struct ProjectionResult {
     pub current: Option<UpcomingEntry>,
     pub items: Vec<UpcomingEntry>,
     pub skipped_slot_count: i32,
+    pub manual_queue_count: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -418,6 +445,7 @@ pub struct PlaybackItem {
     pub episode: Option<EpisodeInfo>,
     pub slot_match: Option<SlotMatch>,
     pub on_fallback: bool,
+    pub is_manual: bool,
     pub duration_sec: Option<f64>,
     pub resume_position_sec: f64,
 }

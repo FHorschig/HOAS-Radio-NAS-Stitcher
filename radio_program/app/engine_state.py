@@ -65,6 +65,18 @@ class EngineDeps:
 
 
 @dataclass(frozen=True)
+class ManualQueueItem:
+    """One manually queued song or podcast episode waiting for playback."""
+
+    id: str
+    source: Source
+    title: str
+    file_path: str | None = None
+    episode: EpisodeInfo | None = None
+    duration_sec: float | None = None
+
+
+@dataclass(frozen=True)
 class TrackDetails:
     """Optional track/episode/slot metadata attached to a TrackPlan."""
 
@@ -72,6 +84,7 @@ class TrackDetails:
     episode: EpisodeInfo | None = None
     slot_match: SlotMatch | None = None
     on_fallback: bool = False
+    is_manual: bool = False
     duration_sec: float | None = None
     resume_position_sec: float = 0.0
 

@@ -43,10 +43,17 @@ class UpcomingService:
         """Initialize service with engine hooks, lock, and caches."""
         self._ctx = ctx
 
+    @property
+    def ctx(self) -> UpcomingContext:
+        """Return UpcomingContext for modular queue helper operations."""
+        return self._ctx
+
     async def get_upcoming(self, limit: int = 30) -> UpcomingResponse:
         """Compute current playback and next N scheduled entries cleanly."""
         program = await self._ctx.db.run(self._ctx.db.get_active_program)
-        sources = await load_program_sources(self._ctx.db, program)
+        manual = self._ctx.runtime.manual_queue_for(program.id)
+        extra = {m.source.id for m in manual}
+        sources = await load_program_sources(self._ctx.db, program, extra)
         inputs = await fetch_inputs(
             self._ctx.db, self._ctx.resolver, program.id, sources
         )
@@ -72,7 +79,14 @@ class UpcomingService:
             peeked = await asyncio.to_thread(
                 peek_all, self._ctx, program_id, files_by_src, limit
             )
-            return collect_paths(peeked, self._ctx.hooks.active_fn())
+            manual_paths = [
+                m.file_path
+                for m in self._ctx.runtime.manual_queue_for(program_id)
+                if m.file_path is not None
+            ]
+            return collect_paths(
+                peeked, self._ctx.hooks.active_fn(), manual_paths
+            )
 
     async def _project_response(
         self,
@@ -108,12 +122,14 @@ class UpcomingService:
             self._ctx.hooks.active_fn(), program.id, self._ctx.clocks.mono_fn()
         )
         skipped = set(self._ctx.runtime.skipped_for(program.id))
+        manual = list(self._ctx.runtime.manual_queue_for(program.id))
         data = ProjectionData(
             inputs.sources,
             peeked,
             durations,
             inputs.episodes_by_src,
             inputs.played_by_src,
+            manual,
         )
         rt = ProjectionRuntime(
             now, limit, skipped, snap, self._ctx.hooks.overrun_cap_sec
@@ -144,6 +160,7 @@ class UpcomingService:
             generated_at=now.isoformat(),
             probing_remaining=probing,
             skipped_slot_count=count_future_skipped(skipped, now),
+            manual_queue_count=len(inp.data.manual_queue),
             current=current,
             items=items,
         )

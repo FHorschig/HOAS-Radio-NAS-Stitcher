@@ -55,6 +55,20 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getQueueCatalog: (q = "", limit = 500) =>
+    request(
+      `./api/stream/upcoming/catalog?q=${encodeURIComponent(q)}&limit=${limit}`
+    ),
+  addManualUpcoming: (payload) =>
+    request("./api/stream/upcoming/manual", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  removeManualUpcoming: (payload) =>
+    request("./api/stream/upcoming/manual/remove", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   skipSlot: () => request("./api/stream/skip-slot", { method: "POST" }),
   skipSong: () => request("./api/stream/skip-song", { method: "POST" }),
   setLanguage: (language) =>

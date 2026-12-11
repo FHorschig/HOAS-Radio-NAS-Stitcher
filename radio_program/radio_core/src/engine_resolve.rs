@@ -9,8 +9,8 @@ use crate::content_rules::{
 };
 use crate::db::RadioDb;
 use crate::models::{
-    EpisodeInfo, NextPlayDecision, PlaybackItem, ProgramDetail, SlotCandidate, SlotMatch, Source,
-    SourceType,
+    EpisodeInfo, ManualQueueEntry, NextPlayDecision, PlaybackItem, ProgramDetail, SlotCandidate,
+    SlotMatch, Source, SourceType,
 };
 use crate::selector::TrackQueueManager;
 
@@ -23,12 +23,72 @@ pub struct ResolveEnv<'a> {
     pub now_dt: DateTime<FixedOffset>,
 }
 
-fn file_stem(file_path: &str) -> String {
+pub fn file_stem(file_path: &str) -> String {
     Path::new(file_path)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(file_path)
         .to_string()
+}
+
+pub fn build_manual_item(
+    db: &RadioDb,
+    program_id: &str,
+    entry: &ManualQueueEntry,
+    env: &ResolveEnv<'_>,
+) -> Option<PlaybackItem> {
+    let source = env.sources.get(&entry.source_id)?.clone();
+    match entry.source_type {
+        SourceType::File => {
+            let fp = entry.file_path.clone()?;
+            let duration_sec = env.durations.get(&fp).copied().or(entry.duration_sec);
+            Some(PlaybackItem {
+                source,
+                media_target: fp.clone(),
+                is_http: false,
+                title: if entry.title.is_empty() {
+                    file_stem(&fp)
+                } else {
+                    entry.title.clone()
+                },
+                file_path: Some(fp),
+                episode: None,
+                slot_match: None,
+                on_fallback: false,
+                is_manual: true,
+                duration_sec,
+                resume_position_sec: 0.0,
+            })
+        }
+        SourceType::Podcast => {
+            let ep = entry.episode.clone()?;
+            let hist_sid = history_source_id(&source).to_string();
+            let mut resume = db
+                .get_podcast_progress(program_id.into(), hist_sid, ep.guid.clone())
+                .ok()
+                .flatten()
+                .unwrap_or(0.0);
+            if let Some(d) = ep.duration_sec.or(entry.duration_sec) {
+                if d > 5.0 && resume >= d - 5.0 {
+                    resume = 0.0;
+                }
+            }
+            Some(PlaybackItem {
+                title: format!("{} - {}", source.name, ep.title),
+                media_target: ep.url.clone(),
+                is_http: true,
+                file_path: None,
+                duration_sec: ep.duration_sec.or(entry.duration_sec),
+                episode: Some(ep),
+                source,
+                slot_match: None,
+                on_fallback: false,
+                is_manual: true,
+                resume_position_sec: resume,
+            })
+        }
+        SourceType::Radio => None,
+    }
 }
 
 pub fn build_item_for_candidate(
@@ -61,6 +121,7 @@ pub fn build_item_for_candidate(
                 episode: None,
                 slot_match,
                 on_fallback,
+                is_manual: false,
                 duration_sec,
                 resume_position_sec: 0.0,
             })
@@ -90,6 +151,7 @@ pub fn build_item_for_candidate(
                 episode: Some(ep),
                 slot_match,
                 on_fallback,
+                is_manual: false,
                 resume_position_sec: resume,
             })
         }
@@ -107,6 +169,7 @@ pub fn build_item_for_candidate(
                 episode: None,
                 slot_match,
                 on_fallback,
+                is_manual: false,
                 duration_sec: None,
                 resume_position_sec: 0.0,
             })

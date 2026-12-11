@@ -16,9 +16,10 @@ export function bindDismissals({ state, actions, popoverRoot, modalRoot }) {
     backdropDown = evt.target === modalRoot;
   });
   modalRoot.addEventListener("click", (evt) => {
-    const isUp = state.modal?.kind === "upcoming";
-    if (backdropDown && evt.target === modalRoot && isUp) {
-      actions.closeModal();
+    const kind = state.modal?.kind;
+    if (backdropDown && evt.target === modalRoot) {
+      if (kind === "upcoming") actions.closeModal();
+      else if (kind === "queue_now") actions.closeQueueNow();
     }
     backdropDown = false;
   });
@@ -26,5 +27,6 @@ export function bindDismissals({ state, actions, popoverRoot, modalRoot }) {
     if (evt.key !== "Escape") return;
     if (state.castOpen) actions.closeCast();
     else if (state.modal?.kind === "upcoming") actions.closeModal();
+    else if (state.modal?.kind === "queue_now") actions.closeQueueNow();
   });
 }

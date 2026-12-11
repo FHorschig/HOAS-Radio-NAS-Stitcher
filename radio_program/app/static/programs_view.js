@@ -8,6 +8,7 @@ import {
   checkCircleIcon,
   deleteIcon,
   editIcon,
+  playlistAddIcon,
 } from "./icons_actions.js";
 import { buildSourceOrderList } from "./source_order_list.js";
 import { newProgramSnapshot } from "./unsaved.js";
@@ -66,21 +67,23 @@ export function renderProgramsView(root, state, actions) {
   clearEl(root);
   const srcMap = new Map(state.sources.map((s) => [s.id, s.name]));
   const [fileIn, importBtn] = buildImportButton(actions);
+  const queueBtn = cardIconBtn(
+    playlistAddIcon(),
+    t("queue_now"),
+    () => actions.openQueueNow(false)
+  );
   root.appendChild(
     el("div", { className: "toolbar" }, [
       el("h2", { text: t("programs_heading") }),
       el("div", { className: "row" }, [
+        queueBtn,
         fileIn,
         importBtn,
-        el(
-          "button",
-          {
-            className: "header-icon-btn btn-primary",
-            title: t("new_program"),
-            "aria-label": t("new_program"),
-            onClick: () => actions.openNewProgramModal(),
-          },
-          [addIcon()]
+        cardIconBtn(
+          addIcon(),
+          t("new_program"),
+          () => actions.openNewProgramModal(),
+          "header-icon-btn btn-primary"
         ),
       ]),
     ])

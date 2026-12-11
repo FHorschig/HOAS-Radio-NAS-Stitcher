@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
@@ -71,6 +72,7 @@ fun UpcomingSheet(
     strings: AppStrings,
     projection: ProjectionResult?,
     onDismiss: () -> Unit,
+    onOpenQueueNow: () -> Unit,
     onReshuffle: () -> Unit,
     onRestoreSkipped: () -> Unit,
     onPlayNext: (UpcomingEntry) -> Unit,
@@ -101,6 +103,12 @@ fun UpcomingSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    IconButton(onClick = onOpenQueueNow) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.PlaylistAdd,
+                            contentDescription = strings.queueNow,
+                        )
+                    }
                     if (skippedCount > 0) {
                         BadgedBox(
                             badge = {
@@ -232,6 +240,7 @@ private fun UpcomingRow(
             ) {
                 val meta = buildString {
                     if (isCurrent) append("${strings.upcomingNowPlaying} · ")
+                    if (entry.isManual) append("${strings.manualBadge} · ")
                     append(durText)
                     append(" · ")
                     append(entry.sourceName)
@@ -241,7 +250,11 @@ private fun UpcomingRow(
                 Text(
                     text = meta,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (entry.onFallback) AmberWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        entry.onFallback -> AmberWarn
+                        entry.isManual -> SkyAccent
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),

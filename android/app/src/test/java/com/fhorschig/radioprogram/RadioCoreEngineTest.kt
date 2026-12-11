@@ -485,6 +485,7 @@ class RadioCoreEngineTest {
                     null,
                     null,
                     newsContent.id,
+                    false,
                     "2026-04-06T08:15:00+02:00",
                 )
             )

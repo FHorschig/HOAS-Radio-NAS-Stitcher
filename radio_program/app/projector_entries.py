@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from app.engine_state import TrackPlan
+from app.engine_state import ManualQueueItem, TrackPlan
 from app.models import ProgramDetail, Source
 from app.models_upcoming import UpcomingEntry
 from app.scheduler import EpisodeInfo, SlotMatch
@@ -31,6 +31,7 @@ class ProjectionData:
     durations: dict[str, float | None]
     episodes_by_source: dict[str, list[EpisodeInfo]]
     played_guids: dict[str, set[str]]
+    manual_queue: list[ManualQueueItem] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

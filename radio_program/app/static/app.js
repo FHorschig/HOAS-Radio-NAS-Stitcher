@@ -13,6 +13,7 @@ import { renderEditorView } from "./editor_view.js";
 import { renderHeader } from "./header.js";
 import { getLang, setLang, t } from "./i18n.js";
 import { renderNewProgramModal, renderProgramsView } from "./programs_view.js";
+import { renderQueueNowModal } from "./queue_now_modal.js";
 import {
   buildSettingsActions, clearSettingsDraft, guardSettingsLeave,
   isSettingsDirty, loadSettingsView, renderSettingsView,
@@ -118,6 +119,7 @@ const render = {
       content_form: renderContentFormModal,
       clear_cache: renderClearCacheModal,
       upcoming: renderUpcomingModal,
+      queue_now: renderQueueNowModal,
     };
     handlers[state.modal.kind]?.(modalRoot, state, actions);
   },

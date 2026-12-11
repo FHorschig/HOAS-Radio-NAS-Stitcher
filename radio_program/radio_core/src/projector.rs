@@ -12,7 +12,8 @@ use crate::models::{
     SlotInstanceKey, SlotMatch, SourceType, UpcomingEntry,
 };
 use crate::projector_emit::{
-    build_active_entry, emit_file, emit_podcast, emit_radio, eval_sim_source, SimState,
+    build_active_entry, emit_file, emit_manual_entry, emit_podcast, emit_radio, eval_sim_source,
+    SimState,
 };
 use crate::projector_time::{count_future_skipped_set, next_any_slot_start, next_interrupt_time};
 use crate::scheduler::{active_slot_matches_at, parse_dt};
@@ -206,19 +207,28 @@ pub fn project_upcoming_inner(
         items: Vec::new(),
     };
     let future_skipped = count_future_skipped_set(skipped_keys, now);
+    let manual_count = data.manual_queue.len() as i32;
     let current = active
         .map(|snap| build_active_entry(program, data, now, overrun_cap_sec, &mut state, snap));
     if let Some(ref cur) = current {
         match cur.ends_at.as_deref().and_then(parse_dt) {
             Some(end_dt) => state.cursor = end_dt,
-            None => {
+            None if data.manual_queue.is_empty() => {
                 return ProjectionResult {
                     current,
                     items: Vec::new(),
                     skipped_slot_count: future_skipped,
+                    manual_queue_count: 0,
                 };
             }
+            None => state.cursor = now,
         }
+    }
+    for manual in &data.manual_queue {
+        if state.items.len() >= limit {
+            break;
+        }
+        emit_manual_entry(&mut state, data, manual);
     }
     let max_steps = limit.max(1) * MAX_SIM_STEPS_FACTOR;
     for _ in 0..max_steps {
@@ -249,6 +259,7 @@ pub fn project_upcoming_inner(
         current,
         items,
         skipped_slot_count: future_skipped,
+        manual_queue_count: manual_count,
     }
 }
 
@@ -268,6 +279,7 @@ pub fn project_upcoming(
             current: None,
             items: Vec::new(),
             skipped_slot_count: 0,
+            manual_queue_count: 0,
         };
     };
     let skipped: HashSet<(String, String)> = skipped_keys
@@ -370,6 +382,7 @@ mod tests {
                 }],
             )]),
             played_guids: HashMap::new(),
+            manual_queue: vec![],
         };
 
         let res = project_upcoming(
@@ -421,6 +434,7 @@ mod tests {
             durations: HashMap::from([("a.mp3".into(), 200.0), ("b.mp3".into(), 200.0)]),
             episodes_by_source: HashMap::new(),
             played_guids: HashMap::new(),
+            manual_queue: vec![],
         };
         let radio_res = project_upcoming(
             prog.clone(),
@@ -446,6 +460,7 @@ mod tests {
             episode: None,
             slot_match: None,
             on_fallback: false,
+            is_manual: false,
             elapsed_sec: 50.0,
             duration_sec: Some(200.0),
             overrun_elapsed_sec: 0.0,
@@ -492,6 +507,7 @@ mod tests {
             durations: HashMap::new(),
             episodes_by_source: HashMap::new(),
             played_guids: HashMap::new(),
+            manual_queue: vec![],
         };
         let res = project_upcoming(
             prog,
@@ -542,6 +558,7 @@ mod tests {
             durations: HashMap::new(),
             episodes_by_source: HashMap::new(),
             played_guids: HashMap::new(),
+            manual_queue: vec![],
         };
         let res = project_upcoming(
             prog,
@@ -574,5 +591,87 @@ mod tests {
             .unwrap()
             .starts_with("2026-04-06T08:00:00"));
         assert_eq!(res.items[3].source_id, "br3_news");
+    }
+
+    #[test]
+    fn projects_manual_entries_and_adjusts_program_behind_them() {
+        use crate::models::ManualQueueEntry;
+        let nas = mk_source("nas", SourceType::File);
+        let rad = mk_source("rad", SourceType::Radio);
+        let prog = ProgramDetail {
+            id: "p1".into(),
+            name: "ManualShift".into(),
+            default_source_id: "nas".into(),
+            fallback_source_id: "rad".into(),
+            source_ids: vec!["nas".into(), "rad".into()],
+            crossfade_ms: 500,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+            slots: vec![mk_slot("s_news", 8 * 60 + 10, 8 * 60 + 15, &["rad"], false)],
+        };
+        let picker = Arc::new(TrackQueueManager::new(Some(3)));
+        let data = ProjectionData {
+            sources: HashMap::from([("nas".into(), nas.clone()), ("rad".into(), rad)]),
+            peeked_decks: HashMap::from([("nas".into(), vec!["bg1.mp3".into(), "bg2.mp3".into()])]),
+            durations: HashMap::from([
+                ("cur.mp3".into(), 180.0),
+                ("man1.mp3".into(), 240.0),
+                ("bg1.mp3".into(), 300.0),
+                ("bg2.mp3".into(), 300.0),
+            ]),
+            episodes_by_source: HashMap::new(),
+            played_guids: HashMap::new(),
+            manual_queue: vec![ManualQueueEntry {
+                id: "m1".into(),
+                source_id: "nas".into(),
+                source_name: "nas".into(),
+                source_type: SourceType::File,
+                title: "man1".into(),
+                file_path: Some("man1.mp3".into()),
+                episode: None,
+                duration_sec: Some(240.0),
+            }],
+        };
+        let snap = ActiveSnapshot {
+            source: nas,
+            title: "cur".into(),
+            file_path: Some("cur.mp3".into()),
+            episode: None,
+            slot_match: None,
+            on_fallback: false,
+            is_manual: false,
+            elapsed_sec: 60.0,
+            duration_sec: Some(180.0),
+            overrun_elapsed_sec: 0.0,
+        };
+        let res = project_upcoming(
+            prog,
+            picker,
+            data,
+            "2026-04-06T08:00:00+02:00".into(),
+            5,
+            vec![],
+            Some(snap),
+            1800.0,
+        );
+        // cur ends 08:02 -> man1 plays 08:02-08:06 -> bg1 plays 08:06-08:10 (truncated to fit 08:10 slot) -> s_news 08:10-08:15
+        assert_eq!(res.manual_queue_count, 1);
+        assert!(res.items[0].is_manual);
+        assert_eq!(res.items[0].manual_id.as_deref(), Some("m1"));
+        assert!(res.items[0].starts_at.starts_with("2026-04-06T08:02:00"));
+        assert!(res.items[0]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:06:00"));
+        assert!(!res.items[1].is_manual);
+        assert!(res.items[1].truncated);
+        assert!(res.items[1].starts_at.starts_with("2026-04-06T08:06:00"));
+        assert!(res.items[1]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:10:00"));
+        assert_eq!(res.items[2].slot_id.as_deref(), Some("s_news"));
     }
 }

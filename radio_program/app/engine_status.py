@@ -105,7 +105,7 @@ def _active_status(
         current_hotness=vote.effective_hotness,
         current_like_count=vote.like_count,
         can_skip_slot=is_playing and det.slot_match is not None,
-        can_skip_song=is_playing and is_file,
+        can_skip_song=is_playing and (is_file or det.is_manual),
         on_fallback=det.on_fallback,
     )
 

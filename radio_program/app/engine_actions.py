@@ -11,6 +11,7 @@ from app.engine_resolve import PlanOutcome, PlaybackPlanner
 from app.engine_state import ActivePlayback, EngineConfig
 from app.engine_transitions import EngineRuntime
 from app.errors import ApiError
+from app.manual_queue import pop_manual_outcome
 from app.models import ProgramDetail
 from app.scheduler import matching_slots
 
@@ -104,8 +105,10 @@ def require_skippable_slot(active: ActivePlayback | None) -> ActivePlayback:
 
 
 def require_skippable_song(active: ActivePlayback | None) -> ActivePlayback:
-    """Return active playback if playing a local file, else raise 409."""
-    if active is None or active.plan.source.type != "file":
+    """Return active playback if file track or manual item, else raise 409."""
+    if active is None or (
+        active.plan.source.type != "file" and not active.plan.details.is_manual
+    ):
         raise ApiError(409, "no_active_song")
     return active
 
@@ -129,28 +132,72 @@ async def prepare_slot_skip(
     runtime: EngineRuntime,
     active: ActivePlayback | None,
 ) -> tuple[ProgramDetail, PlanOutcome]:
-    """Finalize skipped slot history and resolve replacement outcome."""
+    """Finalize skipped slot history and resolve manual or default outcome."""
     cur = require_skippable_slot(active)
     await deps.history.on_slot_skipped(cur)
     program = await deps.db.run(deps.db.get_active_program)
     now = deps.clocks.now_fn()
     mark_overlapping_skipped(runtime, program, cur, now)
+    manual = await pop_manual_outcome(
+        deps.db, deps.planner.resolver, runtime, program.id
+    )
+    if manual is not None:
+        return program, manual
     return program, await deps.planner.resolve_default_or_fallback(
         program, set(), now
     )
 
 
-async def prepare_song_skip(
+async def resolve_planned_next(
     deps: ControllerDeps,
-    active: ActivePlayback | None,
-) -> tuple[ProgramDetail, PlanOutcome]:
-    """Resolve replacement track when skipping a local music track."""
-    cur = require_skippable_song(active)
-    program = await deps.db.run(deps.db.get_active_program)
+    runtime: EngineRuntime,
+    program: ProgramDetail,
+) -> PlanOutcome:
+    """Resolve next manual queue item first, else scheduled program item."""
+    manual = await pop_manual_outcome(
+        deps.db, deps.planner.resolver, runtime, program.id
+    )
+    if manual is not None:
+        return manual
+    return await deps.planner.resolve_next(
+        program,
+        deps.clocks.now_fn(),
+        runtime.skipped_for(program.id),
+        runtime.failed_sources,
+    )
+
+
+async def _resolve_after_song_skip(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program: ProgramDetail,
+    cur: ActivePlayback,
+) -> PlanOutcome:
+    """Resolve replacement after skipping a song or manual item."""
     det = cur.plan.details
-    out = await deps.planner.resolve_source_by_id(
+    if det.is_manual:
+        return await resolve_planned_next(deps, runtime, program)
+    manual = await pop_manual_outcome(
+        deps.db, deps.planner.resolver, runtime, program.id
+    )
+    if manual is not None:
+        return manual
+    return await deps.planner.resolve_source_by_id(
         program.id, cur.plan.source.id, det.on_fallback, det.slot_match
     )
+
+
+async def prepare_song_skip(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    active: ActivePlayback | None,
+) -> tuple[ProgramDetail, PlanOutcome]:
+    """Resolve replacement track when skipping a local song or manual item."""
+    cur = require_skippable_song(active)
+    if cur.plan.details.is_manual and cur.plan.source.type == "podcast":
+        await deps.history.on_slot_skipped(cur)
+    program = await deps.db.run(deps.db.get_active_program)
+    out = await _resolve_after_song_skip(deps, runtime, program, cur)
     return program, out
 
 

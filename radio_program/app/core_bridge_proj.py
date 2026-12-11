@@ -9,6 +9,7 @@ from app.core_bridge import (
     to_rc_program,
     to_rc_source,
 )
+from app.engine_state import ManualQueueItem
 from app.models_upcoming import UpcomingEntry
 from app.projector_entries import (
     ActiveSnapshot,
@@ -16,6 +17,22 @@ from app.projector_entries import (
     ProjectionInput,
 )
 from app.scheduler import episode_to_rc, slot_match_to_rc
+
+
+def to_rc_manual(item: ManualQueueItem) -> Any:
+    """Convert Python ManualQueueItem to Rust UniFFI ManualQueueEntry."""
+    ep = episode_to_rc(item.episode) if item.episode is not None else None
+    rc_src = to_rc_source(item.source)
+    return rc.ManualQueueEntry(
+        id=item.id,
+        source_id=item.source.id,
+        source_name=item.source.name,
+        source_type=rc_src.source_type,
+        title=item.title,
+        file_path=item.file_path,
+        episode=ep,
+        duration_sec=item.duration_sec,
+    )
 
 
 def to_rc_active(snap: ActiveSnapshot) -> Any:
@@ -30,6 +47,7 @@ def to_rc_active(snap: ActiveSnapshot) -> Any:
         episode=ep,
         slot_match=sm,
         on_fallback=det.on_fallback,
+        is_manual=det.is_manual,
         elapsed_sec=snap.elapsed_sec,
         duration_sec=snap.duration_sec,
         overrun_elapsed_sec=snap.overrun_elapsed_sec,
@@ -49,6 +67,7 @@ def to_rc_proj_data(data: ProjectionData) -> Any:
             for k, v in data.episodes_by_source.items()
         },
         played_guids={k: list(v) for k, v in data.played_guids.items()},
+        manual_queue=[to_rc_manual(m) for m in data.manual_queue],
     )
 
 
@@ -64,6 +83,8 @@ def from_rc_upcoming(entry: Any, tz: tzinfo | None = None) -> UpcomingEntry:
     return UpcomingEntry(
         index=int(entry.index),
         is_current=bool(entry.is_current),
+        is_manual=bool(entry.is_manual),
+        manual_id=entry.manual_id,
         starts_at=starts,
         ends_at=_norm_iso(entry.ends_at, tz),
         duration_sec=entry.duration_sec,

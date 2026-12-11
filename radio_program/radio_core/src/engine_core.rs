@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use uuid::Uuid;
+
 use crate::content_rules::{
     effective_episodes_for_source, effective_files_for_source, effective_source_error,
     filter_content_episodes_at, history_source_id, is_radio_content_playable_at,
@@ -8,15 +10,16 @@ use crate::content_rules::{
 };
 use crate::db::RadioDb;
 use crate::engine_resolve::{
-    build_item_for_candidate, resolve_default_or_fallback, resolve_slot_fallback,
-    resolve_standalone_source, ResolveEnv,
+    build_item_for_candidate, build_manual_item, file_stem, resolve_default_or_fallback,
+    resolve_slot_fallback, resolve_standalone_source, ResolveEnv,
 };
 use crate::error::CoreError;
 use crate::models::{
     ActiveSnapshot, CachedPodcastEpisode, EpisodeInfo, FadeSettings, FileMetadataRow,
-    NextPlayDecision, PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory,
-    ProgramUpdateInput, ProgramsList, ProjectionData, ProjectionResult, SelectionMode,
-    SlotCandidate, SlotInstanceKey, SlotMatch, Source, SourceInput, SourceType, TrackVoteState,
+    ManualQueueEntry, ManualQueueInput, NextPlayDecision, PodcastCacheKey, ProgramCreateInput,
+    ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList, ProjectionData,
+    ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch, Source,
+    SourceInput, SourceType, TrackVoteState, MAX_MANUAL_QUEUE,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
@@ -29,6 +32,7 @@ const DEFAULT_OVERRUN_CAP_SEC: f64 = 1800.0;
 struct RuntimeState {
     skipped_slots: HashMap<String, HashSet<(String, String)>>,
     failed_sources: HashSet<String>,
+    manual_queue: HashMap<String, Vec<ManualQueueEntry>>,
 }
 
 fn source_map(db: &RadioDb) -> Result<HashMap<String, Source>, CoreError> {
@@ -433,8 +437,12 @@ impl RadioCore {
         active_slot_id: Option<String>,
         active_window_start: Option<String>,
         active_source_id: Option<String>,
+        active_is_manual: bool,
         now_iso: String,
     ) -> Result<bool, CoreError> {
+        if active_is_manual {
+            return Ok(false);
+        }
         let program = self.db.get_program(program_id.clone())?;
         let Some(now) = parse_dt(&now_iso) else {
             return Ok(false);
@@ -606,19 +614,26 @@ impl RadioCore {
                 });
             }
         }
+        let (skipped, manual_queue) = {
+            let rt = self.runtime.lock().unwrap();
+            (
+                rt.skipped_slots
+                    .get(&program.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                rt.manual_queue
+                    .get(&program.id)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
         let data = ProjectionData {
             sources,
             peeked_decks,
             durations,
             episodes_by_source,
             played_guids,
-        };
-        let skipped = {
-            let rt = self.runtime.lock().unwrap();
-            rt.skipped_slots
-                .get(&program.id)
-                .cloned()
-                .unwrap_or_default()
+            manual_queue,
         };
         Ok(project_upcoming_inner(
             &program,
@@ -699,9 +714,140 @@ impl RadioCore {
         let skipped = rt.skipped_slots.get(&program.id).unwrap_or(&empty);
         Ok(count_future_skipped_set(skipped, now_dt))
     }
+
+    pub fn list_manual_queue(&self) -> Result<Vec<ManualQueueEntry>, CoreError> {
+        let program = self.db.get_active_program()?;
+        let rt = self.runtime.lock().unwrap();
+        Ok(rt
+            .manual_queue
+            .get(&program.id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub fn has_manual_queue(&self) -> Result<bool, CoreError> {
+        let program = self.db.get_active_program()?;
+        let rt = self.runtime.lock().unwrap();
+        Ok(rt
+            .manual_queue
+            .get(&program.id)
+            .map(|q| !q.is_empty())
+            .unwrap_or(false))
+    }
+
+    pub fn enqueue_manual_item(
+        &self,
+        input: ManualQueueInput,
+    ) -> Result<ManualQueueEntry, CoreError> {
+        let program = self.db.get_active_program()?;
+        let Some(source) = self.db.get_source(input.source_id.clone())? else {
+            return Err(CoreError::not_found("source_not_found", "Source not found"));
+        };
+        let entry = build_manual_entry(&source, input)?;
+        let mut rt = self.runtime.lock().unwrap();
+        let queue = rt.manual_queue.entry(program.id).or_default();
+        if queue.len() >= MAX_MANUAL_QUEUE {
+            return Err(CoreError::conflict(
+                "manual_queue_full",
+                "Up to 5 items can be queued manually",
+            ));
+        }
+        queue.push(entry.clone());
+        Ok(entry)
+    }
+
+    pub fn remove_manual_item(&self, manual_id: String) -> Result<bool, CoreError> {
+        let program = self.db.get_active_program()?;
+        let mut rt = self.runtime.lock().unwrap();
+        let Some(queue) = rt.manual_queue.get_mut(&program.id) else {
+            return Ok(false);
+        };
+        let before = queue.len();
+        queue.retain(|e| e.id != manual_id);
+        Ok(queue.len() < before)
+    }
+}
+
+fn build_manual_entry(
+    source: &Source,
+    input: ManualQueueInput,
+) -> Result<ManualQueueEntry, CoreError> {
+    let id = Uuid::new_v4().to_string();
+    match source.source_type {
+        SourceType::File => {
+            let fp = input.file_path.unwrap_or_default().trim().to_string();
+            if fp.is_empty() {
+                return Err(CoreError::validation(
+                    "validation_error",
+                    "file_path is required for music sources",
+                ));
+            }
+            let title = file_stem(&fp);
+            Ok(ManualQueueEntry {
+                id,
+                source_id: source.id.clone(),
+                source_name: source.name.clone(),
+                source_type: SourceType::File,
+                title,
+                file_path: Some(fp),
+                episode: None,
+                duration_sec: input.duration_sec,
+            })
+        }
+        SourceType::Podcast => {
+            let Some(ep) = input.episode else {
+                return Err(CoreError::validation(
+                    "validation_error",
+                    "episode is required for podcast sources",
+                ));
+            };
+            if ep.guid.trim().is_empty() || ep.url.trim().is_empty() {
+                return Err(CoreError::validation(
+                    "validation_error",
+                    "episode guid and url are required",
+                ));
+            }
+            let title = ep.title.clone();
+            let dur = ep.duration_sec.or(input.duration_sec);
+            Ok(ManualQueueEntry {
+                id,
+                source_id: source.id.clone(),
+                source_name: source.name.clone(),
+                source_type: SourceType::Podcast,
+                title,
+                file_path: None,
+                episode: Some(ep),
+                duration_sec: dur,
+            })
+        }
+        SourceType::Radio => Err(CoreError::validation(
+            "validation_error",
+            "Only music tracks or podcast episodes can be queued manually",
+        )),
+    }
 }
 
 impl RadioCore {
+    fn pop_manual_playback_item(
+        &self,
+        program_id: &str,
+        env: &ResolveEnv<'_>,
+    ) -> Option<crate::models::PlaybackItem> {
+        loop {
+            let next = {
+                let mut rt = self.runtime.lock().unwrap();
+                let queue = rt.manual_queue.get_mut(program_id)?;
+                if queue.is_empty() {
+                    return None;
+                }
+                queue.remove(0)
+            };
+            if let Some(item) = build_manual_item(&self.db, program_id, &next, env) {
+                return Some(item);
+            }
+        }
+    }
+
     fn resolve_item_inner(
         &self,
         now_iso: String,
@@ -724,6 +870,17 @@ impl RadioCore {
             source_errors: &source_errors,
             now_dt,
         };
+        if allow_fallback {
+            if let Some(item) = self.pop_manual_playback_item(&program.id, &env) {
+                return Ok(NextPlayDecision {
+                    item: Some(item),
+                    completed_slot_key: None,
+                    status_note_code: None,
+                    error_code: None,
+                    error_detail: None,
+                });
+            }
+        }
         let (skipped, mut failed) = {
             let rt = self.runtime.lock().unwrap();
             let skip = rt
@@ -1167,6 +1324,7 @@ mod tests {
                 None,
                 None,
                 Some("br3_live".into()),
+                false,
                 "2026-04-06T09:05:00+02:00".into(),
             )
             .unwrap());
@@ -1305,6 +1463,7 @@ mod tests {
                 Some(sm.slot.id.clone()),
                 Some(sm.window_start.clone()),
                 Some("nas_default".into()),
+                false,
                 "2026-04-06T09:06:00+02:00".into(),
             )
             .unwrap());
@@ -1314,6 +1473,7 @@ mod tests {
                 Some(sm.slot.id),
                 Some(sm.window_start),
                 Some("nas_default".into()),
+                false,
                 "2026-04-06T09:31:00+02:00".into(),
             )
             .unwrap());
@@ -1503,6 +1663,7 @@ mod tests {
                 None,
                 None,
                 Some(jazz.id.clone()),
+                false,
                 "2026-04-06T06:59:00+02:00".into(),
             )
             .unwrap());
@@ -1512,6 +1673,7 @@ mod tests {
                 None,
                 None,
                 Some(jazz.id.clone()),
+                false,
                 "2026-04-06T07:00:00+02:00".into(),
             )
             .unwrap());
@@ -1537,6 +1699,7 @@ mod tests {
                 None,
                 None,
                 Some(news.id.clone()),
+                false,
                 "2026-04-06T07:09:00+02:00".into(),
             )
             .unwrap());
@@ -1546,6 +1709,7 @@ mod tests {
                 None,
                 None,
                 Some(news.id),
+                false,
                 "2026-04-06T07:10:00+02:00".into(),
             )
             .unwrap());
@@ -1692,5 +1856,121 @@ mod tests {
 
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);
+    }
+
+    #[test]
+    fn manual_queue_fifo_limit_removal_and_playback_resolution() {
+        let (path, core) = temp_core("manual_queue");
+        let files = HashMap::from([(
+            "nas_default".into(),
+            vec!["bg1.mp3".into(), "bg2.mp3".into(), "m1.mp3".into()],
+        )]);
+        let durations = HashMap::from([
+            ("bg1.mp3".into(), 180.0),
+            ("bg2.mp3".into(), 180.0),
+            ("m1.mp3".into(), 120.0),
+        ]);
+
+        // Enqueue 4 songs + 1 podcast episode = 5 (max)
+        let mut ids = Vec::new();
+        for idx in 1..=4 {
+            let e = core
+                .enqueue_manual_item(ManualQueueInput {
+                    source_id: "nas_default".into(),
+                    file_path: Some(format!("m{idx}.mp3")),
+                    episode: None,
+                    duration_sec: Some(120.0),
+                })
+                .unwrap();
+            ids.push(e.id);
+        }
+        let pod_ep = EpisodeInfo {
+            guid: "ep-manual".into(),
+            title: "Manual Episode".into(),
+            url: "https://example.com/ep.mp3".into(),
+            published_at: None,
+            duration_sec: Some(600.0),
+        };
+        let e5 = core
+            .enqueue_manual_item(ManualQueueInput {
+                source_id: "ard_0630".into(),
+                file_path: None,
+                episode: Some(pod_ep),
+                duration_sec: Some(600.0),
+            })
+            .unwrap();
+        ids.push(e5.id);
+        assert_eq!(core.list_manual_queue().unwrap().len(), 5);
+
+        // 6th item rejected with manual_queue_full without losing existing 5
+        let err = core
+            .enqueue_manual_item(ManualQueueInput {
+                source_id: "nas_default".into(),
+                file_path: Some("m6.mp3".into()),
+                episode: None,
+                duration_sec: None,
+            })
+            .unwrap_err();
+        assert!(format!("{err:?}").contains("manual_queue_full"));
+        assert_eq!(core.list_manual_queue().unwrap().len(), 5);
+
+        // Reshuffle must NOT delete manual entries
+        core.reshuffle_upcoming(None, None, None).unwrap();
+        assert_eq!(core.list_manual_queue().unwrap().len(), 5);
+
+        // Remove entry #2 only -> 4 remain in exact order
+        assert!(core.remove_manual_item(ids[1].clone()).unwrap());
+        let after_rm = core.list_manual_queue().unwrap();
+        assert_eq!(after_rm.len(), 4);
+        assert_eq!(after_rm[0].file_path.as_deref(), Some("m1.mp3"));
+        assert_eq!(after_rm[1].file_path.as_deref(), Some("m3.mp3"));
+        assert_eq!(after_rm[3].source_type, SourceType::Podcast);
+
+        // Projection lists all 4 manual items first
+        let proj = core
+            .project_upcoming_items(
+                "2026-04-06T08:00:00+02:00".into(),
+                6,
+                files.clone(),
+                HashMap::new(),
+                durations.clone(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(proj.manual_queue_count, 4);
+        assert!(proj.items[0].is_manual);
+        assert_eq!(proj.items[0].file_path.as_deref(), Some("m1.mp3"));
+        assert!(proj.items[3].is_manual);
+        assert!(!proj.items[4].is_manual);
+
+        // Active manual item must not be interrupted by schedule switch
+        assert!(!core
+            .needs_schedule_switch(
+                "standardprogramm".into(),
+                None,
+                None,
+                Some("nas_default".into()),
+                true,
+                "2026-04-06T08:00:00+02:00".into(),
+            )
+            .unwrap());
+
+        // Pop first manual item via resolve_next_item -> 3 remain
+        let first = core
+            .resolve_next_item(
+                "2026-04-06T08:00:00+02:00".into(),
+                files,
+                HashMap::new(),
+                durations,
+                HashMap::new(),
+            )
+            .unwrap()
+            .item
+            .unwrap();
+        assert!(first.is_manual);
+        assert_eq!(first.file_path.as_deref(), Some("m1.mp3"));
+        assert_eq!(core.list_manual_queue().unwrap().len(), 3);
+
+        let _ = std::fs::remove_file(path);
     }
 }

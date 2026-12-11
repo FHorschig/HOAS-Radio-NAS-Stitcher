@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.core_bridge import is_radio_content_playable
-from app.engine_state import ActivePlayback, EngineConfig
+from app.engine_state import ActivePlayback, EngineConfig, ManualQueueItem
 from app.models import ProgramDetail, Source
 from app.models_api import FadeSettingsPayload
 from app.scheduler import SlotMatch, active_slot_matches
@@ -23,6 +23,7 @@ class EngineRuntime:
     """Mutable scheduling/error bookkeeping owned by StreamEngine."""
 
     skipped_slots: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    manual_queue: dict[str, list[ManualQueueItem]] = field(default_factory=dict)
     failed_sources: set[str] = field(default_factory=set)
     nas_errors: int = 0
     next_retry_mono: float = 0.0
@@ -31,6 +32,10 @@ class EngineRuntime:
     def skipped_for(self, program_id: str) -> set[tuple[str, str]]:
         """Return mutable set of skipped/completed slot keys for program."""
         return self.skipped_slots.setdefault(program_id, set())
+
+    def manual_queue_for(self, program_id: str) -> list[ManualQueueItem]:
+        """Return mutable FIFO list of manually queued items for program."""
+        return self.manual_queue.setdefault(program_id, [])
 
     def set_note(self, code: str | None, mono_now: float, ttl: float) -> None:
         """Set or clear transient status_note_code with TTL."""
@@ -119,6 +124,28 @@ def _higher_radio_opened(
     )
 
 
+def _slot_or_radio_switch(
+    active: ActivePlayback,
+    program: ProgramDetail,
+    now: datetime,
+    skipped: set[tuple[str, str]],
+    radio_ctx: tuple[dict[str, Source], set[str]] | None,
+) -> bool:
+    """Return True if slot boundary or timed radio window requires switch."""
+    matches = active_slot_matches(program.slots, now, skipped)
+    top = matches[0] if matches else None
+    cur_match = active.plan.details.slot_match
+    if (cur_match is None and top is not None) or (
+        cur_match is not None and _slot_changed(cur_match, top, now)
+    ):
+        return True
+    if not is_radio_content_playable(active.plan.source, now):
+        return True
+    return _higher_radio_opened(
+        active.plan.source.id, _priority_chain(program, top), now, radio_ctx
+    )
+
+
 def needs_schedule_switch(
     active: ActivePlayback,
     program: ProgramDetail,
@@ -129,17 +156,9 @@ def needs_schedule_switch(
     """Return True if schedule or Radio Content window requires switching."""
     if active.program_id != program.id:
         return True
-    matches = active_slot_matches(program.slots, now, skipped)
-    top = matches[0] if matches else None
-    cur_match = active.plan.details.slot_match
-    if (cur_match is None and top is not None) or (
-        cur_match is not None and _slot_changed(cur_match, top, now)
-    ):
-        return True
-    if not is_radio_content_playable(active.plan.source, now):
-        return True
-    chain = _priority_chain(program, top)
-    return _higher_radio_opened(active.plan.source.id, chain, now, radio_ctx)
+    if active.plan.details.is_manual:
+        return False
+    return _slot_or_radio_switch(active, program, now, skipped, radio_ctx)
 
 
 def _slot_changed(

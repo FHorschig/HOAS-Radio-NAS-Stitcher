@@ -33,6 +33,7 @@ class TransitionCoordinatorTest {
         episode = null,
         slotMatch = null,
         onFallback = false,
+        isManual = false,
         durationSec = 180.0,
         resumePositionSec = 0.0,
     )

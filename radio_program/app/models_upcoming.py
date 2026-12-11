@@ -8,6 +8,8 @@ class UpcomingEntry(BaseModel):
 
     index: int
     is_current: bool = False
+    is_manual: bool = False
+    manual_id: str | None = None
     starts_at: str
     ends_at: str | None = None
     duration_sec: float | None = None
@@ -39,6 +41,8 @@ class UpcomingResponse(BaseModel):
     generated_at: str
     probing_remaining: int = 0
     skipped_slot_count: int = 0
+    manual_queue_count: int = 0
+    manual_queue_limit: int = 5
     current: UpcomingEntry | None = None
     items: list[UpcomingEntry]
 
@@ -81,3 +85,41 @@ class QueueRestoreSlotsRequest(BaseModel):
     """Request body for POST /api/stream/upcoming/restore-slots."""
 
     limit: int = Field(default=30, ge=1, le=100)
+
+
+class QueueManualAddRequest(BaseModel):
+    """Request body for POST /api/stream/upcoming/manual."""
+
+    source_id: str
+    file_path: str | None = None
+    episode_guid: str | None = None
+    limit: int = Field(default=30, ge=1, le=100)
+
+
+class QueueManualRemoveRequest(BaseModel):
+    """Request body for POST /api/stream/upcoming/manual/remove."""
+
+    manual_id: str
+    limit: int = Field(default=30, ge=1, le=100)
+
+
+class QueueCatalogItem(BaseModel):
+    """Single searchable song or podcast episode across all sources."""
+
+    source_id: str
+    source_name: str
+    source_type: SourceType
+    title: str
+    subtitle: str = ""
+    file_path: str | None = None
+    episode_guid: str | None = None
+    published_at: str | None = None
+    duration_sec: float | None = None
+
+
+class QueueCatalogResponse(BaseModel):
+    """Response payload for GET /api/stream/upcoming/catalog."""
+
+    items: list[QueueCatalogItem]
+    manual_queue_count: int = 0
+    manual_queue_limit: int = 5

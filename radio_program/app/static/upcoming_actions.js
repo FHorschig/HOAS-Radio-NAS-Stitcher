@@ -35,18 +35,98 @@ export function createUpcomingActions(ctx) {
       }
     }
   };
-  return buildActions({ state, refreshStatus, render, applyData, runMut });
+  return buildActions({
+    state, runAction, refreshStatus, render, applyData, runMut,
+  });
 }
 
-function buildActions({ state, refreshStatus, render, applyData, runMut }) {
+function buildManualActions(ctx) {
+  const { state, runAction, refreshStatus, render, runMut } = ctx;
+  const loadCatalog = async () => {
+    const m = state.modal;
+    if (!m || m.kind !== "queue_now") return;
+    m.loading = true;
+    render.modal();
+    await runAction(async () => {
+      const res = await api.getQueueCatalog("", 500);
+      if (state.modal?.kind !== "queue_now") return;
+      state.modal.items = res.items || [];
+      state.modal.count = res.manual_queue_count || 0;
+      state.modal.limit = res.manual_queue_limit || 5;
+    });
+    if (state.modal?.kind === "queue_now") {
+      state.modal.loading = false;
+      render.modal();
+    }
+  };
   return {
-    openUpcoming: async () => {
-      if (!(await guardModalClose(state))) {
-        return;
-      }
-      state.modal = { kind: "upcoming" };
+    openQueueNow: async (returnToUpcoming = false) => {
+      if (!(await guardModalClose(state))) return;
+      state.modal = {
+        kind: "queue_now",
+        returnToUpcoming: Boolean(returnToUpcoming),
+        query: "",
+        type: "all",
+        items: [],
+        loading: true,
+        busy: false,
+        count: state.upcomingData?.manual_queue_count || 0,
+        limit: state.upcomingData?.manual_queue_limit || 5,
+      };
       render.header();
-      return runMut(() => api.getUpcoming(LIMIT));
+      await loadCatalog();
+    },
+    refreshQueueCatalog: () => loadCatalog(),
+    addManualUpcoming: async (item) => {
+      const m = state.modal;
+      if (m?.kind === "queue_now") {
+        m.busy = true;
+        render.modal();
+      }
+      await runAction(async () => {
+        const res = await api.addManualUpcoming({
+          source_id: item.source_id,
+          file_path: item.file_path || null,
+          episode_guid: item.episode_guid || null,
+          limit: LIMIT,
+        });
+        state.upcomingData = res;
+        if (state.modal?.kind === "queue_now") {
+          state.modal.count = res.manual_queue_count || 0;
+          state.modal.limit = res.manual_queue_limit || 5;
+        }
+        await refreshStatus();
+      }, t("queue_now_added", { title: item.title }));
+      if (state.modal?.kind === "queue_now") {
+        state.modal.busy = false;
+        render.modal();
+      }
+    },
+    removeManualUpcoming: (manualId) =>
+      runMut(() =>
+        api.removeManualUpcoming({ manual_id: manualId, limit: LIMIT })
+      ),
+  };
+}
+
+function buildActions(ctx) {
+  const { state, refreshStatus, render, applyData, runMut } = ctx;
+  const openUpcoming = async () => {
+    if (!(await guardModalClose(state))) return;
+    state.modal = { kind: "upcoming" };
+    render.header();
+    return runMut(() => api.getUpcoming(LIMIT));
+  };
+  const manual = buildManualActions(ctx);
+  return {
+    ...manual,
+    openUpcoming,
+    closeQueueNow: async () => {
+      const back = Boolean(state.modal?.returnToUpcoming);
+      state.modal = null;
+      render.modal();
+      render.header();
+      if (back) await openUpcoming();
     },
     refreshUpcoming: () => runMut(() => api.getUpcoming(LIMIT)),
     refreshUpcomingQuiet: () => {

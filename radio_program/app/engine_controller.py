@@ -128,12 +128,9 @@ class PlaybackController:
         crossfade: bool,
         preserve_eof_tail: bool = False,
     ) -> None:
-        """Resolve next TrackPlan via PlaybackPlanner and activate it."""
-        out = await self._deps.planner.resolve_next(
-            program,
-            self._deps.clocks.now_fn(),
-            self.runtime.skipped_for(program.id),
-            self.runtime.failed_sources,
+        """Resolve next TrackPlan (manual queue first, then planner)."""
+        out = await engine_switch.resolve_planned_next(
+            self._deps, self.runtime, program
         )
         mode = TransitionMode(crossfade, preserve_eof_tail)
         await self._apply_outcome(program, out, mode)
@@ -234,8 +231,8 @@ class PlaybackController:
         await self._apply_outcome(prog, out, TransitionMode(True))
 
     async def skip_song(self) -> None:
-        """Skip currently playing local NAS song to next shuffled track."""
+        """Skip currently playing NAS song or manual item to next track."""
         prog, out = await engine_actions.prepare_song_skip(
-            self._deps, self.active
+            self._deps, self.runtime, self.active
         )
         await self._apply_outcome(prog, out, TransitionMode(True))
