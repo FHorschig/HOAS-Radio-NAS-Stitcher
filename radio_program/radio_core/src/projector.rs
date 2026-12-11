@@ -211,17 +211,21 @@ pub fn project_upcoming_inner(
     let current = active
         .map(|snap| build_active_entry(program, data, now, overrun_cap_sec, &mut state, snap));
     if let Some(ref cur) = current {
-        match cur.ends_at.as_deref().and_then(parse_dt) {
-            Some(end_dt) => state.cursor = end_dt,
-            None if data.manual_queue.is_empty() => {
-                return ProjectionResult {
-                    current,
-                    items: Vec::new(),
-                    skipped_slot_count: future_skipped,
-                    manual_queue_count: 0,
-                };
+        if cur.source_type == SourceType::Radio && !data.manual_queue.is_empty() {
+            state.cursor = now;
+        } else {
+            match cur.ends_at.as_deref().and_then(parse_dt) {
+                Some(end_dt) => state.cursor = end_dt,
+                None if data.manual_queue.is_empty() => {
+                    return ProjectionResult {
+                        current,
+                        items: Vec::new(),
+                        skipped_slot_count: future_skipped,
+                        manual_queue_count: 0,
+                    };
+                }
+                None => state.cursor = now,
             }
-            None => state.cursor = now,
         }
     }
     for manual in &data.manual_queue {
@@ -673,5 +677,73 @@ mod tests {
             .unwrap()
             .starts_with("2026-04-06T08:10:00"));
         assert_eq!(res.items[2].slot_id.as_deref(), Some("s_news"));
+    }
+
+    #[test]
+    fn projects_manual_immediately_when_bounded_radio_is_active() {
+        use crate::models::ManualQueueEntry;
+        let radio = mk_source("rad", SourceType::Radio);
+        let nas = mk_source("nas", SourceType::File);
+        let slot = mk_slot("s_rad", 8 * 60, 8 * 60 + 30, &["rad"], false);
+        let prog = ProgramDetail {
+            id: "p1".into(),
+            name: "RadShift".into(),
+            default_source_id: "rad".into(),
+            fallback_source_id: "rad".into(),
+            source_ids: vec!["rad".into(), "nas".into()],
+            crossfade_ms: 500,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+            slots: vec![slot.clone()],
+        };
+        let picker = Arc::new(TrackQueueManager::new(Some(1)));
+        let data = ProjectionData {
+            sources: HashMap::from([("rad".into(), radio.clone()), ("nas".into(), nas)]),
+            peeked_decks: HashMap::new(),
+            durations: HashMap::from([("m1.mp3".into(), 180.0)]),
+            episodes_by_source: HashMap::new(),
+            played_guids: HashMap::new(),
+            manual_queue: vec![ManualQueueEntry {
+                id: "m1".into(),
+                source_id: "nas".into(),
+                source_name: "nas".into(),
+                source_type: SourceType::File,
+                title: "m1".into(),
+                file_path: Some("m1.mp3".into()),
+                episode: None,
+                duration_sec: Some(180.0),
+            }],
+        };
+        let snap = ActiveSnapshot {
+            source: radio,
+            title: "rad".into(),
+            file_path: None,
+            episode: None,
+            slot_match: Some(SlotMatch {
+                slot,
+                window_start: "2026-04-06T08:00:00+02:00".into(),
+                window_end: "2026-04-06T08:30:00+02:00".into(),
+                is_hourly: false,
+            }),
+            on_fallback: false,
+            is_manual: false,
+            elapsed_sec: 60.0,
+            duration_sec: None,
+            overrun_elapsed_sec: 0.0,
+        };
+        let res = project_upcoming(
+            prog,
+            picker,
+            data,
+            "2026-04-06T08:01:00+02:00".into(),
+            3,
+            vec![],
+            Some(snap),
+            1800.0,
+        );
+        assert!(res.items[0].is_manual);
+        assert!(res.items[0].starts_at.starts_with("2026-04-06T08:01:00"));
+        assert_eq!(res.items[1].source_type, SourceType::Radio);
+        assert!(res.items[1].starts_at.starts_with("2026-04-06T08:04:00"));
     }
 }

@@ -1,8 +1,10 @@
 import { api } from "./api.js";
 import { t } from "./i18n.js";
+import { syncQueueNowDom } from "./queue_now_modal.js";
 import { guardModalClose } from "./unsaved.js";
 
 const LIMIT = 30;
+const CATALOG_LIMIT = 200;
 const HTTP_CONFLICT = 409;
 
 export function createUpcomingActions(ctx) {
@@ -42,24 +44,32 @@ export function createUpcomingActions(ctx) {
 
 function buildManualActions(ctx) {
   const { state, runAction, refreshStatus, render, runMut } = ctx;
-  const loadCatalog = async () => {
+  const sync = () => syncQueueNowDom(state, actionsRef.cur);
+  const actionsRef = { cur: null };
+  const loadCatalog = async (refresh = false) => {
     const m = state.modal;
     if (!m || m.kind !== "queue_now") return;
+    const seq = (m.reqSeq || 0) + 1;
+    m.reqSeq = seq;
     m.loading = true;
-    render.modal();
+    sync();
     await runAction(async () => {
-      const res = await api.getQueueCatalog("", 500);
-      if (state.modal?.kind !== "queue_now") return;
+      const res = await api.getQueueCatalog(
+        m.query || "", m.type || "all", refresh, CATALOG_LIMIT
+      );
+      if (state.modal?.kind !== "queue_now" || state.modal.reqSeq !== seq) {
+        return;
+      }
       state.modal.items = res.items || [];
       state.modal.count = res.manual_queue_count || 0;
       state.modal.limit = res.manual_queue_limit || 5;
     });
-    if (state.modal?.kind === "queue_now") {
+    if (state.modal?.kind === "queue_now" && state.modal.reqSeq === seq) {
       state.modal.loading = false;
-      render.modal();
+      sync();
     }
   };
-  return {
+  const out = {
     openQueueNow: async (returnToUpcoming = false) => {
       if (!(await guardModalClose(state))) return;
       state.modal = {
@@ -70,18 +80,21 @@ function buildManualActions(ctx) {
         items: [],
         loading: true,
         busy: false,
+        reqSeq: 0,
         count: state.upcomingData?.manual_queue_count || 0,
         limit: state.upcomingData?.manual_queue_limit || 5,
       };
       render.header();
-      await loadCatalog();
+      render.modal();
+      await loadCatalog(false);
     },
-    refreshQueueCatalog: () => loadCatalog(),
+    searchQueueCatalog: (refresh = false) => loadCatalog(refresh),
+    refreshQueueCatalog: () => loadCatalog(true),
     addManualUpcoming: async (item) => {
       const m = state.modal;
       if (m?.kind === "queue_now") {
         m.busy = true;
-        render.modal();
+        sync();
       }
       await runAction(async () => {
         const res = await api.addManualUpcoming({
@@ -99,7 +112,7 @@ function buildManualActions(ctx) {
       }, t("queue_now_added", { title: item.title }));
       if (state.modal?.kind === "queue_now") {
         state.modal.busy = false;
-        render.modal();
+        sync();
       }
     },
     removeManualUpcoming: (manualId) =>
@@ -107,6 +120,8 @@ function buildManualActions(ctx) {
         api.removeManualUpcoming({ manual_id: manualId, limit: LIMIT })
       ),
   };
+  actionsRef.cur = out;
+  return out;
 }
 
 function buildActions(ctx) {

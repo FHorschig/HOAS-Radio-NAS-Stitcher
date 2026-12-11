@@ -51,8 +51,10 @@ class UpcomingService:
     async def get_upcoming(self, limit: int = 30) -> UpcomingResponse:
         """Compute current playback and next N scheduled entries cleanly."""
         program = await self._ctx.db.run(self._ctx.db.get_active_program)
-        manual = self._ctx.runtime.manual_queue_for(program.id)
-        extra = {m.source.id for m in manual}
+        act = self._ctx.hooks.active_fn()
+        extra = {
+            m.source.id for m in self._ctx.runtime.manual_queue_for(program.id)
+        } | ({act.plan.source.id} if act is not None else set())
         sources = await load_program_sources(self._ctx.db, program, extra)
         inputs = await fetch_inputs(
             self._ctx.db, self._ctx.resolver, program.id, sources
@@ -79,14 +81,9 @@ class UpcomingService:
             peeked = await asyncio.to_thread(
                 peek_all, self._ctx, program_id, files_by_src, limit
             )
-            manual_paths = [
-                m.file_path
-                for m in self._ctx.runtime.manual_queue_for(program_id)
-                if m.file_path is not None
-            ]
-            return collect_paths(
-                peeked, self._ctx.hooks.active_fn(), manual_paths
-            )
+            manual = self._ctx.runtime.manual_queue_for(program_id)
+            mpaths = [m.file_path for m in manual if m.file_path is not None]
+            return collect_paths(peeked, self._ctx.hooks.active_fn(), mpaths)
 
     async def _project_response(
         self,

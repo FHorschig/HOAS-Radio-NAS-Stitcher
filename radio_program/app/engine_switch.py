@@ -62,16 +62,24 @@ def eof_ready_for_switch(worker: InputWorker, crossfade_ms: int) -> bool:
     return worker.buffered_bytes <= lead_bytes
 
 
-async def is_eof_ready(deps: ControllerDeps, active: ActivePlayback) -> bool:
+async def is_eof_ready(
+    deps: ControllerDeps,
+    active: ActivePlayback,
+    runtime: EngineRuntime | None = None,
+) -> bool:
     """Return True when active worker reached EOF or its fade+preroll window."""
     if not active.worker.eof:
         return False
     fade = await deps.db.run(deps.db.get_fade_settings)
-    fade_ms = (
-        fade.same_source_crossfade_ms
-        if active.plan.source.type == "file"
-        else 0
-    )
+    manual = runtime.manual_queue_for(active.program_id) if runtime else []
+    if manual:
+        fade_ms = resolve_crossfade_ms(active, manual[0].source, fade)
+    else:
+        fade_ms = (
+            fade.same_source_crossfade_ms
+            if active.plan.source.type == "file"
+            else 0
+        )
     return eof_ready_for_switch(active.worker, fade_ms)
 
 
@@ -193,6 +201,7 @@ async def resolve_eof_next(
 ) -> tuple[PlanOutcome, TransitionMode]:
     """Resolve next track after clean EOF (manual queue takes precedence)."""
     mode = TransitionMode(crossfade=True, preserve_eof_tail=True)
+    engine_actions.mark_podcast_slot_done(runtime, program.id, active)
     manual = await pop_manual_outcome(
         deps.db, deps.planner.resolver, runtime, program.id
     )
@@ -200,7 +209,6 @@ async def resolve_eof_next(
         return manual, mode
     if active.plan.source.type == "file" and not active.plan.details.is_manual:
         return await resolve_same_source(deps, program.id, active), mode
-    engine_actions.mark_podcast_slot_done(runtime, program.id, active)
     return await resolve_planned_next(deps, runtime, program), mode
 
 
@@ -213,6 +221,8 @@ async def resolve_failure_next(
 ) -> PlanOutcome:
     """Record failure and resolve NAS retry or fallback outcome."""
     engine_actions.record_worker_failure(runtime, active, error_code)
+    if active.plan.details.is_manual:
+        return await resolve_planned_next(deps, runtime, program)
     if engine_actions.should_retry_nas(
         runtime, active, deps.cfg.retries.max_nas_errors
     ):

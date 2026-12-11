@@ -67,7 +67,7 @@ class PlaybackController:
         if active.worker.is_stalled(self._deps.cfg.watchdog_sec):
             await self._handle_failure(program, active, "stream_stalled")
             return True
-        if await engine_switch.is_eof_ready(self._deps, active):
+        if await engine_switch.is_eof_ready(self._deps, active, self.runtime):
             await self._handle_eof(program, active)
             return True
         return False

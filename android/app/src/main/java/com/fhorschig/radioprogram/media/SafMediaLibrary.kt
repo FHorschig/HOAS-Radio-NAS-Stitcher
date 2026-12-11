@@ -114,14 +114,19 @@ class SafMediaLibrary(
         val newPaths = found.mapTo(HashSet(found.size)) { it.relPath }
         previous?.files?.forEach { old ->
             if (old.relPath !in newPaths) {
+                uriIndex.remove(scopedKey(treeUriString, old.relPath), old)
                 uriIndex.remove(old.relPath, old)
             }
         }
         for (item in found) {
+            uriIndex[scopedKey(treeUriString, item.relPath)] = item
             uriIndex[item.relPath] = item
         }
         found
     }
+
+    private fun scopedKey(treeUriString: String, relPath: String): String =
+        "$treeUriString\u0000$relPath"
 
     private fun walkTree(
         dir: DocumentFile,
@@ -149,7 +154,12 @@ class SafMediaLibrary(
         }
     }
 
-    fun resolveContentUri(relPath: String): Uri? = uriIndex[relPath]?.contentUri
+    fun resolveContentUri(relPath: String, treeUriString: String? = null): Uri? {
+        if (!treeUriString.isNullOrBlank()) {
+            uriIndex[scopedKey(treeUriString, relPath)]?.contentUri?.let { return it }
+        }
+        return uriIndex[relPath]?.contentUri
+    }
 
     suspend fun getDurations(
         files: List<LocalAudioFile>,

@@ -16,7 +16,7 @@ from app.models import Source
 from app.models_upcoming import QueueManualAddRequest
 from app.scheduler import EpisodeInfo
 from app.sources import SourceResolver
-from app.sources_media import SourceResolveError
+from app.sources_media import AUDIO_EXTENSIONS, SourceResolveError
 from app.sources_rss import RssFetchError
 
 LOGGER = logging.getLogger(__name__)
@@ -81,9 +81,7 @@ async def _build_manual_podcast_plan(
         duration_sec=ep.duration_sec or entry.duration_sec,
         resume_position_sec=resume,
     )
-    return TrackPlan(
-        source, target, is_http, f"{source.name} - {ep.title}", det
-    )
+    return TrackPlan(source, target, is_http, ep.title, det)
 
 
 async def build_manual_plan(
@@ -121,17 +119,40 @@ async def pop_manual_outcome(
     return None
 
 
-def _validate_media_file(
-    resolver: SourceResolver, file_path: str | None
-) -> str:
-    """Validate non-empty relative file path exists on configured media root."""
-    fp = (file_path or "").strip()
-    if not fp:
-        raise ApiError(400, "validation_error", "file_path is required")
+def _ensure_source_scope(
+    resolver: SourceResolver, source: Source, full: Path
+) -> None:
+    """Raise 400 if full path is outside source's configured folder."""
     try:
-        resolver.resolve_file_path(fp)
+        src_root = resolver.resolve_file_path(source.path or "")
+    except SourceResolveError as exc:
+        raise ApiError(400, "validation_error", str(exc)) from exc
+    if not full.is_relative_to(src_root):
+        raise ApiError(400, "validation_error", "file outside source folder")
+
+
+def _resolve_existing_file(resolver: SourceResolver, fp: str) -> Path:
+    """Resolve relative media path and verify it is an existing file."""
+    try:
+        full = resolver.resolve_file_path(fp)
     except SourceResolveError as exc:
         raise ApiError(404, "file_not_found", str(exc)) from exc
+    if not full.is_file():
+        raise ApiError(404, "file_not_found", fp)
+    return full
+
+
+def _validate_media_file(
+    resolver: SourceResolver, source: Source, file_path: str | None
+) -> str:
+    """Validate relative audio file exists inside source's media folder."""
+    fp = (file_path or "").strip()
+    if not fp or any(p.startswith(".") for p in Path(fp).parts):
+        raise ApiError(400, "validation_error", "valid file_path is required")
+    full = _resolve_existing_file(resolver, fp)
+    if full.suffix.lower() not in AUDIO_EXTENSIONS:
+        raise ApiError(400, "validation_error", "unsupported audio file")
+    _ensure_source_scope(resolver, source, full)
     return fp
 
 
@@ -141,7 +162,7 @@ async def _manual_file_entry(
     file_path: str | None,
 ) -> ManualQueueItem:
     """Validate and construct ManualQueueItem for a music file."""
-    fp = _validate_media_file(resolver, file_path)
+    fp = _validate_media_file(resolver, source, file_path)
     dur = await resolver.metadata.get_cached(fp)
     return ManualQueueItem(
         id=str(uuid4()),

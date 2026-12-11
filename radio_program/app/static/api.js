@@ -55,10 +55,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getQueueCatalog: (q = "", limit = 500) =>
-    request(
-      `./api/stream/upcoming/catalog?q=${encodeURIComponent(q)}&limit=${limit}`
-    ),
+  getQueueCatalog: (q = "", kind = "all", refresh = false, limit = 200) => {
+    const p = new URLSearchParams({ q, kind, limit: String(limit) });
+    if (refresh) p.set("refresh", "true");
+    return request(`./api/stream/upcoming/catalog?${p.toString()}`);
+  },
   addManualUpcoming: (payload) =>
     request("./api/stream/upcoming/manual", {
       method: "POST",

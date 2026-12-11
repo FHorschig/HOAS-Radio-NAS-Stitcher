@@ -9,7 +9,7 @@ from app.engine_mixer import PcmMixer
 from app.engine_proc import InputWorker
 from app.engine_resolve import PlaybackPlanner
 from app.engine_state import EngineConfig, EngineDeps
-from app.models import StreamState
+from app.models import ProgramDetail, StreamState
 from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
 
 STARTUP_GRACE_RATIO = 0.25
@@ -101,13 +101,19 @@ def build_upcoming(
     ctrl: PlaybackController,
     lock: asyncio.Lock,
     skip_slot_fn: Callable[[], Awaitable[None]],
+    clear_preroll_fn: Callable[[], None],
 ) -> UpcomingService:
     """Assemble UpcomingService bound to engine runtime, lock, and hooks."""
+
+    async def _preempt_radio(prog: ProgramDetail) -> None:
+        await ctrl.switch_to_planned(prog, True)
+        clear_preroll_fn()
+
     hooks = EngineHooks(
         active_fn=lambda: ctrl.active,
         state_fn=lambda: ctrl.state,
         skip_active_slot_fn=skip_slot_fn,
-        preempt_radio_fn=lambda prog: ctrl.switch_to_planned(prog, True),
+        preempt_radio_fn=_preempt_radio,
         overrun_cap_sec=deps.options.config.retries.overrun_cap_sec,
     )
     ctx = UpcomingContext(

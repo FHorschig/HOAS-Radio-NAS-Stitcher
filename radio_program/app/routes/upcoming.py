@@ -1,6 +1,9 @@
+from typing import Literal
+
 from fastapi import APIRouter, Query
 
 from app.manual_catalog import (
+    CatalogQuery,
     enqueue_manual_upcoming,
     fetch_queue_catalog,
     remove_manual_upcoming,
@@ -35,9 +38,12 @@ async def get_queue_catalog(
     svc: ServicesDep,
     q: str = Query(default=""),
     limit: int = Query(default=100, ge=1, le=500),
+    kind: Literal["all", "file", "podcast"] = Query(default="all"),
+    refresh: bool = Query(default=False),
 ) -> QueueCatalogResponse:
     """Search songs and podcast episodes across all root sources."""
-    return await fetch_queue_catalog(svc.engine.upcoming, q, limit)
+    req = CatalogQuery(query=q, limit=limit, kind=kind, refresh=refresh)
+    return await fetch_queue_catalog(svc.engine.upcoming, req)
 
 
 @router.post("/manual", response_model=UpcomingResponse)

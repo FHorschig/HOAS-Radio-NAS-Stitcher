@@ -50,7 +50,11 @@ class StreamEngine:
         self._ctrl = build_controller(deps, self._mixer, self._now)
         self._tasks = _EngineTasks()
         self.upcoming = build_upcoming(
-            deps, self._ctrl, self._tasks.lock, self.skip_slot
+            deps,
+            self._ctrl,
+            self._tasks.lock,
+            self.skip_slot,
+            self._encoder.clear_preroll,
         )
 
     def _now(self) -> datetime:

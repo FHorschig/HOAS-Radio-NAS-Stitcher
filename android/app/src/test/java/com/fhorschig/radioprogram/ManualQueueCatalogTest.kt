@@ -37,7 +37,7 @@ class ManualQueueCatalogTest {
             ),
         )
         assertEquals(2, ManualQueueCatalog.filterCatalog(items, "").size)
-        assertEquals(1, ManualQueueCatalog.filterCatalog(items, "samurai".take(0), QueueCatalogFilter.MUSIC).size)
+        assertEquals(1, ManualQueueCatalog.filterCatalog(items, "", QueueCatalogFilter.MUSIC).size)
         assertEquals(1, ManualQueueCatalog.filterCatalog(items, "morning", QueueCatalogFilter.ALL).size)
         assertEquals(0, ManualQueueCatalog.filterCatalog(items, "morning", QueueCatalogFilter.MUSIC).size)
         assertEquals(1, ManualQueueCatalog.filterCatalog(items, "0630", QueueCatalogFilter.PODCAST).size)

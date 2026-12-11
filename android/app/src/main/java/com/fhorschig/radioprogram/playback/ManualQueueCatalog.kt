@@ -3,9 +3,13 @@ package com.fhorschig.radioprogram.playback
 import com.fhorschig.radioprogram.media.HttpFetcher
 import com.fhorschig.radioprogram.media.SafMediaLibrary
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import uniffi.radio_core.EpisodeInfo
 import uniffi.radio_core.RadioCore
+import uniffi.radio_core.Source
 import uniffi.radio_core.SourceType
 
 const val MAX_MANUAL_QUEUE = 5
@@ -54,6 +58,61 @@ object ManualQueueCatalog {
         }
     }
 
+    private suspend fun loadSourceItems(
+        src: Source,
+        library: SafMediaLibrary,
+        fetcher: HttpFetcher,
+        bypassCache: Boolean,
+    ): List<QueueCatalogItem> = when (src.sourceType) {
+        SourceType.FILE -> {
+            val scanned = runCatching {
+                library.scanFolder(src.path, forceRefresh = bypassCache)
+            }.getOrDefault(emptyList())
+            val durations = if (scanned.isNotEmpty()) {
+                runCatching { library.getDurations(scanned, probeMissingLimit = 0) }
+                    .getOrDefault(emptyMap())
+            } else {
+                emptyMap()
+            }
+            scanned.map { file ->
+                QueueCatalogItem(
+                    sourceId = src.id,
+                    sourceName = src.name,
+                    sourceType = SourceType.FILE,
+                    title = fileStem(file.relPath),
+                    subtitle = file.relPath,
+                    filePath = file.relPath,
+                    durationSec = durations[file.relPath],
+                )
+            }
+        }
+
+        SourceType.PODCAST -> {
+            val url = src.url.orEmpty()
+            if (url.isBlank()) {
+                emptyList()
+            } else {
+                val eps = runCatching {
+                    fetcher.fetchPodcastEpisodes(url, bypassCache = bypassCache)
+                }.getOrDefault(emptyList())
+                val seenGuids = HashSet<String>(eps.size)
+                eps.filter { seenGuids.add(it.guid) }.map { ep ->
+                    QueueCatalogItem(
+                        sourceId = src.id,
+                        sourceName = src.name,
+                        sourceType = SourceType.PODCAST,
+                        title = ep.title,
+                        subtitle = src.name,
+                        episode = ep,
+                        durationSec = ep.durationSec,
+                    )
+                }
+            }
+        }
+
+        SourceType.RADIO -> emptyList()
+    }
+
     suspend fun loadCatalog(
         core: RadioCore,
         library: SafMediaLibrary,
@@ -63,59 +122,10 @@ object ManualQueueCatalog {
         val roots = core.listRootSources().filter {
             it.sourceType == SourceType.FILE || it.sourceType == SourceType.PODCAST
         }
-        val out = mutableListOf<QueueCatalogItem>()
-        for (src in roots) {
-            when (src.sourceType) {
-                SourceType.FILE -> {
-                    val scanned = runCatching {
-                        library.scanFolder(src.path, forceRefresh = bypassCache)
-                    }.getOrDefault(emptyList())
-                    val durations = if (scanned.isNotEmpty()) {
-                        runCatching { library.getDurations(scanned, probeMissingLimit = 0) }
-                            .getOrDefault(emptyMap())
-                    } else {
-                        emptyMap()
-                    }
-                    for (file in scanned) {
-                        out.add(
-                            QueueCatalogItem(
-                                sourceId = src.id,
-                                sourceName = src.name,
-                                sourceType = SourceType.FILE,
-                                title = fileStem(file.relPath),
-                                subtitle = file.relPath,
-                                filePath = file.relPath,
-                                durationSec = durations[file.relPath],
-                            )
-                        )
-                    }
-                }
-
-                SourceType.PODCAST -> {
-                    val url = src.url.orEmpty()
-                    if (url.isNotBlank()) {
-                        val eps = runCatching {
-                            fetcher.fetchPodcastEpisodes(url, bypassCache = bypassCache)
-                        }.getOrDefault(emptyList())
-                        for (ep in eps) {
-                            out.add(
-                                QueueCatalogItem(
-                                    sourceId = src.id,
-                                    sourceName = src.name,
-                                    sourceType = SourceType.PODCAST,
-                                    title = ep.title,
-                                    subtitle = src.name,
-                                    episode = ep,
-                                    durationSec = ep.durationSec,
-                                )
-                            )
-                        }
-                    }
-                }
-
-                SourceType.RADIO -> Unit
-            }
+        coroutineScope {
+            roots.map { src ->
+                async { loadSourceItems(src, library, fetcher, bypassCache) }
+            }.awaitAll().flatten()
         }
-        out
     }
 }

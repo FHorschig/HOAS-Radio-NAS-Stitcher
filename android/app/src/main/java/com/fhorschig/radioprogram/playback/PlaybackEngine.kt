@@ -75,6 +75,7 @@ data class PlaybackUiState(
     val episode: EpisodeInfo? = null,
     val slotMatch: SlotMatch? = null,
     val onFallback: Boolean = false,
+    val isManual: Boolean = false,
     val currentVote: Int = 0,
     val currentHotness: Double = 0.0,
     val currentLikeCount: Int = 0,
@@ -91,7 +92,7 @@ data class PlaybackUiState(
         get() = state == UiStreamState.PAUSED
 
     val canSkipSong: Boolean
-        get() = isActive && source?.sourceType == SourceType.FILE
+        get() = isActive && (source?.sourceType == SourceType.FILE || isManual)
 
     val canSkipSlot: Boolean
         get() = isActive && slotMatch != null
@@ -584,6 +585,10 @@ class PlaybackEngine(
 
     fun skipSong() {
         val cur = activeItem ?: return
+        if (cur.isManual && cur.source.sourceType == SourceType.PODCAST) {
+            skipPodcastEpisode()
+            return
+        }
         if (cur.source.sourceType != SourceType.FILE && !cur.isManual) return
         scope.launch {
             val usePlanned = cur.isManual || withContext(Dispatchers.IO) {
@@ -709,8 +714,19 @@ class PlaybackEngine(
 
         maybeRecordHistoryOnTick(cur, elapsed, dur)
 
+        if (cur.source.sourceType == SourceType.RADIO) {
+            val hasManual = withContext(Dispatchers.IO) {
+                runCatching { core.hasManualQueue() }.getOrDefault(false)
+            }
+            if (hasManual) {
+                switchToPlanned(crossfade = true)
+                return
+            }
+        }
+
         val deckDurMs = activeDeck.duration
         val deckPosMs = activeDeck.currentPosition
+        val maxFadeMs = maxOf(fadeSettings.crossfadeMs, fadeSettings.sameSourceCrossfadeMs)
         if (transitions.canPreTrigger(cur) &&
             activeDeck.playbackState == Player.STATE_READY &&
             deckDurMs != C.TIME_UNSET &&
@@ -718,12 +734,29 @@ class PlaybackEngine(
                 cur.source.sourceType,
                 deckDurMs,
                 deckPosMs,
-                fadeSettings.sameSourceCrossfadeMs,
+                maxFadeMs,
             )
         ) {
-            transitions.beginPreTrigger(cur)
-            handleCleanEof(preTriggered = true)
-            return
+            val nextManual = withContext(Dispatchers.IO) {
+                runCatching { core.listManualQueue().firstOrNull() }.getOrNull()
+            }
+            val leadFadeMs = when {
+                nextManual == null -> fadeSettings.sameSourceCrossfadeMs
+                nextManual.sourceType == SourceType.PODCAST -> 0
+                nextManual.sourceId != cur.source.id -> fadeSettings.crossfadeMs
+                else -> fadeSettings.sameSourceCrossfadeMs
+            }
+            if (leadFadeMs > 0 && CrossfadeMath.shouldPreTriggerEof(
+                    cur.source.sourceType,
+                    deckDurMs,
+                    deckPosMs,
+                    leadFadeMs,
+                )
+            ) {
+                transitions.beginPreTrigger(cur)
+                handleCleanEof(preTriggered = true)
+                return
+            }
         }
 
         if (nowMs - lastScheduleCheckMs < SCHEDULE_CHECK_INTERVAL_MS) {
@@ -1216,9 +1249,11 @@ class PlaybackEngine(
         oldCleanEof: Boolean,
         fallbackDepth: Int,
     ) {
-        failedMediaTargets.add(failedItem.mediaTarget)
-        core.markSourceFailed(failedItem.source.id)
-        consecutiveRecoveryFailures += 1
+        if (!failedItem.isManual) {
+            failedMediaTargets.add(failedItem.mediaTarget)
+            core.markSourceFailed(failedItem.source.id)
+            consecutiveRecoveryFailures += 1
+        }
         if (fallbackDepth < MAX_FILE_ERRORS) {
             val env = gatherEnv(includeAllSources = false)
             val fallbackDec = withContext(Dispatchers.IO) {
@@ -1393,6 +1428,7 @@ class PlaybackEngine(
             episode = item.episode,
             slotMatch = item.slotMatch,
             onFallback = item.onFallback,
+            isManual = item.isManual,
             currentVote = voteState?.vote ?: 0,
             currentHotness = voteState?.effectiveHotness ?: 0.0,
             currentLikeCount = voteState?.likeCount ?: 0,
@@ -1406,7 +1442,9 @@ class PlaybackEngine(
 
     private suspend fun resolvePlayableUri(item: PlaybackItem): Uri? {
         return when (item.source.sourceType) {
-            SourceType.FILE -> item.filePath?.let { library.resolveContentUri(it) }
+            SourceType.FILE -> item.filePath?.let {
+                library.resolveContentUri(it, item.source.path)
+            }
             SourceType.PODCAST -> {
                 val ep = item.episode
                 val localFile = if (ep != null) {
@@ -1598,14 +1636,16 @@ class PlaybackEngine(
             }.map { Unit }
         }
         if (result.isSuccess) {
-            val cur = activeItem
-            val st = _uiState.value.state
-            val liveRadio = (st == UiStreamState.PLAYING || st == UiStreamState.CONNECTING) &&
-                cur?.source?.sourceType == SourceType.RADIO
-            if (liveRadio) {
-                switchToPlanned(crossfade = true)
+            scope.launch {
+                val cur = activeItem
+                val st = _uiState.value.state
+                val liveRadio = (st == UiStreamState.PLAYING || st == UiStreamState.CONNECTING) &&
+                    cur?.source?.sourceType == SourceType.RADIO
+                if (liveRadio) {
+                    switchToPlanned(crossfade = true)
+                }
+                refreshUpcoming()
             }
-            refreshUpcoming()
         }
         return result
     }

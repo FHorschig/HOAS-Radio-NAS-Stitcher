@@ -1,3 +1,5 @@
+import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.db import Database
@@ -17,6 +19,16 @@ from app.sources import SourceResolver
 from app.sources_media import SourceResolveError
 from app.sources_rss import RssFetchError
 from app.upcoming import UpcomingContext, UpcomingService
+
+
+@dataclass(frozen=True)
+class CatalogQuery:
+    """Parameters for searching the cross-source Queue Now catalog."""
+
+    query: str = ""
+    limit: int = 100
+    kind: str = "all"
+    refresh: bool = False
 
 
 def _matches_query(q: str, *parts: str) -> bool:
@@ -76,51 +88,65 @@ async def _source_catalog_items(
     resolver: SourceResolver,
     source: Source,
     query: str,
+    refresh: bool,
 ) -> list[QueueCatalogItem]:
     """Fetch and filter catalog entries for one root file/podcast source."""
     if source.type == "file":
         try:
-            files = await resolver.list_source_files(source)
+            files = await resolver.list_source_files(
+                source, bypass_cache=refresh
+            )
         except SourceResolveError:
             return []
         return _file_catalog_items(source, files, query)
     try:
-        episodes = await resolver.rss.fetch(source.url)
+        episodes = await resolver.rss.fetch(source.url, bypass_cache=refresh)
     except RssFetchError:
         return []
     return _podcast_catalog_items(source, episodes, query)
 
 
+def _matching_roots(sources: list[Source], kind: str) -> list[Source]:
+    """Return root file/podcast sources matching the requested kind filter."""
+    return [
+        s
+        for s in sources
+        if s.parent_source_id is None
+        and s.type != "radio"
+        and kind in ("all", s.type)
+    ]
+
+
 async def search_queue_catalog(
     db: Database,
     resolver: SourceResolver,
-    query: str,
-    limit: int,
-) -> list[QueueCatalogItem]:
-    """Search songs and podcast episodes across all root sources."""
-    sources = await db.run(db.list_sources)
-    roots = [
-        s for s in sources if s.parent_source_id is None and s.type != "radio"
-    ]
-    needle = query.strip().lower()
-    items: list[QueueCatalogItem] = []
-    for src in roots:
-        items.extend(await _source_catalog_items(resolver, src, needle))
-    return items[:limit]
+    req: CatalogQuery,
+) -> tuple[list[QueueCatalogItem], int]:
+    """Search songs/podcasts across root sources concurrently."""
+    roots = _matching_roots(await db.run(db.list_sources), req.kind)
+    needle = req.query.strip().lower()
+    groups = await asyncio.gather(
+        *(
+            _source_catalog_items(resolver, s, needle, req.refresh)
+            for s in roots
+        )
+    )
+    items = [item for group in groups for item in group]
+    return items[: req.limit], len(items)
 
 
 async def fetch_queue_catalog(
     upcoming: UpcomingService,
-    query: str,
-    limit: int,
+    req: CatalogQuery,
 ) -> QueueCatalogResponse:
     """Return searchable cross-source catalog plus manual queue count."""
     ctx = upcoming.ctx
     program = await ctx.db.run(ctx.db.get_active_program)
-    items = await search_queue_catalog(ctx.db, ctx.resolver, query, limit)
+    items, total = await search_queue_catalog(ctx.db, ctx.resolver, req)
     count = len(ctx.runtime.manual_queue_for(program.id))
     return QueueCatalogResponse(
         items=items,
+        total=total,
         manual_queue_count=count,
         manual_queue_limit=MAX_MANUAL_QUEUE,
     )

@@ -1,14 +1,17 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 
+from app import engine_switch
 from app.engine_state import ActivePlayback, TrackDetails, TrackPlan
 from app.main import create_ingress_app
-from app.models import ProgramUpdate, Source
+from app.models import ProgramSlot, ProgramUpdate, Source, SourcePayload
 from app.routes.deps import AppServices
+from app.scheduler import SlotMatch
 from tests.test_upcoming_routes import (
     HTTP_CONFLICT,
     HTTP_OK,
@@ -71,7 +74,7 @@ async def _assert_catalog_and_cap(client: httpx.AsyncClient) -> list[str]:
     for idx in range(1, MAX_MANUAL):
         res = await _add_manual(
             client,
-            {"source_id": "nas_default", "file_path": f"track_{idx}.mp3"},
+            {"source_id": "nas_default", "file_path": f"s{idx}.mp3"},
         )
         assert res.status_code == HTTP_OK
         ids.append(res.json()["items"][idx - 1]["manual_id"])
@@ -82,7 +85,7 @@ async def _assert_catalog_and_cap(client: httpx.AsyncClient) -> list[str]:
     assert res5.json()["manual_queue_count"] == MAX_MANUAL
     ids.append(res5.json()["items"][MAX_MANUAL - 1]["manual_id"])
     sixth = await _add_manual(
-        client, {"source_id": "nas_default", "file_path": "track_6.mp3"}
+        client, {"source_id": "nas_default", "file_path": "s1.mp3"}
     )
     assert sixth.status_code == HTTP_CONFLICT
     assert sixth.json()["code"] == "manual_queue_full"
@@ -129,6 +132,8 @@ def _make_active_radio(program_id: str, radio: Source) -> ActivePlayback:
         clean_eof=False,
         is_drained=True,
         stop=_noop_stop,
+        status=SimpleNamespace(stderr_lines=[]),
+        proc=SimpleNamespace(returncode=1),
     )
     plan = TrackPlan(radio, radio.url or "", True, radio.name, TrackDetails())
     return ActivePlayback(program_id, plan, worker, 0.0)  # type: ignore[arg-type]
@@ -156,18 +161,102 @@ async def test_manual_queue_preempts_live_radio_and_pushes_back(
     async with _manual_client(tmp_path) as (svc, client):
         _activate_live_radio(svc)
         res = await _add_manual(
-            client, {"source_id": "nas_default", "file_path": "track_1.mp3"}
+            client, {"source_id": "nas_default", "file_path": "s1.mp3"}
         )
         assert res.status_code == HTTP_OK
         b1 = res.json()
         assert b1["current"]["is_manual"] is True
-        assert b1["current"]["file_path"] == "track_1.mp3"
+        assert b1["current"]["file_path"] == "s1.mp3"
         assert b1["items"][0]["source_id"] == "br3_live"
         res2 = await _add_manual(
-            client, {"source_id": "nas_default", "file_path": "track_2.mp3"}
+            client, {"source_id": "nas_default", "file_path": "s2.mp3"}
         )
         b2 = res2.json()
-        assert b2["current"]["file_path"] == "track_1.mp3"
+        assert b2["current"]["file_path"] == "s1.mp3"
         assert b2["items"][0]["is_manual"] is True
-        assert b2["items"][0]["file_path"] == "track_2.mp3"
+        assert b2["items"][0]["file_path"] == "s2.mp3"
         assert b2["items"][1]["source_id"] == "br3_live"
+
+
+async def test_manual_catalog_kind_filter_and_file_validation(
+    tmp_path: Path,
+) -> None:
+    """Verify kind=podcast bypasses file limit and invalid files reject."""
+    async with _manual_client(tmp_path) as (svc, client):
+        (svc.resolver.media_dir / "notes.txt").write_text("hi")
+        (svc.resolver.media_dir / ".hidden.mp3").write_bytes(b"0")
+        sub = svc.resolver.media_dir / "rock"
+        sub.mkdir()
+        (sub / "jam.mp3").write_bytes(b"0")
+        sub_src = svc.db.create_source(
+            SourcePayload(name="Rock", type="file", path="rock")
+        )
+        cat = await client.get(
+            "/api/stream/upcoming/catalog?kind=podcast&limit=1"
+        )
+        assert cat.status_code == HTTP_OK
+        assert cat.json()["items"][0]["source_type"] == "podcast"
+        bad_cases = [
+            ("nas_default", "missing.mp3", 404),
+            ("nas_default", ".", 404),
+            ("nas_default", "notes.txt", 400),
+            ("nas_default", ".hidden.mp3", 400),
+            (sub_src.id, "s1.mp3", 400),
+        ]
+        for sid, fp, expected in bad_cases:
+            r = await _add_manual(client, {"source_id": sid, "file_path": fp})
+            assert r.status_code == expected
+
+
+def _make_pod_slot_active(
+    prog_id: str, pod: Source
+) -> tuple[SlotMatch, ActivePlayback]:
+    """Build synthetic active podcast slot with end_on_episode_conclude=True."""
+    slot = ProgramSlot(
+        id="s_pod",
+        name="Pod",
+        start_minute=480,
+        end_minute=510,
+        end_on_episode_conclude=True,
+        source_ids=[pod.id],
+    )
+    now = datetime(2026, 4, 6, 8, 5, tzinfo=timezone.utc)
+    sm = SlotMatch(slot=slot, window_start=now, window_end=now, is_hourly=False)
+    plan = TrackPlan(
+        pod,
+        "https://example.com/1.mp3",
+        True,
+        "Ep",
+        TrackDetails(slot_match=sm),
+    )
+    return sm, ActivePlayback(
+        prog_id, plan, _make_active_radio(prog_id, pod).worker, 0.0
+    )
+
+
+async def test_manual_eof_completes_podcast_slot_and_failure_isolates(
+    tmp_path: Path,
+) -> None:
+    """Verify EOF marks podcast slot done and manual failure avoids poison."""
+    async with _manual_client(tmp_path) as (svc, client):
+        await _add_manual(
+            client, {"source_id": "nas_default", "file_path": "s1.mp3"}
+        )
+        ctrl = svc.engine._ctrl  # pylint: disable=protected-access
+        deps = ctrl._deps  # pylint: disable=protected-access
+        prog = svc.db.get_active_program()
+        pod = svc.db.get_source("ard_0630")
+        assert pod is not None
+        sm, pod_act = _make_pod_slot_active(prog.id, pod)
+        out, _ = await engine_switch.resolve_eof_next(
+            deps, ctrl.runtime, prog, pod_act
+        )
+        assert sm.instance_key in ctrl.runtime.skipped_for(prog.id)
+        assert out.plan is not None and out.plan.details.is_manual
+        man_act = ActivePlayback(
+            prog.id, out.plan, _make_active_radio(prog.id, pod).worker, 0.0
+        )
+        await engine_switch.resolve_failure_next(
+            deps, ctrl.runtime, prog, man_act, "decode_failed"
+        )
+        assert "nas_default" not in ctrl.runtime.failed_sources

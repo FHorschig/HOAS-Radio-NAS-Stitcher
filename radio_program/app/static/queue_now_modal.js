@@ -1,28 +1,40 @@
 import { clearEl, el } from "./dom.js";
 import { t } from "./i18n.js";
-import {
-  addIcon,
-  closeIcon,
-  refreshIcon,
-} from "./icons_actions.js";
+import { addIcon, closeIcon, refreshIcon } from "./icons_actions.js";
 
-const RENDER_LIMIT = 80;
+const RENDER_LIMIT = 120;
+const DEBOUNCE_MS = 220;
 
 export function renderQueueNowModal(root, state, actions) {
   const m = state.modal;
   if (!m || m.kind !== "queue_now") return;
-  const prevScroll = root.querySelector(".queue-now-list")?.scrollTop || 0;
   clearEl(root);
   const listEl = el("div", { className: "queue-now-list" });
   const box = el("div", { className: "modal-box upcoming-modal" }, [
     buildHeadRow(actions),
     buildMetaRow(m, actions),
-    buildSearchBar(m, listEl, actions),
+    buildSearchBar(m, actions),
     listEl,
   ]);
   root.appendChild(box);
   renderCatalogRows(listEl, m, actions);
-  listEl.scrollTop = prevScroll;
+}
+
+export function syncQueueNowDom(state, actions) {
+  const m = state.modal;
+  if (!m || m.kind !== "queue_now") return;
+  const badge = document.querySelector(".queue-now-count");
+  if (badge) {
+    const full = m.count >= m.limit;
+    badge.className = full
+      ? "badge badge-warn queue-now-count"
+      : "badge badge-manual queue-now-count";
+    badge.textContent = t("queue_now_limit", { count: m.count, max: m.limit });
+  }
+  const refBtn = document.querySelector(".queue-now-refresh");
+  if (refBtn) refBtn.disabled = Boolean(m.loading);
+  const listEl = document.querySelector(".queue-now-list");
+  if (listEl) renderCatalogRows(listEl, m, actions);
 }
 
 function buildHeadRow(actions) {
@@ -44,15 +56,17 @@ function buildHeadRow(actions) {
 
 function buildMetaRow(m, actions) {
   const full = m.count >= m.limit;
-  const badgeCls = full ? "badge badge-warn" : "badge badge-manual";
+  const cls = full
+    ? "badge badge-warn queue-now-count"
+    : "badge badge-manual queue-now-count";
   const countText = t("queue_now_limit", { count: m.count, max: m.limit });
   return el("div", { className: "upcoming-controls" }, [
-    el("span", { className: badgeCls, text: countText }),
+    el("span", { className: cls, text: countText }),
     el(
       "button",
       {
         type: "button",
-        className: "header-icon-btn",
+        className: "header-icon-btn queue-now-refresh",
         title: t("cast_refresh"),
         "aria-label": t("cast_refresh"),
         disabled: Boolean(m.loading),
@@ -63,7 +77,8 @@ function buildMetaRow(m, actions) {
   ]);
 }
 
-function buildSearchBar(m, listEl, actions) {
+function buildSearchBar(m, actions) {
+  let timer = null;
   const searchIn = el("input", {
     type: "search",
     className: "filter-search",
@@ -71,7 +86,8 @@ function buildSearchBar(m, listEl, actions) {
     placeholder: t("queue_now_search"),
     onInput: (e) => {
       m.query = e.target.value;
-      renderCatalogRows(listEl, m, actions);
+      clearTimeout(timer);
+      timer = setTimeout(() => actions.searchQueueCatalog(false), DEBOUNCE_MS);
     },
   });
   const typeSel = el(
@@ -79,7 +95,7 @@ function buildSearchBar(m, listEl, actions) {
     {
       onChange: (e) => {
         m.type = e.target.value;
-        renderCatalogRows(listEl, m, actions);
+        actions.searchQueueCatalog(false);
       },
     },
     [
@@ -92,28 +108,17 @@ function buildSearchBar(m, listEl, actions) {
   return el("div", { className: "filter-bar" }, [searchIn, typeSel]);
 }
 
-function filterCatalog(m) {
-  const q = (m.query || "").trim().toLowerCase();
-  const type = m.type || "all";
-  return (m.items || []).filter((item) => {
-    if (type !== "all" && item.source_type !== type) return false;
-    if (!q) return true;
-    const hay = `${item.title} ${item.subtitle} ${item.source_name}`;
-    return hay.toLowerCase().includes(q);
-  });
-}
-
 function renderCatalogRows(listEl, m, actions) {
   const prevScroll = listEl.scrollTop || 0;
   const frag = document.createDocumentFragment();
-  if (m.loading) {
+  if (m.loading && !(m.items || []).length) {
     frag.appendChild(
       el("div", { className: "muted", text: t("loading_items") })
     );
     listEl.replaceChildren(frag);
     return;
   }
-  const shown = filterCatalog(m).slice(0, RENDER_LIMIT);
+  const shown = (m.items || []).slice(0, RENDER_LIMIT);
   if (!shown.length) {
     frag.appendChild(
       el("div", { className: "muted", text: t("queue_now_empty") })

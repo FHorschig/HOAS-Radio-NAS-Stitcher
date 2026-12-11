@@ -121,5 +121,6 @@ class QueueCatalogResponse(BaseModel):
     """Response payload for GET /api/stream/upcoming/catalog."""
 
     items: list[QueueCatalogItem]
+    total: int = 0
     manual_queue_count: int = 0
     manual_queue_limit: int = 5

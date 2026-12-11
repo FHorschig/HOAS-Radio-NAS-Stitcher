@@ -217,8 +217,7 @@ class PlaybackPlanner:
     ) -> PlanOutcome:
         """Resolve program default source, falling back through chain."""
         pairs = [
-            (sid, idx > 0)
-            for idx, sid in enumerate(program.effective_source_ids())
+            (s, i > 0) for i, s in enumerate(program.effective_source_ids())
         ]
         return await self._resolve_cascade(
             program.id, pairs, failed_sources, (slot_match, now)

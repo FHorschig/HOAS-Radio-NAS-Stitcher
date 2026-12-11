@@ -165,7 +165,13 @@ impl RadioCore {
 
     pub fn delete_program(&self, program_id: String) -> Result<bool, CoreError> {
         let switched = self.db.delete_program(program_id.clone())?;
-        self.picker.clear_slot_choices(program_id, None, None);
+        self.picker
+            .clear_slot_choices(program_id.clone(), None, None);
+        self.runtime
+            .lock()
+            .unwrap()
+            .manual_queue
+            .remove(&program_id);
         if switched {
             self.on_program_changed();
         }
@@ -768,6 +774,25 @@ impl RadioCore {
     }
 }
 
+fn is_safe_rel_path(fp: &str) -> bool {
+    if fp.is_empty() || fp.starts_with('/') || fp.starts_with('\\') || fp.contains('\0') {
+        return false;
+    }
+    let path = std::path::Path::new(fp);
+    if path.is_absolute() {
+        return false;
+    }
+    path.components().all(|c| match c {
+        std::path::Component::Normal(s) => !s.to_string_lossy().starts_with('.'),
+        _ => false,
+    })
+}
+
+fn is_http_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 fn build_manual_entry(
     source: &Source,
     input: ManualQueueInput,
@@ -776,10 +801,10 @@ fn build_manual_entry(
     match source.source_type {
         SourceType::File => {
             let fp = input.file_path.unwrap_or_default().trim().to_string();
-            if fp.is_empty() {
+            if !is_safe_rel_path(&fp) {
                 return Err(CoreError::validation(
                     "validation_error",
-                    "file_path is required for music sources",
+                    "Valid relative file_path is required for music sources",
                 ));
             }
             let title = file_stem(&fp);
@@ -801,10 +826,10 @@ fn build_manual_entry(
                     "episode is required for podcast sources",
                 ));
             };
-            if ep.guid.trim().is_empty() || ep.url.trim().is_empty() {
+            if ep.guid.trim().is_empty() || !is_http_url(&ep.url) {
                 return Err(CoreError::validation(
                     "validation_error",
-                    "episode guid and url are required",
+                    "episode guid and http(s) url are required",
                 ));
             }
             let title = ep.title.clone();
@@ -1970,6 +1995,38 @@ mod tests {
         assert!(first.is_manual);
         assert_eq!(first.file_path.as_deref(), Some("m1.mp3"));
         assert_eq!(core.list_manual_queue().unwrap().len(), 3);
+
+        // Invalid paths and non-http URLs must be rejected
+        assert!(core
+            .enqueue_manual_item(ManualQueueInput {
+                source_id: "nas_default".into(),
+                file_path: Some("../secret.mp3".into()),
+                episode: None,
+                duration_sec: None,
+            })
+            .is_err());
+        assert!(core
+            .enqueue_manual_item(ManualQueueInput {
+                source_id: "nas_default".into(),
+                file_path: Some("/abs/track.mp3".into()),
+                episode: None,
+                duration_sec: None,
+            })
+            .is_err());
+        assert!(core
+            .enqueue_manual_item(ManualQueueInput {
+                source_id: "podcast_0630".into(),
+                file_path: None,
+                episode: Some(EpisodeInfo {
+                    guid: "g_bad".into(),
+                    title: "Bad".into(),
+                    url: "file:///etc/passwd".into(),
+                    published_at: None,
+                    duration_sec: None,
+                }),
+                duration_sec: None,
+            })
+            .is_err());
 
         let _ = std::fs::remove_file(path);
     }

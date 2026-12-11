@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -155,7 +155,9 @@ fun QueueNowSheet(
                         color = SkyAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 8.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .padding(start = 8.dp),
                     )
                 }
             }
@@ -210,10 +212,10 @@ fun QueueNowSheet(
                     contentPadding = PaddingValues(bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         filtered,
-                        key = { "${it.sourceId}:${it.filePath ?: it.episode?.guid ?: it.title}" },
-                    ) { item ->
+                        key = { idx, it -> "$idx:${it.sourceId}:${it.filePath ?: it.episode?.guid ?: it.title}" },
+                    ) { _, item ->
                         QueueCatalogRow(
                             strings = strings,
                             item = item,
@@ -229,8 +231,12 @@ fun QueueNowSheet(
                                                 item.title,
                                             )
                                         }
-                                        .onFailure {
-                                            statusMsg = strings.queueNowFull
+                                        .onFailure { err ->
+                                            statusMsg = if (err is uniffi.radio_core.CoreException.Conflict) {
+                                                strings.queueNowFull
+                                            } else {
+                                                err.message ?: strings.statusError
+                                            }
                                         }
                                     busy = false
                                 }
