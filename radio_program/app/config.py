@@ -4,6 +4,7 @@ import os
 import socket
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -17,10 +18,11 @@ SUPERVISOR_NETWORK_URL = "http://supervisor/network/info"
 
 @dataclass(frozen=True)
 class PortConfig:
-    """HTTP listening ports for Ingress and LAN stream servers."""
+    """HTTP listening ports and optional public stream URL override."""
 
     ingress: int = 8099
     stream: int = 8000
+    stream_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,9 @@ class AppConfig:
 
     @property
     def stream_url(self) -> str:
-        """Return LAN HTTP URL for Google Cast playback."""
+        """Return explicit stream_url override or LAN HTTP URL for Cast."""
+        if self.ports.stream_url:
+            return self.ports.stream_url
         return f"http://{self.lan_host}:{self.ports.stream}/stream.mp3"
 
 
@@ -166,6 +170,26 @@ def resolve_lan_host(
     return _probe_local_udp_ip()
 
 
+def _is_valid_stream_url(candidate: str) -> bool:
+    """Return True if candidate is an http:// or https:// URL with host."""
+    parsed = urlparse(candidate)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def resolve_stream_url(options: dict[str, str]) -> str | None:
+    """Resolve optional full HTTP(S) stream URL from options or env."""
+    candidate = (
+        options.get("stream_url", "").strip()
+        or os.environ.get("STREAM_URL", "").strip()
+    )
+    if not candidate:
+        return None
+    if _is_valid_stream_url(candidate):
+        return candidate
+    LOGGER.warning("Invalid stream_url '%s', using lan_host", candidate)
+    return None
+
+
 def load_config(client: httpx.Client | None = None) -> AppConfig:
     """Load complete runtime configuration from environment and options."""
     data_dir = Path(os.environ.get("DATA_DIR", "/data"))
@@ -180,4 +204,5 @@ def load_config(client: httpx.Client | None = None) -> AppConfig:
         timezone=resolve_timezone(options),
         lan_host=resolve_lan_host(options, token, client=client),
         supervisor_token=token,
+        ports=PortConfig(stream_url=resolve_stream_url(options)),
     )

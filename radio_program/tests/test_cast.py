@@ -1,12 +1,19 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from app.cast import CastManager
 from app.cast_ha import HaCastBackend
 from app.cast_lan import LanCastBackend
-from app.config import resolve_lan_host, resolve_timezone
+from app.config import (
+    load_config,
+    resolve_lan_host,
+    resolve_stream_url,
+    resolve_timezone,
+)
 
 STREAM_URL = "http://192.168.1.50:8000/stream.mp3"
 EXPECTED_TWO = 2
@@ -134,3 +141,39 @@ def test_config_supervisor_cidr_strip_and_tz_fallback() -> None:
     assert ip == "192.168.1.50"
     assert resolve_timezone({"timezone": "Invalid/Zone"}) == "Europe/Berlin"
     assert resolve_timezone({"timezone": "UTC"}) == "UTC"
+
+
+def test_resolve_stream_url_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Valid http(s) stream_url resolves; invalid values return None."""
+    custom = "https://stream.homelab.com/stream.mp3"
+    assert resolve_stream_url({"stream_url": f"  {custom}  "}) == custom
+    assert resolve_stream_url({"stream_url": "stream.homelab.com"}) is None
+    assert resolve_stream_url({"stream_url": "ftp://bad/stream.mp3"}) is None
+    monkeypatch.setenv("STREAM_URL", "https://env.homelab.com/live")
+    assert resolve_stream_url({}) == "https://env.homelab.com/live"
+    monkeypatch.delenv("STREAM_URL")
+    assert resolve_stream_url({}) is None
+
+
+def test_load_config_stream_url_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """load_config applies stream_url option and falls back to lan_host."""
+    custom = "https://stream.homelab.com/stream.mp3"
+    opts = tmp_path / "options.json"
+    opts.write_text(
+        json.dumps({"lan_host": "192.168.1.50", "stream_url": custom}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPTIONS_FILE", str(opts))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MEDIA_DIR", str(tmp_path))
+    assert load_config().stream_url == custom
+    opts.write_text(
+        json.dumps({"lan_host": "192.168.1.50", "stream_url": ""}),
+        encoding="utf-8",
+    )
+    assert load_config().stream_url == STREAM_URL

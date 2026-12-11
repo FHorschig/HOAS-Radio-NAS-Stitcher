@@ -14,6 +14,7 @@ Multi-program radio, router NAS music, and RSS podcast stitcher producing one co
 | :--- | :--- | :--- |
 | `timezone` | `""` | Optional IANA timezone (e.g. `Europe/Berlin`). Leave blank to use the Home Assistant system timezone. |
 | `lan_host` | `""` | Optional LAN IPv4 address advertised to Google Cast speakers (`http://<lan_host>:8000/stream.mp3`). Leave blank to auto-detect via HA Supervisor. |
+| `stream_url` | `""` | Optional full `http://` or `https://` stream URL (e.g. `https://stream.homelab.com/stream.mp3`) advertised to Google Cast speakers and API clients. Overrides `lan_host` when set. |
 
 ## Ports & Endpoints
 

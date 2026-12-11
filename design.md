@@ -101,14 +101,17 @@ ports_description:
 options:
   timezone: ""
   lan_host: ""
+  stream_url: ""
 schema:
   timezone: str?
   lan_host: str?
+  stream_url: str?
 ```
 
 > **PID 1 note:** Keep `init: true` (do **not** set `init: false` on `python:3.12-slim`) so HAOS injects a proper init reaper for any orphaned `ffmpeg`/`ffprobe` child processes.
 
 - **Timezone handling:** HA Supervisor injects the HA system timezone into `TZ`. Resolve timezone as: `options.timezone` (if non-empty) → `os.environ.get("TZ")` → `"Europe/Berlin"`. Always compute schedule times and podcast date filters using `datetime.now(zoneinfo.ZoneInfo(tz))` (fallback safely to `"Europe/Berlin"` if invalid).
+- **Custom stream URL override (`stream_url`):** Optional full `http://` or `https://` URL (e.g. `https://stream.homelab.com/stream.mp3`) resolved as `options.stream_url` (from `$OPTIONS_FILE`, if valid HTTP/HTTPS URL) → `os.environ.get("STREAM_URL")`. When set, overrides the auto-built `http://<lan_host>:8000/stream.mp3` URL for Cast playback and `/api/status` / `/api/cast/devices`. Invalid values log a warning and fall back to `lan_host`.
 - **Auto-detecting LAN IPv4 for Cast:** Cast devices require a reachable numeric LAN IPv4 (`http://<lan-ip>:8000/stream.mp3`; `.local` hostnames often fail on Cast). Resolve the host in order:
   1. `options.lan_host` (from `$OPTIONS_FILE`, if non-empty)
   2. `os.environ.get("LAN_HOST")` (if non-empty)
