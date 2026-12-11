@@ -264,3 +264,60 @@ Fresh independent review across all 16 commits after `481c358` (163 files): mobi
 - [x] **R3-N2 — Web import toast omits content counts:** `radio_program/app/static/programs_view.js` (L37-47) passes `cc`/`cd` to `t("import_summary", ...)`, while `i18n_de.js` (L160-162) and `i18n_en.js` (L158-160) omit content counts (unlike `RadioApp.kt` L278).
 - [x] **R3-N3 — Zero line headroom in `podcast_cache.py`:** `radio_program/app/podcast_cache.py` (L1-250) sits at 250/250 lines (`test_code_limits.py` limit), so any fix there will require helper extraction.
 
+---
+
+# Performance & Build Optimization — 2026-12-11
+
+Build, test, binary size, and runtime optimization backlog (`P1`–`P12`) following the 2026-12-11 performance audit.
+
+## Wave 1 — Release Optimizations & Biggest Build Wins
+
+- [x] **P1 — Rust `[profile.release]` tuning & post-bindgen stripping (`libradio_core.so`):**
+  - **Files:** `radio_program/radio_core/Cargo.toml`, `radio_program/scripts/build_core.py`, `android/scripts/build_rust_android.sh`, `radio_program/Dockerfile`
+  - **Change:** Added `[profile.release]` with `lto = "thin"` and `codegen-units = 1` (preserving `panic = "unwind"` for UniFFI `catch_unwind` and keeping `.symtab` in `target/` for `uniffi-bindgen --library`), and stripped copied `.so` outputs post-bindgen (`strip --strip-unneeded` / `llvm-strip --strip-unneeded`). Verified stripped sizes: Python `5,669,184 B` (`5.41 MB`, down from `6.5M`), Android `arm64-v8a` `5,328,120 B` (`5.08 MB`, down from `6.6M`), Android `x86_64` `5,575,152 B` (`5.32 MB`, down from `6.5M`).
+
+- [x] **P2 — Isolate `uniffi-bindgen` CLI, eliminate debug double-compile, and layer-cache Docker Cargo deps:**
+  - **Files:** `radio_program/radio_core/Cargo.toml`, `radio_program/radio_core/bindgen/`, `radio_program/scripts/build_core.py`, `android/scripts/build_rust_android.sh`, `radio_program/Dockerfile`
+  - **Change:** Moved `uniffi-bindgen` (`uniffi/cli`, ~58 crates) into a standalone Cargo workspace member (`radio_core/bindgen/`), removed `features = ["cli"]` from `radio_core` (reducing `aarch64-linux-android` crate tree from 112 to 73 crates), switched build scripts to `cargo run --release -p uniffi-bindgen`, added non-empty generated binding checks + `ANDROID_ABIS` override, and pre-built Cargo deps in a cached Docker layer before copying `radio_core/src`.
+
+- [x] **P3 — Android R8 minification, resource shrinking, JNA keep rules & release signing:**
+  - **Files:** `android/gradle.properties`, `android/app/proguard-rules.pro`, `android/app/build.gradle.kts`, `.gitignore`
+  - **Change:** Enabled `android.enableR8.fullMode=true`, `isMinifyEnabled = true`, and `isShrinkResources = true` on `release`, added JNA `Structure` / UniFFI ProGuard keep rules, wired out-of-repo release keystore signing (supporting env vars and `~/.android/radio_program_signing.properties` with `debug` fallback), bumped to `versionCode = 29` (`1.8.0`), and published `RadioProgram-v1.8.0-release.apk` (`14,472,930 B` / `13.80 MB`, `1` DEX `4.30 MB` uncompressed / `2.06 MB` compressed vs debug `31.72 MB` and `8` DEX `62.91 MB`, verified via `apksigner` with `CN=RadioProgram`; requires a one-time uninstall of prior debug APK).
+
+- [x] **P4 — Gradle build cache, parallel execution & configuration cache:**
+  - **Files:** `android/gradle.properties`, `android/app/build.gradle.kts`
+  - **Change:** Enabled `org.gradle.caching=true`, `org.gradle.parallel=true`, and `org.gradle.configuration-cache=true`, and moved `hostCoreLibDir` resolution outside `unitTests.all`. Verified `gradle testDebugUnitTest assembleRelease` Run 1 (`402.29s`, stored cache) and warm Run 2 (`3.58s`, `Configuration cache entry reused.`), plus `assembleDebug` (`18.36s`).
+
+- [x] **P5 — Multicore `pylint` execution:**
+  - **Files:** `radio_program/pyproject.toml`
+  - **Change:** Configured `jobs = 0` under `[tool.pylint.main]`. Verified `pylint --max-statements=8 app/` in `17.06s` (`10.00/10`) and `pylint --max-statements=15 tests/` in `16.22s` (`10.00/10`).
+
+## Wave 2 — Runtime Performance, Test Polish & Prebuilt HAOS CI
+
+- [x] **P6 — Move HAOS PCM crossfade & ramp-down into Rust `radio_core`:**
+  - **Files:** `radio_program/radio_core/src/pcm.rs`, `radio_program/radio_core/src/lib.rs`, `radio_program/app/pcm.py`, `radio_program/tests/test_pcm.py`
+  - **Change:** Exported `crossfade_pcm_s16le` and `mix_ramp_down_s16le` via UniFFI and added zero-copy `#[no_mangle] pub unsafe extern "C"` symbols (`radio_core_crossfade_pcm_s16le` / `radio_core_mix_ramp_down_s16le`) called via `ctypes` from `app/pcm.py` to avoid UniFFI Python's O(n) byte-copy loop (`146.53 ms`). Verified 1.0 s crossfade (10 ticks) drops from `~132.7 ms` pure Python to `0.887 ms` (`~150x` faster), and 10x `mix_ramp_down` runs in `0.480 ms`.
+
+- [x] **P7 — HAOS runtime stack (`uvicorn[standard]` + stream-safe `GZipMiddleware`):**
+  - **Files:** `radio_program/requirements.txt`, `radio_program/app/http_perf.py`, `radio_program/app/main.py`, `radio_program/config.yaml`
+  - **Change:** Upgraded `uvicorn` to `uvicorn[standard]` (`uvloop` + `httptools`) and wrapped the Ingress app in `StreamSafeGZipMiddleware` (`GZipMiddleware` for assets/JSON >=500 B while explicitly bypassing `/stream.mp3`; verified `styles.css` gzipped from `15,046 B` to `3,349 B` and `/stream.mp3` uncompressed). Bumped HAOS version to `0.6.3`.
+
+- [x] **P8 — HAOS Web UI parallel asset preloading (`Link` hints):**
+  - **Files:** `radio_program/app/http_perf.py`, `radio_program/app/main.py`, `radio_program/tests/test_routes.py`
+  - **Change:** Emitted RFC 8288 `Link` (`rel=preload; as=style` / `rel=modulepreload`) headers on `/` responses in `NoCacheStaticFiles` while keeping `Cache-Control: no-cache, must-revalidate` and 304 ETag behavior intact.
+
+- [x] **P9 — Android fast SAF directory scan via `ContentResolver.query`:**
+  - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/media/SafMediaLibrary.kt`, `android/app/src/test/java/com/fhorschig/radioprogram/SafMediaLibraryTest.kt`
+  - **Change:** Queried child documents once per folder via `DocumentsContract.buildChildDocumentsUriUsingTree(...)` with fallback to `DocumentFile.listFiles()`, keeping pure child classification logic unit-tested (`SafMediaLibraryTest`: 2 tests, `0.011s`; total `5.585s` across 63 Android unit tests).
+
+- [x] **P10 — Android lazy startup (`OkHttpClient` & `AppUpdater`):**
+  - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/media/HttpFetcher.kt`, `android/app/src/main/java/com/fhorschig/radioprogram/update/AppUpdater.kt`, `android/app/src/main/java/com/fhorschig/radioprogram/core/AppContainer.kt`
+  - **Change:** Deferred `OkHttpClient` and `AppUpdater` construction with `by lazy` so `Application.onCreate()` avoids eager HTTP pool initialization before first network use.
+
+- [x] **P11 — Remaining Python test speedups (`PRAGMA synchronous=OFF` & deterministic polling):**
+  - **Files:** `radio_program/tests/test_votes_db.py`, `radio_program/tests/test_routes.py`, `radio_program/tests/test_upcoming_routes.py`, `radio_program/tests/test_metadata_cache.py`
+  - **Change:** Set `PRAGMA synchronous=OFF` in raw `sqlite3.connect` test fixtures and replaced fixed sleeps with bounded short polling helpers. Verified full `pytest --timeout=1 --disable-socket --allow-unix-socket` suite (`198 passed, 1 warning in 7.70s` / `8.85s` wall) and Rust `cargo test -q` (`67 passed in 0.32s`).
+
+- [x] **P12 — Prebuilt multi-arch HAOS add-on GitHub Actions workflow:**
+  - **Files:** `.github/workflows/build-haos-addon.yaml`, `radio_program/config.yaml`
+  - **Change:** Added workflow building and pushing `amd64` and `aarch64` GHCR add-on images with Buildx GHA layer cache, leaving `# image:` commented in `config.yaml` until first published public image is verified.

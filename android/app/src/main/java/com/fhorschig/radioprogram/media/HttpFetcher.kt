@@ -26,16 +26,20 @@ class HttpFetcher {
         val episodes: List<EpisodeInfo>,
     )
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
-    private val downloadClient = client.newBuilder()
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val downloadClient by lazy {
+        client.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val rssCache = ConcurrentHashMap<String, CacheEntry>()
 

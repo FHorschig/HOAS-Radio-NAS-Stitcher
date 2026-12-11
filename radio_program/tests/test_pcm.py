@@ -62,7 +62,7 @@ def test_clamp_s16_bounds() -> None:
 
 
 def test_crossfade_chunks_linear_blend_and_clamping() -> None:
-    """Verify s16le stereo crossfade blends smoothly from old to new."""
+    """Verify s16le stereo crossfade blends smoothly and clamps cleanly."""
     old_pcm = array("h", [SAMPLE_HIGH, SAMPLE_HIGH] * 4).tobytes()
     new_pcm = array("h", [SAMPLE_LOW, SAMPLE_LOW] * 4).tobytes()
     mixed = crossfade_chunks(old_pcm, new_pcm, CrossfadeSlice(4, 0))
@@ -70,6 +70,8 @@ def test_crossfade_chunks_linear_blend_and_clamping() -> None:
     assert samples[0] == SAMPLE_HIGH
     assert samples[4] == SAMPLE_MID
     assert samples[6] < SAMPLE_MID
+    cut = crossfade_chunks(old_pcm, new_pcm, CrossfadeSlice(0, 0))
+    assert array("h", cut)[0] == SAMPLE_LOW
 
 
 class _BackpressuredProc(FakeProcess):

@@ -31,6 +31,8 @@ SLOT_START_MIN = 10 * 60 + 10
 SLOT_END_MIN = 10 * 60 + 25
 PCM_CHUNK = b"\x01\x00\x02\x00" * (CHUNK_BYTES // 4)
 PROMOTE_INDEX = 2
+POLL_MAX_ITERS = 50
+POLL_STEP_SEC = 0.002
 
 
 class _EmptyCast:
@@ -196,8 +198,13 @@ async def _verify_live_starts_promoted(
     """Start stream and verify live playback starts with promoted track."""
     gen = svc.engine.subscribe()
     assert await anext(gen) == b"ID3_FAKE_MP3"
-    await asyncio.sleep(0.05)
-    assert (await svc.engine.get_status()).current_file_path == expected_path
+    cur = ""
+    for _ in range(POLL_MAX_ITERS):
+        cur = (await svc.engine.get_status()).current_file_path or ""
+        if cur == expected_path:
+            break
+        await asyncio.sleep(POLL_STEP_SEC)
+    assert cur == expected_path
     await gen.aclose()  # type: ignore[attr-defined]
     await svc.engine.shutdown()
 

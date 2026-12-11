@@ -1,5 +1,11 @@
-from array import array
+import ctypes
+import math
+import sys
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.core_bridge import rc
 
 SAMPLE_RATE = 44100
 CHANNELS = 2
@@ -20,6 +26,57 @@ class CrossfadeSlice:
 
     total_frames: int
     offset_frames: int
+
+
+def _cdylib_path() -> Path:
+    """Return path to the compiled libradio_core shared library."""
+    lib_dir = Path(rc.__file__).resolve().parent
+    if sys.platform == "darwin":
+        return lib_dir / "libradio_core.dylib"
+    if sys.platform.startswith("win"):
+        return lib_dir / "radio_core.dll"
+    return lib_dir / "libradio_core.so"
+
+
+def _configure_pcm_fn(fn: Any, args: list[Any]) -> None:
+    """Bind C argtypes and size_t restype onto one ctypes symbol."""
+    fn.argtypes = args
+    fn.restype = ctypes.c_size_t
+
+
+def _load_pcm_lib() -> ctypes.CDLL:
+    """Load libradio_core CDLL and configure zero-copy PCM C symbols."""
+    lib = ctypes.CDLL(str(_cdylib_path()))
+    _configure_pcm_fn(
+        lib.radio_core_crossfade_pcm_s16le,
+        [
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ],
+    )
+    _configure_pcm_fn(
+        lib.radio_core_mix_ramp_down_s16le,
+        [
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_double,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ],
+    )
+    return lib
+
+
+_PCM_LIB = _load_pcm_lib()
 
 
 def align_frame(data: bytes) -> bytes:
@@ -53,47 +110,27 @@ def clamp_s16(value: int) -> int:
     return value
 
 
-def _mix_frame(old_s: int, new_s: int, ratio: float) -> int:
-    """Linearly blend one old and new PCM sample at the given fade ratio."""
-    blended = int(round(old_s * (1.0 - ratio) + new_s * ratio))
-    return clamp_s16(blended)
-
-
-def _fade_ratio(frame_idx: int, fade: CrossfadeSlice) -> float:
-    """Return clamped 0.0..1.0 crossfade progress for a frame index."""
-    if fade.total_frames <= 0:
-        return 1.0
-    pos = fade.offset_frames + frame_idx
-    return min(1.0, max(0.0, pos / fade.total_frames))
-
-
 def crossfade_chunks(
     old_pcm: bytes,
     new_pcm: bytes,
     fade: CrossfadeSlice,
 ) -> bytes:
     """Blend two equal-length s16le stereo chunks over a crossfade slice."""
-    length = min(len(align_frame(old_pcm)), len(align_frame(new_pcm)))
-    old_arr = array("h", old_pcm[:length])
-    new_arr = array("h", new_pcm[:length])
-    out = array("h", [0] * len(old_arr))
-    for i in range(0, len(old_arr), CHANNELS):
-        ratio = _fade_ratio(i // CHANNELS, fade)
-        out[i] = _mix_frame(old_arr[i], new_arr[i], ratio)
-        out[i + 1] = _mix_frame(old_arr[i + 1], new_arr[i + 1], ratio)
-    return out.tobytes()
-
-
-def _apply_ramp_sample(
-    out: array[int],
-    tail: array[int],
-    idx: int,
-    gain: float,
-) -> None:
-    """Add ramped tail sample pair for one stereo frame into out."""
-    pos = idx * CHANNELS
-    out[pos] = clamp_s16(out[pos] + int(round(tail[pos] * gain)))
-    out[pos + 1] = clamp_s16(out[pos + 1] + int(round(tail[pos + 1] * gain)))
+    length = min(len(old_pcm) & ~3, len(new_pcm) & ~3)
+    if length == 0:
+        return b""
+    out = ctypes.create_string_buffer(length)
+    _PCM_LIB.radio_core_crossfade_pcm_s16le(
+        old_pcm,
+        length,
+        new_pcm,
+        length,
+        max(0, fade.total_frames),
+        max(0, fade.offset_frames),
+        out,
+        length,
+    )
+    return out.raw
 
 
 def mix_ramp_down(
@@ -103,11 +140,23 @@ def mix_ramp_down(
     ramp_frames: int = RAMP_DOWN_FRAMES,
 ) -> bytes:
     """Overlay tail_pcm linearly ramped from start_gain to 0 onto base_pcm."""
-    out = array("h", align_frame(base_pcm))
-    tail = array("h", align_frame(tail_pcm))
-    limit = min(ramp_frames, len(out) // CHANNELS, len(tail) // CHANNELS)
-    if limit <= 0 or start_gain <= 0.0:
+    base_len = len(base_pcm) & ~3
+    limit = min(
+        max(0, ramp_frames),
+        base_len // FRAME_BYTES,
+        len(tail_pcm) // FRAME_BYTES,
+    )
+    if limit <= 0 or start_gain <= 0.0 or math.isnan(start_gain):
         return base_pcm
-    for idx in range(limit):
-        _apply_ramp_sample(out, tail, idx, start_gain * (1.0 - idx / limit))
-    return out.tobytes()
+    out = ctypes.create_string_buffer(base_len)
+    _PCM_LIB.radio_core_mix_ramp_down_s16le(
+        base_pcm,
+        base_len,
+        tail_pcm,
+        len(tail_pcm) & ~3,
+        float(start_gain),
+        max(0, ramp_frames),
+        out,
+        base_len,
+    )
+    return out.raw

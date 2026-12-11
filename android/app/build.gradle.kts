@@ -1,8 +1,45 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val hostCoreLibDir: String = layout.projectDirectory
+    .dir("../../radio_program/radio_core/target/release")
+    .asFile
+    .canonicalPath
+
+val signingPropsFile = File(
+    providers.systemProperty("user.home").get(),
+    ".android/radio_program_signing.properties",
+)
+val signingPropsText = providers.fileContents(
+    objects.fileProperty().fileValue(signingPropsFile),
+).asText.orNull
+val releaseSigningProps = Properties().apply {
+    if (!signingPropsText.isNullOrBlank()) {
+        load(signingPropsText.reader())
+    }
+}
+val releaseStorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+    ?: releaseSigningProps.getProperty("storeFile")
+val releaseStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+    ?: releaseSigningProps.getProperty("storePassword")
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+    ?: releaseSigningProps.getProperty("keyAlias")
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+    ?: releaseSigningProps.getProperty("keyPassword")
+val releaseStoreFile = releaseStorePath
+    ?.takeIf { it.isNotBlank() }
+    ?.let(::File)
+    ?.takeIf { it.isFile }
+val hasReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.fhorschig.radioprogram"
@@ -12,8 +49,8 @@ android {
         applicationId = "com.fhorschig.radioprogram"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.7.2"
+        versionCode = 29
+        versionName = "1.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -21,9 +58,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -50,10 +104,7 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
-            val hostLibDir = rootProject.projectDir
-                .resolve("../radio_program/radio_core/target/release")
-                .canonicalPath
-            it.systemProperty("jna.library.path", hostLibDir)
+            it.systemProperty("jna.library.path", hostCoreLibDir)
             it.environment("RADIO_DB_SYNC_OFF", "1")
         }
     }

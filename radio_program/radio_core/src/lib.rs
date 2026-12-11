@@ -9,6 +9,7 @@ pub mod engine_core;
 pub mod engine_resolve;
 pub mod error;
 pub mod models;
+pub mod pcm;
 pub mod playlist;
 pub mod projector;
 pub mod projector_emit;

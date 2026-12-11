@@ -11,6 +11,8 @@ DUR_UPDATED = 240.0
 PROBE_ONE = 1
 PROBE_TWO = 2
 SHORT_TIMEOUT_SEC = 0.02
+POLL_STEP_SEC = 0.002
+POLL_ITERS = 50
 PENDING_THREE = 3
 ZERO = 0
 
@@ -70,6 +72,23 @@ async def test_file_size_change_invalidates_metadata_cache(
     assert len(calls) == PROBE_TWO
 
 
+async def _poll_resolved_durations(
+    cache: MediaMetadataCache,
+    files: list[str],
+) -> tuple[dict[str, float], int]:
+    """Poll cache.resolve_durations until pending probes drain."""
+    hits: dict[str, float] = {}
+    pending = PENDING_THREE
+    for _ in range(POLL_ITERS):
+        hits, pending = await cache.resolve_durations(
+            files, max_wait_sec=SHORT_TIMEOUT_SEC
+        )
+        if pending == ZERO:
+            return hits, pending
+        await asyncio.sleep(POLL_STEP_SEC)
+    return hits, pending
+
+
 async def test_resolve_durations_timeout_warming_and_shutdown(
     tmp_path: Path,
 ) -> None:
@@ -89,10 +108,7 @@ async def test_resolve_durations_timeout_warming_and_shutdown(
     )
     assert not hits and pending == PENDING_THREE
     gate.set()
-    await asyncio.sleep(SHORT_TIMEOUT_SEC)
-    hits2, pending2 = await cache.resolve_durations(
-        files, max_wait_sec=SHORT_TIMEOUT_SEC
-    )
+    hits2, pending2 = await _poll_resolved_durations(cache, files)
     assert pending2 == ZERO
     assert all(hits2[name] == DUR_INITIAL for name in files)
     await cache.shutdown()

@@ -22,7 +22,7 @@ class AppContainer(context: Context) {
         core = core,
         downloader = { url, dest, maxBytes -> fetcher.downloadToFile(url, dest, maxBytes) },
     )
-    val updater: AppUpdater = AppUpdater(appContext)
+    val updater: AppUpdater by lazy { AppUpdater(appContext) }
     val playbackEngine: PlaybackEngine = PlaybackEngine(
         context = appContext,
         core = core,

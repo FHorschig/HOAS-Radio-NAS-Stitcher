@@ -42,20 +42,40 @@ export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${CC_x86_64_linux_android}"
 
 cd "${CRATE_DIR}"
 
-echo "Building radio_core for aarch64-linux-android (arm64-v8a)..."
-cargo build --release --lib --target aarch64-linux-android
+ANDROID_ABIS="${ANDROID_ABIS:-arm64-v8a x86_64}"
+BINDGEN_LIB=""
 
-echo "Building radio_core for x86_64-linux-android (x86_64)..."
-cargo build --release --lib --target x86_64-linux-android
-
-mkdir -p "${JNI_LIBS_DIR}/arm64-v8a" "${JNI_LIBS_DIR}/x86_64"
-cp "target/aarch64-linux-android/release/libradio_core.so" "${JNI_LIBS_DIR}/arm64-v8a/libradio_core.so"
-cp "target/x86_64-linux-android/release/libradio_core.so" "${JNI_LIBS_DIR}/x86_64/libradio_core.so"
+for abi in ${ANDROID_ABIS}; do
+    case "${abi}" in
+        arm64-v8a) target="aarch64-linux-android" ;;
+        x86_64) target="x86_64-linux-android" ;;
+        *)
+            echo "ERROR: Unsupported ABI '${abi}' in ANDROID_ABIS" >&2
+            exit 1
+            ;;
+    esac
+    echo "Building radio_core for ${target} (${abi})..."
+    cargo build --release --lib --target "${target}"
+    mkdir -p "${JNI_LIBS_DIR}/${abi}"
+    built_so="target/${target}/release/libradio_core.so"
+    cp "${built_so}" "${JNI_LIBS_DIR}/${abi}/libradio_core.so"
+    "${TOOLCHAIN}/llvm-strip" --strip-unneeded "${JNI_LIBS_DIR}/${abi}/libradio_core.so"
+    if [[ -z "${BINDGEN_LIB}" ]]; then
+        BINDGEN_LIB="${built_so}"
+    fi
+done
 
 echo "Generating UniFFI Kotlin bindings..."
-cargo run --bin uniffi-bindgen -- generate \
-    --library "target/aarch64-linux-android/release/libradio_core.so" \
+KOTLIN_FILE="${KOTLIN_OUT_DIR}/uniffi/radio_core/radio_core.kt"
+rm -f "${KOTLIN_FILE}"
+cargo run --release -p uniffi-bindgen -- generate \
+    --library "${BINDGEN_LIB}" \
     --language kotlin \
     --out-dir "${KOTLIN_OUT_DIR}"
+
+if [[ ! -s "${KOTLIN_FILE}" ]]; then
+    echo "ERROR: UniFFI did not generate ${KOTLIN_FILE}" >&2
+    exit 1
+fi
 
 echo "Done! JNI libs -> ${JNI_LIBS_DIR}, Kotlin bindings -> ${KOTLIN_OUT_DIR}/uniffi/radio_core/"

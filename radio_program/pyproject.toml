@@ -19,6 +19,7 @@ max-branches = 6
 
 [tool.pylint.main]
 disable = ["missing-module-docstring", "too-few-public-methods"]
+jobs = 0
 
 [tool.pylint.format]
 max-line-length = 80

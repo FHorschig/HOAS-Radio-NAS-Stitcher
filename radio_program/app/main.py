@@ -6,15 +6,13 @@ from pathlib import Path
 import httpx
 import uvicorn
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
-from starlette.responses import Response
-from starlette.types import Scope
 
 from app.cast import CastManager, create_cast_backend
 from app.config import AppConfig, get_zoneinfo, load_config
 from app.db import Database
 from app.engine import EngineDeps, StreamEngine
 from app.errors import register_error_handlers
+from app.http_perf import NoCacheStaticFiles, StreamSafeGZipMiddleware
 from app.podcast_cache import PodcastCacheManager
 from app.routes import cast as cast_routes
 from app.routes import config_io as config_io_routes
@@ -29,16 +27,6 @@ from app.sources import SourceResolver
 
 LOGGER = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-
-class NoCacheStaticFiles(StaticFiles):
-    """Serve static Web UI files with revalidation headers across updates."""
-
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        """Attach Cache-Control: no-cache so browsers revalidate on update."""
-        resp = await super().get_response(path, scope)
-        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
-        return resp
 
 
 def _attach_podcast_cache(
@@ -103,6 +91,7 @@ def create_ingress_app(services: AppServices) -> FastAPI:
     """Build authenticated HA Ingress app (:8099) with API + static GUI."""
     app = FastAPI(title="Radio Program Stitcher (Ingress)")
     app.state.services = services
+    app.add_middleware(StreamSafeGZipMiddleware)
     register_error_handlers(app)
     _mount_ingress_routes(app)
     return app

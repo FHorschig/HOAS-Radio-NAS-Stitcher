@@ -584,6 +584,7 @@ async def test_import_failure_still_invalidates_cache(tmp_path: Path) -> None:
     async with _ingress_ctx(tmp_path) as (svc, client):
         initial = svc.db.get_fade_settings().crossfade_ms
         with sqlite3.connect(svc.db.db_path) as conn:
+            conn.execute("PRAGMA synchronous=OFF")
             conn.execute(
                 "UPDATE settings SET value = ? WHERE key = 'crossfade_ms'",
                 (str(FADE_1800),),
@@ -804,6 +805,26 @@ async def test_static_assets_send_no_cache_header(tmp_path: Path) -> None:
         reval = await client.get("/styles.css", headers={"If-None-Match": etag})
         assert reval.status_code == HTTP_NOT_MODIFIED
         assert "no-cache" in reval.headers.get("cache-control", "")
+
+
+async def test_ingress_gzip_and_link_preloads(tmp_path: Path) -> None:
+    """Root HTML emits Link preload hints and gzip skips /stream.mp3."""
+    async with _ingress_ctx(tmp_path) as (_svc, client):
+        root = await client.get("/", headers={"Accept-Encoding": "gzip"})
+        assert root.status_code == HTTP_OK
+        link = root.headers.get("link", "")
+        assert "<./styles.css>; rel=preload; as=style" in link
+        assert "<./app.js>; rel=modulepreload" in link
+        css = await client.get(
+            "/styles.css", headers={"Accept-Encoding": "gzip"}
+        )
+        assert css.status_code == HTTP_OK
+        assert css.headers.get("content-encoding") == "gzip"
+        stream_head = await client.head(
+            "/stream.mp3", headers={"Accept-Encoding": "gzip"}
+        )
+        assert stream_head.status_code == HTTP_OK
+        assert "gzip" not in stream_head.headers.get("content-encoding", "")
 
 
 def _seed_multi_media(tmp_path: Path) -> Path:

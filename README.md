@@ -85,16 +85,16 @@ The Android app runs completely standalone on-device (Android 8.0+ / API 26+) wi
    ```bash
    ./android/scripts/build_rust_android.sh
    ```
-   This compiles `libradio_core.so` for `arm64-v8a` and `x86_64` into `android/app/src/main/jniLibs/` and generates `android/app/src/main/java/uniffi/radio_core/radio_core.kt`.
-2. **Build the debug APK (and run unit tests):**
+   This compiles `libradio_core.so` for `arm64-v8a` and `x86_64` into `android/app/src/main/jniLibs/` and generates `android/app/src/main/java/uniffi/radio_core/radio_core.kt`. For faster local single-ABI builds during development, set `ANDROID_ABIS=arm64-v8a`.
+2. **Build the R8-minified release (or debug) APK and run unit tests:**
    ```bash
    cd android
-   gradle testDebugUnitTest assembleDebug
+   gradle testDebugUnitTest assembleRelease   # or assembleDebug
    ```
-   Or open `android/` directly in **Android Studio** and click **Run**.
+   Or open `android/` directly in **Android Studio** and click **Run**. Release signing automatically reads `~/.android/radio_program_signing.properties` or `ANDROID_KEYSTORE_*` env vars (falling back to debug signing locally).
 3. **Install onto a connected Android device:**
    ```bash
-   adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+   adb install -r android/app/build/outputs/apk/release/app-release.apk
    ```
 
 ---
@@ -236,5 +236,5 @@ MEDIA_DIR="nas=/mnt/nas:local=./dev_media" DATA_DIR=./dev_data TZ=Europe/Berlin 
    *(On Windows, run `pytest --timeout=1` without `--disable-socket`.)*
 3. **Android App (`android/`, after `./android/scripts/build_rust_android.sh`):**
    ```bash
-   gradle testDebugUnitTest assembleDebug
+   gradle testDebugUnitTest assembleRelease
    ```

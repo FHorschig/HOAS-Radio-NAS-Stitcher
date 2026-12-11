@@ -228,6 +228,8 @@ __marimo__/
 radio_program/radio_core_py/
 
 # Android build artifacts & generated UniFFI/JNI outputs
+*.jks
+*.keystore
 android/.gradle/
 android/.kotlin/
 android/local.properties

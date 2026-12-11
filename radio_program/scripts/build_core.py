@@ -38,37 +38,58 @@ def _build_cdylib(crate_dir: Path, profile: str) -> Path:
     return lib_path
 
 
+def _maybe_strip_lib(dst: Path, profile: str) -> None:
+    """Strip unneeded symbols from copied release Linux .so after bindgen."""
+    if profile != "release" or platform.system().lower() != "linux":
+        return
+    strip_bin = shutil.which("strip")
+    if strip_bin:
+        _run([strip_bin, "--strip-unneeded", str(dst)], cwd=dst.parent)
+
+
 def _generate_bindings(crate_dir: Path, lib_path: Path, out_dir: Path) -> None:
-    """Run uniffi-bindgen for Python and copy compiled shared library."""
+    """Run uniffi-bindgen for Python and verify generated bindings."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "cargo",
-        "run",
-        "--bin",
-        "uniffi-bindgen",
-        "--",
-        "generate",
-        "--library",
-        str(lib_path),
-        "--language",
-        "python",
-        "--out-dir",
-        str(out_dir),
-    ]
-    _run(cmd, cwd=crate_dir)
-    shutil.copy2(lib_path, out_dir / lib_path.name)
+    py_out = out_dir / "radio_core.py"
+    py_out.unlink(missing_ok=True)
+    _run(
+        [
+            "cargo",
+            "run",
+            "--release",
+            "-p",
+            "uniffi-bindgen",
+            "--",
+            "generate",
+            "--library",
+            str(lib_path),
+            "--language",
+            "python",
+            "--out-dir",
+            str(out_dir),
+        ],
+        cwd=crate_dir,
+    )
+    if not py_out.is_file() or py_out.stat().st_size == 0:
+        raise RuntimeError(f"Empty or missing UniFFI output: {py_out}")
+
+
+def _install_runtime_lib(lib_path: Path, out_dir: Path, profile: str) -> None:
+    """Copy compiled shared library, strip release symbols, mark package."""
+    dst = Path(shutil.copy2(lib_path, out_dir / lib_path.name))
+    _maybe_strip_lib(dst, profile)
     (out_dir / "__init__.py").touch(exist_ok=True)
+    print(f"Generated Python bindings in {out_dir}")
 
 
 def main() -> int:
     """Compile radio_core and output Python bindings into radio_core_py/."""
     base_dir = Path(__file__).resolve().parent.parent
-    crate_dir = base_dir / "radio_core"
-    out_dir = base_dir / "radio_core_py"
+    crate_dir, out_dir = base_dir / "radio_core", base_dir / "radio_core_py"
     profile = "debug" if "--debug" in sys.argv else "release"
     lib_path = _build_cdylib(crate_dir, profile)
     _generate_bindings(crate_dir, lib_path, out_dir)
-    print(f"Generated Python bindings in {out_dir}")
+    _install_runtime_lib(lib_path, out_dir, profile)
     return 0
 
 

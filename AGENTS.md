@@ -66,9 +66,9 @@ Configured via `radio_program/radio_core/rustfmt.toml` and `radio_program/radio_
 - **Persistence & structure:** Wrap multi-statement SQLite mutations in transactions and keep modules focused and single-purpose.
 
 ### Android App (`android/`)
-- **Compiler hygiene:** Zero Kotlin compiler warnings on `gradle testDebugUnitTest assembleDebug`.
+- **Compiler hygiene:** Zero Kotlin compiler warnings on `gradle testDebugUnitTest assembleRelease` (and `assembleDebug`).
 - **Single-purpose & pure core:** Extract pure logic (fade math, unsaved-change checks, playlist tree models) into small, unit-testable Kotlin files. Keep new or refactored UI and playback components focused and avoid growing already-large files (`RadioApp.kt`, `PlaybackEngine.kt`). *(Note: no automated `ktlint` or `detekt` plugin is configured yet.)*
-- **APK verification:** Built debug APKs must bundle both `arm64-v8a` and `x86_64` `libradio_core.so`, pass `apksigner verify`, and contain no embedded tokens.
+- **APK verification:** Built release APKs use R8 minification/resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`), must bundle both `arm64-v8a` and `x86_64` `libradio_core.so`, pass `apksigner verify`, and contain no embedded tokens.
 
 ---
 
@@ -100,7 +100,7 @@ Run all relevant gates with zero errors/warnings before committing:
    ```
 3. **Android App (`android/`, after `bash android/scripts/build_rust_android.sh`):**
    ```bash
-   gradle testDebugUnitTest assembleDebug
+   gradle testDebugUnitTest assembleRelease
    ```
    Verify ABI libraries (`arm64-v8a`, `x86_64`) inside the APK and run `apksigner verify` on the built APK.
 
@@ -113,4 +113,4 @@ Run all relevant gates with zero errors/warnings before committing:
 - **Android APK releases:**
   - Bump `versionCode` and `versionName` in `android/app/build.gradle.kts` when releasing Android changes.
   - Fetch the APK branch explicitly with `git fetch origin +refs/heads/android-apk:refs/remotes/origin/android-apk`.
-  - Publish the verified APK (`RadioProgram-v<versionName>-debug.apk`) and updated `latest.json` (`versionCode`, `versionName`, `apkFile`, `sha256`, `sizeBytes`, `commit`, `notes`) to `origin/android-apk`.
+  - Publish the verified release APK (`RadioProgram-v<versionName>-release.apk`) and updated `latest.json` (`versionCode`, `versionName`, `apkFile`, `sha256`, `sizeBytes`, `commit`, `notes`) to `origin/android-apk`.

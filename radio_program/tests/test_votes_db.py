@@ -14,6 +14,14 @@ EXPECTED_FIVE = 5
 WEIGHT_ONE = 2.0
 
 
+def _raw_conn(db_path: Path) -> sqlite3.Connection:
+    """Open raw test sqlite3 connection with synchronous=OFF for speed."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA synchronous=OFF")
+    return conn
+
+
 def _seed_legacy_votes_db(db_path: Path) -> None:
     """Create a legacy per-program song_votes schema with multi-program rows."""
     ddl = (
@@ -50,7 +58,7 @@ def _seed_legacy_votes_db(db_path: Path) -> None:
         "INSERT INTO song_votes VALUES ('p2','dis.mp3','nas_default',-1,"
         "'2026-12-01T12:00:00+00:00');"
     )
-    with sqlite3.connect(db_path) as conn:
+    with _raw_conn(db_path) as conn:
         conn.executescript(ddl + rows)
 
 
@@ -103,12 +111,12 @@ def test_vote_migration_recovers_from_stale_temp_table(tmp_path: Path) -> None:
     """Global migration cleans up leftover song_votes_new from crash."""
     db_path = tmp_path / "stale_mig.db"
     _seed_legacy_votes_db(db_path)
-    with sqlite3.connect(db_path) as conn:
+    with _raw_conn(db_path) as conn:
         conn.execute("CREATE TABLE song_votes_new (stale INT)")
     db = Database(db_path)
     liked = db.history.get_vote_state("liked.mp3", "2026-12-01T11:00:00+00:00")
     assert liked.like_count == EXPECTED_TWO
-    with sqlite3.connect(db_path) as conn:
+    with _raw_conn(db_path) as conn:
         row = conn.execute(
             "SELECT name FROM sqlite_master WHERE name='song_votes_new'"
         ).fetchone()
@@ -126,8 +134,7 @@ def test_vote_migration_rolls_back_atomically_on_error(
         "_INSERT_NEW_SQL",
         "INSERT INTO nonexistent_table VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
+    conn = _raw_conn(db_path)
     with pytest.raises(sqlite3.Error):
         db_votes.migrate_song_votes_global(conn)
     row = conn.execute(
