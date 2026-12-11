@@ -118,6 +118,28 @@ class MediaRoots:
             raise SourceResolveError("invalid_path", "File path required")
         return validate_media_subpath(self._root_for(alias), sub)
 
+    def resolve_dir_path(self, rel_path: str) -> Path | None:
+        """Validate relative folder path; return Path or None for multi-all."""
+        self.validate_dir_path(rel_path)
+        if not self.is_multi:
+            return validate_media_subpath(self.primary, rel_path)
+        if rel_path == "":
+            return None
+        alias, sub = _split_alias(rel_path)
+        return validate_media_subpath(self._root_for(alias), sub)
+
+    def is_file_in_dir(self, file_rel: str, dir_rel: str, full: Path) -> bool:
+        """Return True when resolved file stays within validated dir_rel."""
+        src_root = self.resolve_dir_path(dir_rel)
+        if src_root is None:
+            return True
+        if (
+            self.is_multi
+            and _split_alias(file_rel)[0] != _split_alias(dir_rel)[0]
+        ):
+            return False
+        return full.is_relative_to(src_root)
+
     def scan_audio_files(self, rel_path: str) -> list[str]:
         """Scan one root/subfolder or all roots when rel_path is ''."""
         if not self.is_multi:

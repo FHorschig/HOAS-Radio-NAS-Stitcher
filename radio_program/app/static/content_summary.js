@@ -146,9 +146,10 @@ export function initContentDraft(item, defaultParentId) {
     startText: clampPickerMin(win ? win.start_minute : 420),
     endText: formatMin(win ? win.end_minute : 430),
     repeat_hourly: Boolean(win?.repeat_hourly),
-    repeatUntilText: win?.repeat_until_minute != null
-      ? clampPickerMin(win.repeat_until_minute)
-      : "",
+    repeatUntilText:
+      win?.repeat_until_minute != null
+        ? formatMin(win.repeat_until_minute)
+        : "",
     weekdays: win?.weekdays?.length
       ? [...win.weekdays]
       : [0, 1, 2, 3, 4, 5, 6],

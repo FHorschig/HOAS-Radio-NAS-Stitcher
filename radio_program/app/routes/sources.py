@@ -55,8 +55,11 @@ async def update_source(
 
 @router.delete("/api/sources/{source_id}", response_model=ActionOkResponse)
 async def delete_source(source_id: str, svc: ServicesDep) -> ActionOkResponse:
-    """Delete an unreferenced audio source."""
-    await svc.db.run(svc.db.delete_source, source_id)
+    """Delete an unreferenced audio source and any cached podcast files."""
+    if svc.podcast_cache is not None:
+        await svc.podcast_cache.delete_source_with_cache(source_id)
+    else:
+        await svc.db.run(svc.db.delete_source, source_id)
     return ActionOkResponse()
 
 

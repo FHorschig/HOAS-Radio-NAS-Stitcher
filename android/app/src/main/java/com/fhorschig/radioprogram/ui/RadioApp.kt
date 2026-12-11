@@ -110,6 +110,7 @@ fun RadioApp(container: AppContainer) {
 
     val playbackState by engine.uiState.collectAsState()
     val upcomingState by engine.upcoming.collectAsState()
+    val manualQueueCount by engine.manualQueueCount.collectAsState()
 
     var lang by remember { mutableStateOf("de") }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -456,6 +457,7 @@ fun RadioApp(container: AppContainer) {
                     },
                     onOpenQueueNow = {
                         returnToUpcomingAfterQueueNow = false
+                        engine.refreshManualQueueCount()
                         showQueueNow = true
                         scope.launch { engine.refreshUpcoming() }
                     },
@@ -601,7 +603,9 @@ fun RadioApp(container: AppContainer) {
                     onDelete = { sid ->
                         scope.launch {
                             runCatching {
-                                withContext(Dispatchers.IO) { core.deleteSource(sid) }
+                                withContext(Dispatchers.IO) {
+                                    container.podcastCache.deleteSourceWithCache(sid)
+                                }
                             }.onSuccess {
                                 reloadAll()
                             }.onFailure(::showError)
@@ -639,6 +643,7 @@ fun RadioApp(container: AppContainer) {
             onOpenQueueNow = {
                 showUpcoming = false
                 returnToUpcomingAfterQueueNow = true
+                engine.refreshManualQueueCount()
                 showQueueNow = true
             },
             onReshuffle = { engine.reshuffleUpcoming() },
@@ -679,7 +684,7 @@ fun RadioApp(container: AppContainer) {
     if (showQueueNow) {
         QueueNowSheet(
             strings = strings,
-            manualCount = upcomingState?.manualQueueCount ?: 0,
+            manualCount = manualQueueCount,
             onLoadCatalog = { bypass -> engine.loadQueueCatalog(bypass) },
             onQueueItem = { item -> engine.enqueueManualItem(item) },
             onDismiss = {

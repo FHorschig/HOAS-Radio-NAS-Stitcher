@@ -51,7 +51,10 @@ function cloneSlot(slot) {
     ...slot,
     startText: formatTimeInput(slot.start_minute),
     endText: formatHHMM(slot.end_minute),
-    repeatUntilText: formatTimeInput(slot.repeat_until_minute),
+    repeatUntilText:
+      slot.repeat_until_minute != null
+        ? formatHHMM(slot.repeat_until_minute)
+        : "",
     weekdays: [...slot.weekdays],
     source_ids: [...slot.source_ids],
   };

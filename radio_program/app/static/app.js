@@ -12,6 +12,7 @@ import { clearEl, el } from "./dom.js";
 import { renderEditorView } from "./editor_view.js";
 import { renderHeader } from "./header.js";
 import { getLang, setLang, t } from "./i18n.js";
+import { createHashNav } from "./hash_nav.js";
 import { renderNewProgramModal, renderProgramsView } from "./programs_view.js";
 import { renderQueueNowModal } from "./queue_now_modal.js";
 import {
@@ -134,7 +135,7 @@ const render = {
 
 const actionCtx = {
   state, previewAudio, runAction, notify, refreshCatalog, refreshStatus, render,
-  navigateTo,
+  navigateTo: (targetHash) => nav.navigateTo(targetHash),
 };
 const baseActions = createActions(actionCtx);
 const actions = {
@@ -146,8 +147,6 @@ const actions = {
     if (await baseActions.closeModal()) render.header();
   },
 };
-
-let revertingHash = null;
 
 async function applyHashRoute(targetHash) {
   state.currentHash = targetHash;
@@ -186,40 +185,18 @@ async function leaveAndClear() {
   return true;
 }
 
-async function navigateTo(targetHash) {
-  if (targetHash === state.currentHash && state.view === "editor") {
-    if (state.modal) await actions.closeModal();
-    return;
-  }
-  if (!(await leaveAndClear())) return;
-  if (window.location.hash !== targetHash) {
-    window.location.hash = targetHash;
-  } else {
-    await applyHashRoute(targetHash);
-  }
-}
-
-async function handleHashRoute() {
-  const targetHash = window.location.hash || "#programs";
-  if (revertingHash && targetHash === revertingHash) {
-    revertingHash = null;
-    return;
-  }
-  if (isConfirmOpen()) return;
-  if (state.currentHash && targetHash !== state.currentHash) {
-    if (!(await leaveAndClear())) {
-      revertingHash = state.currentHash;
-      window.location.hash = state.currentHash;
-      return;
-    }
-  }
-  await applyHashRoute(targetHash);
-}
+const nav = createHashNav({
+  state,
+  applyHashRoute,
+  leaveAndClear,
+  closeModal: () => actions.closeModal(),
+  isConfirmOpen,
+});
 
 async function boot() {
   setLang(getLang());
   bindDismissals({ state, actions, popoverRoot, modalRoot });
-  window.addEventListener("hashchange", handleHashRoute);
+  window.addEventListener("hashchange", nav.handleHashRoute);
   window.addEventListener("beforeunload", (evt) => {
     if (hasAnyUnsaved(state) || isSettingsDirty(state)) {
       evt.preventDefault();

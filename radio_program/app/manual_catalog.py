@@ -153,12 +153,11 @@ async def fetch_queue_catalog(
 
 
 async def _append_and_preempt(
-    ctx: UpcomingContext,
-    program: ProgramDetail,
-    entry: ManualQueueItem,
+    ctx: UpcomingContext, entry: ManualQueueItem
 ) -> None:
     """Append manual entry under lock (enforcing cap) and preempt live radio."""
     async with ctx.lock:
+        program = await ctx.db.run(ctx.db.get_active_program)
         queue = ctx.runtime.manual_queue_for(program.id)
         if len(queue) >= MAX_MANUAL_QUEUE:
             raise ApiError(409, "manual_queue_full")
@@ -172,9 +171,8 @@ async def enqueue_manual_upcoming(
 ) -> UpcomingResponse:
     """Append a manual queue entry (max 5); preempt active radio immediately."""
     ctx = upcoming.ctx
-    program = await ctx.db.run(ctx.db.get_active_program)
     entry = await create_manual_entry(ctx.db, ctx.resolver, req)
-    await _append_and_preempt(ctx, program, entry)
+    await _append_and_preempt(ctx, entry)
     return await upcoming.get_upcoming(req.limit)
 
 
@@ -206,7 +204,7 @@ async def remove_manual_upcoming(
 ) -> UpcomingResponse:
     """Remove one manually queued item by ID without touching others."""
     ctx = upcoming.ctx
-    program = await ctx.db.run(ctx.db.get_active_program)
     async with ctx.lock:
+        program = await ctx.db.run(ctx.db.get_active_program)
         _drop_manual_id(ctx.runtime.manual_queue_for(program.id), req.manual_id)
     return await upcoming.get_upcoming(req.limit)

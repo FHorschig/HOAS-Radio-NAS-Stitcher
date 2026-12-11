@@ -2,7 +2,7 @@ import { formatRadioWindowSummary, parseMin } from "./content_summary.js";
 import { el } from "./dom.js";
 import { t } from "./i18n.js";
 import { buildMusicTree } from "./music_tree.js";
-import { buildEndTimeControl } from "./slot_time.js";
+import { buildEndTimeControl, buildRepeatUntilControl } from "./slot_time.js";
 
 export function buildRadioWindowEditor(draft, rerender) {
   const previewEl = el("div", { className: "badge" });
@@ -47,30 +47,6 @@ function buildTimeInputs(draft, updatePreview, rerender) {
       updatePreview();
     },
   });
-  const clearUntil = draft.repeat_hourly
-    ? el("button", {
-        type: "button",
-        className: "time-clear-btn",
-        text: "×",
-        hidden: !draft.repeatUntilText,
-        title: t("clear_time"),
-        "aria-label": t("clear_time"),
-        onClick: () => {
-          draft.repeatUntilText = "";
-          rerender();
-        },
-      })
-    : null;
-  const untilIn = el("input", {
-    type: "time",
-    value: draft.repeatUntilText,
-    disabled: !draft.repeat_hourly,
-    onInput: (e) => {
-      draft.repeatUntilText = e.target.value;
-      if (clearUntil) clearUntil.hidden = !e.target.value;
-      updatePreview();
-    },
-  });
   return el("div", { className: "field" }, [
     el("div", { className: "form-grid" }, [
       el("div", { className: "field" }, [
@@ -96,7 +72,11 @@ function buildTimeInputs(draft, updatePreview, rerender) {
       ]),
       el("div", { className: "field" }, [
         el("label", { text: t("radio_repeat_until") }),
-        el("div", { className: "time-input-wrap" }, [untilIn, clearUntil]),
+        buildRepeatUntilControl(draft, {
+          disabled: !draft.repeat_hourly,
+          onUpdate: updatePreview,
+          onClear: rerender,
+        }),
       ]),
     ]),
   ]);

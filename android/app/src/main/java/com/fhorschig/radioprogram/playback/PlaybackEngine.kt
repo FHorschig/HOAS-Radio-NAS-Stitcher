@@ -169,6 +169,9 @@ class PlaybackEngine(
     private val _upcoming = MutableStateFlow<ProjectionResult?>(null)
     val upcoming: StateFlow<ProjectionResult?> = _upcoming.asStateFlow()
 
+    private val _manualQueueCount = MutableStateFlow(0)
+    val manualQueueCount: StateFlow<Int> = _manualQueueCount.asStateFlow()
+
     private val httpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(HttpFetcher.USER_AGENT)
         .setAllowCrossProtocolRedirects(true)
@@ -423,6 +426,22 @@ class PlaybackEngine(
         fadeSettings = updated
     }
 
+    private fun applyManualQueueCount(count: Int) {
+        val safe = count.coerceAtLeast(0)
+        _manualQueueCount.value = safe
+        _upcoming.value?.let { cur ->
+            if (cur.manualQueueCount != safe) {
+                _upcoming.value = cur.copy(manualQueueCount = safe)
+            }
+        }
+    }
+
+    private fun syncManualQueueCountFromCore(progId: String? = activeProgram?.id) {
+        if (progId == null) return
+        val count = runCatching { core.manualQueueCountFor(progId) }.getOrDefault(0)
+        applyManualQueueCount(count)
+    }
+
     suspend fun syncActiveProgramMeta() {
         val (prog, fades) = withContext(Dispatchers.IO) {
             runCatching { core.getActiveProgram() }.getOrNull() to
@@ -431,6 +450,7 @@ class PlaybackEngine(
         if (fades != null) fadeSettings = fades
         val activeProg = prog ?: return
         activeProgram = activeProg
+        syncManualQueueCountFromCore(activeProg.id)
         _uiState.value = _uiState.value.copy(
             activeProgramId = activeProg.id,
             activeProgramName = activeProg.name,
@@ -591,9 +611,12 @@ class PlaybackEngine(
         }
         if (cur.source.sourceType != SourceType.FILE && !cur.isManual) return
         scope.launch {
-            val usePlanned = cur.isManual || withContext(Dispatchers.IO) {
-                runCatching { core.hasManualQueue() }.getOrDefault(false)
-            }
+            val usePlanned = cur.isManual || (
+                activeProgram?.id?.let { core.hasManualQueueFor(it) }
+                    ?: withContext(Dispatchers.IO) {
+                        runCatching { core.hasManualQueue() }.getOrDefault(false)
+                    }
+                )
             if (usePlanned) {
                 switchToPlanned(crossfade = true)
                 return@launch
@@ -681,6 +704,7 @@ class PlaybackEngine(
                 core.onProgramChanged()
                 switchToPlanned(crossfade = true)
             }
+            syncManualQueueCountFromCore()
             refreshUpcoming()
         }
     }
@@ -714,14 +738,11 @@ class PlaybackEngine(
 
         maybeRecordHistoryOnTick(cur, elapsed, dur)
 
-        if (cur.source.sourceType == SourceType.RADIO) {
-            val hasManual = withContext(Dispatchers.IO) {
-                runCatching { core.hasManualQueue() }.getOrDefault(false)
-            }
-            if (hasManual) {
-                switchToPlanned(crossfade = true)
-                return
-            }
+        val progId = activeProgram?.id
+        val hasManualRadio = progId != null && core.hasManualQueueFor(progId)
+        if (ManualQueuePolicy.shouldPreemptLiveRadio(_uiState.value.state, cur.source.sourceType, hasManualRadio)) {
+            switchToPlanned(crossfade = true)
+            return
         }
 
         val deckDurMs = activeDeck.duration
@@ -737,15 +758,8 @@ class PlaybackEngine(
                 maxFadeMs,
             )
         ) {
-            val nextManual = withContext(Dispatchers.IO) {
-                runCatching { core.listManualQueue().firstOrNull() }.getOrNull()
-            }
-            val leadFadeMs = when {
-                nextManual == null -> fadeSettings.sameSourceCrossfadeMs
-                nextManual.sourceType == SourceType.PODCAST -> 0
-                nextManual.sourceId != cur.source.id -> fadeSettings.crossfadeMs
-                else -> fadeSettings.sameSourceCrossfadeMs
-            }
+            val nextManual = progId?.let { core.peekManualQueueFor(it) }
+            val leadFadeMs = ManualQueuePolicy.eofLeadFadeMs(cur.source, nextManual, fadeSettings)
             if (leadFadeMs > 0 && CrossfadeMath.shouldPreTriggerEof(
                     cur.source.sourceType,
                     deckDurMs,
@@ -957,9 +971,7 @@ class PlaybackEngine(
                 finalizeHistory(cleanEof = true)
             }
             if (cur.source.sourceType == SourceType.FILE) {
-                val usePlanned = cur.isManual || withContext(Dispatchers.IO) {
-                    runCatching { core.hasManualQueue() }.getOrDefault(false)
-                }
+                val usePlanned = cur.isManual || core.hasManualQueueFor(prog.id)
                 if (!usePlanned) {
                     if (switchLock) return
                     switchLock = true
@@ -1005,7 +1017,7 @@ class PlaybackEngine(
             errorCode = code,
             errorDetail = detail,
         )
-        if (cur != null && !cur.isManual) {
+        if (cur != null && ManualQueuePolicy.shouldMarkSourceFailed(cur)) {
             failedMediaTargets.add(cur.mediaTarget)
             if (cur.source.sourceType == SourceType.FILE) {
                 consecutiveFileErrors += 1
@@ -1249,7 +1261,7 @@ class PlaybackEngine(
         oldCleanEof: Boolean,
         fallbackDepth: Int,
     ) {
-        if (!failedItem.isManual) {
+        if (ManualQueuePolicy.shouldMarkSourceFailed(failedItem)) {
             failedMediaTargets.add(failedItem.mediaTarget)
             core.markSourceFailed(failedItem.source.id)
             consecutiveRecoveryFailures += 1
@@ -1384,6 +1396,7 @@ class PlaybackEngine(
         val prog = activeProgram
         activeItem = item
         transitions.onItemActivated()
+        syncManualQueueCountFromCore(prog?.id)
         startedAtMs = System.currentTimeMillis()
         overrunStartMs = null
         historyRecorded = false
@@ -1570,6 +1583,9 @@ class PlaybackEngine(
             }.getOrNull()
         }
         _upcoming.value = result
+        if (result != null) {
+            _manualQueueCount.value = result.manualQueueCount
+        }
         return result
     }
 
@@ -1619,10 +1635,25 @@ class PlaybackEngine(
         }
     }
 
+    fun refreshManualQueueCount() {
+        scope.launch {
+            val count = withContext(Dispatchers.IO) {
+                val progId = activeProgram?.id
+                if (progId != null) {
+                    runCatching { core.manualQueueCountFor(progId) }.getOrDefault(0)
+                } else {
+                    runCatching { core.listManualQueue().size }.getOrDefault(0)
+                }
+            }
+            applyManualQueueCount(count)
+        }
+    }
+
     suspend fun loadQueueCatalog(bypassCache: Boolean = false): List<QueueCatalogItem> =
         ManualQueueCatalog.loadCatalog(core, library, fetcher, bypassCache)
 
     suspend fun enqueueManualItem(item: QueueCatalogItem): Result<Unit> {
+        var newCount: Int? = null
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 core.enqueueManualItem(
@@ -1633,15 +1664,21 @@ class PlaybackEngine(
                         durationSec = item.durationSec,
                     )
                 )
+            }.onSuccess {
+                val progId = activeProgram?.id
+                newCount = if (progId != null) {
+                    runCatching { core.manualQueueCountFor(progId) }.getOrNull()
+                } else {
+                    runCatching { core.listManualQueue().size }.getOrNull()
+                }
             }.map { Unit }
         }
+        newCount?.let(::applyManualQueueCount)
         if (result.isSuccess) {
             scope.launch {
                 val cur = activeItem
                 val st = _uiState.value.state
-                val liveRadio = (st == UiStreamState.PLAYING || st == UiStreamState.CONNECTING) &&
-                    cur?.source?.sourceType == SourceType.RADIO
-                if (liveRadio) {
+                if (ManualQueuePolicy.shouldPreemptLiveRadio(st, cur?.source?.sourceType, true)) {
                     switchToPlanned(crossfade = true)
                 }
                 refreshUpcoming()
@@ -1652,9 +1689,12 @@ class PlaybackEngine(
 
     fun removeManualItem(manualId: String) {
         scope.launch {
-            withContext(Dispatchers.IO) {
+            val newCount = withContext(Dispatchers.IO) {
                 runCatching { core.removeManualItem(manualId) }
+                activeProgram?.id?.let { core.manualQueueCountFor(it) }
+                    ?: runCatching { core.listManualQueue().size }.getOrNull()
             }
+            newCount?.let(::applyManualQueueCount)
             refreshUpcoming()
         }
     }

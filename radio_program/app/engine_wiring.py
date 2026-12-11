@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.engine_controller import ClockPair, ControllerDeps, PlaybackController
@@ -13,6 +14,16 @@ from app.models import ProgramDetail, StreamState
 from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
 
 STARTUP_GRACE_RATIO = 0.25
+
+
+@dataclass
+class EngineTasks:
+    """Background asyncio tasks and shared lock owned by StreamEngine."""
+
+    pump: asyncio.Task[None] | None = None
+    ctrl: asyncio.Task[None] | None = None
+    idle: asyncio.Task[None] | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def sync_encoder_preroll(

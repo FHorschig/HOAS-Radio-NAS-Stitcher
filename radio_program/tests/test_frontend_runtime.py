@@ -1,0 +1,159 @@
+import os
+import subprocess
+
+from tests.test_frontend_unsaved import STATIC
+
+_NODE_R3_H3_SCRIPT = r"""
+import { pathToFileURL } from "node:url";
+const base = pathToFileURL(process.env.STATIC_DIR + "/").href;
+const listeners = [];
+const loc = {
+  _h: "#content",
+  get hash() { return this._h; },
+  set hash(v) {
+    this._h = v;
+    queueMicrotask(() => listeners.forEach((fn) => fn()));
+  },
+};
+globalThis.window = {
+  location: loc,
+  confirm: () => true,
+  addEventListener: (ev, fn) => {
+    if (ev === "hashchange") listeners.push(fn);
+  },
+};
+let getProgramCalls = 0;
+const jsonResp = (data) => ({ ok: true, json: async () => data });
+globalThis.fetch = async (url) => {
+  if (url === "./api/programs") {
+    return jsonResp({
+      active_program_id: "p1",
+      programs: [{ id: "p1", name: "Main", slots: [] }],
+    });
+  }
+  if (url === "./api/sources") return jsonResp({ sources: [] });
+  if (url === "./api/programs/p1") {
+    getProgramCalls += 1;
+    await new Promise((r) => setTimeout(r, 15));
+    return jsonResp({
+      id: "p1", name: "Main", source_ids: ["nas_default"], slots: [],
+    });
+  }
+  throw new Error("Unexpected URL: " + url);
+};
+const { api } = await import(base + "api.js");
+const { createHashNav } = await import(base + "hash_nav.js");
+const { buildContentActions } = await import(base + "content_actions.js");
+const state = {
+  view: "content", currentHash: "#content", activeProgramId: "p1",
+  programs: [{ id: "p1", name: "Main" }], sources: [], modal: null,
+  editorProgram: null, editorBaseline: "", settings: null,
+};
+const noop = () => {};
+const render = {
+  all: noop, header: noop, main: noop, bottomNav: noop, modal: noop, cast: noop,
+};
+async function applyHashRoute(h) {
+  state.currentHash = h;
+  if (h.startsWith("#program/")) {
+    const id = h.slice("#program/".length);
+    state.view = "editor";
+    state.editorProgram = await api.getProgram(id);
+    state.editorBaseline = JSON.stringify(state.editorProgram);
+  }
+}
+const nav = createHashNav({
+  state, applyHashRoute, leaveAndClear: async () => true,
+  closeModal: async () => true, isConfirmOpen: () => false,
+});
+const actions = buildContentActions({
+  state, runAction: async (fn) => fn(), refreshCatalog: async () => {},
+  render, navigateTo: (h) => nav.navigateTo(h),
+});
+await actions.quickAddContentSlot({
+  id: "c1", name: "News",
+  content_config: {
+    radio_window: {
+      start_minute: 480, end_minute: 495,
+      repeat_hourly: true, repeat_until_minute: 1440, weekdays: [0, 1],
+    },
+  },
+});
+await new Promise((r) => setTimeout(r, 25));
+if (getProgramCalls !== 1) throw new Error("calls=" + getProgramCalls);
+if (!state.editorProgram || state.view !== "editor") {
+  throw new Error("editorProgram not loaded");
+}
+if (
+  state.modal?.kind !== "slot"
+  || state.modal?.newSlot?.repeat_until_minute !== 1440
+) {
+  throw new Error("slot modal invalid");
+}
+"""
+
+_NODE_R3_L2_SCRIPT = r"""
+import { pathToFileURL } from "node:url";
+const base = pathToFileURL(process.env.STATIC_DIR + "/").href;
+const { formatHHMM } = await import(base + "dom.js");
+const { validateSlotDraft } = await import(base + "slot_time.js");
+const { initContentDraft } = await import(base + "content_summary.js");
+const { validateRadioWindow } = await import(
+  base + "content_modal_editors.js"
+);
+if (formatHHMM(1440) !== "24:00") throw new Error("formatHHMM failed");
+const draft = initContentDraft({
+  id: "rc1", name: "Night", parent_source_id: "r1",
+  content_config: {
+    radio_window: {
+      start_minute: 600, end_minute: 615,
+      repeat_hourly: true, repeat_until_minute: 1440, weekdays: [0, 1],
+    },
+  },
+}, "r1");
+if (draft.repeatUntilText !== "24:00") {
+  throw new Error("clamped=" + draft.repeatUntilText);
+}
+const winRes = validateRadioWindow(draft);
+if (!winRes.win || winRes.win.repeat_until_minute !== 1440) {
+  throw new Error("validateRadioWindow failed");
+}
+const slotRes = validateSlotDraft({
+  startText: "10:00", endText: "10:15", repeat_hourly: true,
+  repeatUntilText: formatHHMM(1440), source_ids: ["nas_default"],
+});
+if (!slotRes.ok || slotRes.repeatUntil !== 1440) {
+  throw new Error("validateSlotDraft failed");
+}
+"""
+
+
+def _run_node(script: str) -> None:
+    """Execute one offline ES-module runtime check via Node 22."""
+    env = {**os.environ, "STATIC_DIR": str(STATIC)}
+    subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_quick_add_content_slot_awaits_editor_load() -> None:
+    """quickAddContentSlot navigates from #content and opens slot modal."""
+    _run_node(_NODE_R3_H3_SCRIPT)
+
+
+def test_repeat_until_1440_round_trips_as_24_00() -> None:
+    """Slot & radio-window editors preserve repeat_until_minute=1440 cleanly."""
+    _run_node(_NODE_R3_L2_SCRIPT)
+
+
+def test_web_import_summary_includes_content_counts() -> None:
+    """Both DE and EN import_summary templates format content counts."""
+    de = (STATIC / "i18n_de.js").read_text(encoding="utf-8")
+    en = (STATIC / "i18n_en.js").read_text(encoding="utf-8")
+    for text in (de, en):
+        assert "{cc}" in text and "{cd}" in text
+        assert "import_summary:" in text

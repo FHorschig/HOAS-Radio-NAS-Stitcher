@@ -50,6 +50,7 @@ async def update_program(
 async def delete_program(program_id: str, svc: ServicesDep) -> ActionOkResponse:
     """Delete a program, auto-switching and reloading engine if active."""
     switched = await svc.db.run(svc.db.delete_program, program_id)
+    await svc.engine.forget_program(program_id)
     if switched:
         await svc.engine.on_program_changed()
     return ActionOkResponse()

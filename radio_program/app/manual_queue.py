@@ -120,14 +120,16 @@ async def pop_manual_outcome(
 
 
 def _ensure_source_scope(
-    resolver: SourceResolver, source: Source, full: Path
+    resolver: SourceResolver, source: Source, fp: str, full: Path
 ) -> None:
     """Raise 400 if full path is outside source's configured folder."""
     try:
-        src_root = resolver.resolve_file_path(source.path or "")
+        in_scope = resolver.media_roots.is_file_in_dir(
+            fp, source.path or "", full
+        )
     except SourceResolveError as exc:
         raise ApiError(400, "validation_error", str(exc)) from exc
-    if not full.is_relative_to(src_root):
+    if not in_scope:
         raise ApiError(400, "validation_error", "file outside source folder")
 
 
@@ -152,7 +154,7 @@ def _validate_media_file(
     full = _resolve_existing_file(resolver, fp)
     if full.suffix.lower() not in AUDIO_EXTENSIONS:
         raise ApiError(400, "validation_error", "unsupported audio file")
-    _ensure_source_scope(resolver, source, full)
+    _ensure_source_scope(resolver, source, fp, full)
     return fp
 
 

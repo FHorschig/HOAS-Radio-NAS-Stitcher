@@ -2,7 +2,6 @@ import asyncio
 import logging
 import sqlite3
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.engine_encoder import OutputEncoder
@@ -14,6 +13,7 @@ from app.engine_status import (
     fetch_live_status,
 )
 from app.engine_wiring import (
+    EngineTasks,
     build_controller,
     build_upcoming,
     ensure_bg_task,
@@ -28,16 +28,6 @@ __all__ = ["EngineDeps", "EngineOptions", "StreamEngine"]
 LOGGER = logging.getLogger(__name__)
 
 
-@dataclass
-class _EngineTasks:
-    """Background asyncio tasks owned by StreamEngine."""
-
-    pump: asyncio.Task[None] | None = None
-    ctrl: asyncio.Task[None] | None = None
-    idle: asyncio.Task[None] | None = None
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-
 class StreamEngine:
     """Thin asyncio orchestrator for FFmpeg lifecycles, PCM pump, fan-out."""
 
@@ -48,7 +38,7 @@ class StreamEngine:
         self._encoder = OutputEncoder(deps.options.subprocess_factory)
         self._mixer = PcmMixer()
         self._ctrl = build_controller(deps, self._mixer, self._now)
-        self._tasks = _EngineTasks()
+        self._tasks = EngineTasks()
         self.upcoming = build_upcoming(
             deps,
             self._ctrl,
@@ -211,23 +201,27 @@ class StreamEngine:
         async with self._tasks.lock:
             self._ctrl.runtime.reset_for_program_switch()
             self._ctrl.planner.picker.clear_all_slot_choices()
-            if (
-                self._encoder.listener_count > 0
-                and self._ctrl.state != "dormant"
-            ):
+            if self._encoder.listener_count and self._ctrl.state != "dormant":
                 prog = await self._deps.db.run(self._deps.db.get_active_program)
                 await self._ctrl.switch_to_planned(prog, crossfade=True)
             self._encoder.clear_preroll()
+
+    async def forget_program(self, program_id: str) -> None:
+        """Drop manual queue and skipped slots for a deleted program."""
+        async with self._tasks.lock:
+            self._ctrl.runtime.forget_program(program_id)
 
     def now_iso(self) -> str:
         """Return current wall-clock timestamp in ISO-8601 format."""
         return self._now().isoformat()
 
-    async def apply_vote(self, state: TrackVote) -> None:
+    async def apply_vote(
+        self, state: TrackVote, gen: int | None = None
+    ) -> None:
         """Mutate live decks immediately after a global vote write."""
         async with self._tasks.lock:
             await self._ctrl.planner.vote_sync.on_vote_applied(
-                state, self._now()
+                state, self._now(), gen
             )
 
     def active_podcast_key(self) -> PodcastCacheKey | None:

@@ -75,6 +75,9 @@ class PodcastEpisodeCache(
             return PodcastPrecacheResult(0, 0, 0)
         }
         return syncMutex.withLock {
+            if (core.getSource(historyId) == null) {
+                return@withLock PodcastPrecacheResult(0, 0, 0)
+            }
             cacheDir.mkdirs()
             var usedBytes = runCatching {
                 core.listCachedPodcastEpisodes().sumOf { it.fileSizeBytes.coerceAtLeast(0L) }
@@ -105,18 +108,28 @@ class PodcastEpisodeCache(
                     }
                     .getOrNull()
                 if (bytes != null && bytes > 0L) {
-                    core.upsertCachedPodcastEpisode(
-                        sourceId = historyId,
-                        episodeGuid = ep.guid,
-                        fileName = fileName,
-                        episodeTitle = ep.title,
-                        episodeUrl = ep.url,
-                        publishedAt = ep.publishedAt,
-                        durationSec = ep.durationSec,
-                        fileSizeBytes = bytes,
-                    )
-                    downloaded += 1
-                    usedBytes += bytes
+                    val saved = runCatching {
+                        core.upsertCachedPodcastEpisode(
+                            sourceId = historyId,
+                            episodeGuid = ep.guid,
+                            fileName = fileName,
+                            episodeTitle = ep.title,
+                            episodeUrl = ep.url,
+                            publishedAt = ep.publishedAt,
+                            durationSec = ep.durationSec,
+                            fileSizeBytes = bytes,
+                        )
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Failed persisting cached episode ${ep.guid}", err)
+                    }.isSuccess
+                    if (saved) {
+                        downloaded += 1
+                        usedBytes += bytes
+                    } else {
+                        dest.delete()
+                        failed += 1
+                    }
                 } else {
                     dest.delete()
                     failed += 1
@@ -126,41 +139,59 @@ class PodcastEpisodeCache(
         }
     }
 
-    fun deleteSelected(keys: List<PodcastCacheKey>): Pair<Int, Long> {
+    private fun deleteSelectedLocked(keys: List<PodcastCacheKey>): Pair<Int, Long> {
         if (keys.isEmpty()) return 0 to 0L
-        val byKey = core.listCachedPodcastEpisodes()
-            .associateBy { it.sourceId to it.episodeGuid }
+        val byName = core.listCachedPodcastEpisodes()
+            .associateBy { it.fileName }
+        val deletedNames = core.deleteCachedPodcastEpisodes(keys)
         var freedBytes = 0L
-        for (key in keys) {
-            val row: CachedPodcastEpisode? = byKey[key.sourceId to key.episodeGuid]
-            if (row != null) {
-                val file = File(cacheDir, row.fileName)
-                if (file.exists()) {
-                    freedBytes += file.length()
-                    file.delete()
-                } else {
-                    freedBytes += row.fileSizeBytes
-                }
+        for (name in deletedNames) {
+            val row: CachedPodcastEpisode? = byName[name]
+            val file = File(cacheDir, name)
+            if (file.exists()) {
+                freedBytes += file.length()
+                file.delete()
+            } else if (row != null) {
+                freedBytes += row.fileSizeBytes
             }
         }
-        val deletedNames = core.deleteCachedPodcastEpisodes(keys)
         return deletedNames.size to freedBytes
     }
 
-    fun deleteIfAutoEnabled(sourceId: String, episodeGuid: String): Boolean {
-        if (!core.getAutoDeletePlayedEpisodes()) return false
-        val (deletedCount, _) = deleteSelected(
-            listOf(PodcastCacheKey(sourceId = sourceId, episodeGuid = episodeGuid))
-        )
-        return deletedCount > 0
-    }
+    suspend fun deleteSelected(keys: List<PodcastCacheKey>): Pair<Int, Long> =
+        syncMutex.withLock { deleteSelectedLocked(keys) }
 
-    fun sweepPlayedIfEnabled(exclude: Pair<String, String>? = null): Pair<Int, Long> {
-        if (!core.getAutoDeletePlayedEpisodes()) return 0 to 0L
-        val keys = core.listCachedPodcastEpisodes()
-            .filter { it.isPlayed && (it.sourceId to it.episodeGuid) != exclude }
-            .map { PodcastCacheKey(sourceId = it.sourceId, episodeGuid = it.episodeGuid) }
-        return deleteSelected(keys)
+    suspend fun deleteIfAutoEnabled(sourceId: String, episodeGuid: String): Boolean =
+        syncMutex.withLock {
+            if (!core.getAutoDeletePlayedEpisodes()) return@withLock false
+            val (deletedCount, _) = deleteSelectedLocked(
+                listOf(PodcastCacheKey(sourceId = sourceId, episodeGuid = episodeGuid))
+            )
+            deletedCount > 0
+        }
+
+    suspend fun sweepPlayedIfEnabled(exclude: Pair<String, String>? = null): Pair<Int, Long> =
+        syncMutex.withLock {
+            if (!core.getAutoDeletePlayedEpisodes()) return@withLock 0 to 0L
+            val keys = core.listCachedPodcastEpisodes()
+                .filter { it.isPlayed && (it.sourceId to it.episodeGuid) != exclude }
+                .map { PodcastCacheKey(sourceId = it.sourceId, episodeGuid = it.episodeGuid) }
+            deleteSelectedLocked(keys)
+        }
+
+    suspend fun deleteSourceWithCache(sourceId: String): Int = syncMutex.withLock {
+        val names = core.listCachedPodcastEpisodes()
+            .filter { it.sourceId == sourceId }
+            .map { it.fileName }
+        core.deleteSource(sourceId)
+        var removed = 0
+        for (name in names) {
+            val file = File(cacheDir, name)
+            if (file.isFile && file.delete()) {
+                removed += 1
+            }
+        }
+        removed
     }
 
     private fun buildCacheFileName(sourceId: String, ep: EpisodeInfo): String {

@@ -37,6 +37,11 @@ class EngineRuntime:
         """Return mutable FIFO list of manually queued items for program."""
         return self.manual_queue.setdefault(program_id, [])
 
+    def forget_program(self, program_id: str) -> None:
+        """Drop per-program manual queue and skipped slot bookkeeping."""
+        self.manual_queue.pop(program_id, None)
+        self.skipped_slots.pop(program_id, None)
+
     def set_note(self, code: str | None, mono_now: float, ttl: float) -> None:
         """Set or clear transient status_note_code with TTL."""
         self.feedback.status_note_code = code

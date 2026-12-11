@@ -7,6 +7,9 @@ import com.fhorschig.radioprogram.ui.decodeCacheKey
 import com.fhorschig.radioprogram.ui.encodeCacheKey
 import com.fhorschig.radioprogram.ui.reconcileClearCacheSelection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.radio_core.CachedPodcastEpisode
 import uniffi.radio_core.ContentConfig
+import uniffi.radio_core.CoreException
 import uniffi.radio_core.EpisodeInfo
 import uniffi.radio_core.PodcastAgeFilter
 import uniffi.radio_core.PodcastCacheKey
@@ -587,6 +591,112 @@ class PodcastCacheTest {
             coordinator.markPendingAutoDelete(content, ep)
             coordinator.flushPendingAutoDeletes()
             assertNull(cache.resolveLocalFile(parent.id, ep.guid))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun deleteSourceWithCacheRemovesFilesAndPreservesOnInUseError() = runBlocking {
+        val tmpDir = File.createTempFile("podcast_cache_srcdel_", "")
+        tmpDir.delete()
+        tmpDir.mkdirs()
+        try {
+            val core = RadioCore.open(File(tmpDir, "radio.db").absolutePath, 18u)
+            val parent = core.createSource(
+                SourceInput("Feed", SourceType.PODCAST, "https://e.org/f.rss", null,
+                    PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, null, null),
+            )
+            val cache = PodcastEpisodeCache(
+                cacheDir = File(tmpDir, "cache"),
+                core = core,
+                downloader = { _, dest, _ ->
+                    val b = "AUDIO-DATA".toByteArray()
+                    dest.writeBytes(b)
+                    b.size.toLong()
+                },
+            )
+            val todayIso = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+            val ep = EpisodeInfo("ep-src", "Ep", "https://e.org/s.mp3", todayIso, 120.0)
+            val content = core.createSource(
+                SourceInput("C", SourceType.PODCAST, null, null,
+                    PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, parent.id,
+                    ContentConfig(null, PodcastContentMode.FILTER, emptyList(), emptyList(),
+                        emptyList(), emptyList(), precacheEpisodes = true)),
+            )
+            cache.syncContent(content, parent, listOf(ep))
+            val cachedFile = cache.resolveLocalFile(parent.id, ep.guid)!!
+            assertTrue(cachedFile.exists())
+
+            val prog = core.createProgram(ProgramCreateInput("UsesFeed", listOf(parent.id), 0))
+            var blocked = false
+            try {
+                cache.deleteSourceWithCache(parent.id)
+            } catch (_: CoreException.InUse) {
+                blocked = true
+            }
+            assertTrue(blocked)
+            assertTrue(cachedFile.exists())
+            assertNotNull(core.getCachedPodcastEpisode(parent.id, ep.guid))
+
+            core.deleteProgram(prog.id)
+            assertEquals(0, cache.deleteSourceWithCache(content.id))
+            val removed = cache.deleteSourceWithCache(parent.id)
+            assertEquals(1, removed)
+            assertFalse(cachedFile.exists())
+            assertTrue(core.listCachedPodcastEpisodes().isEmpty())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentDeleteSelectedWaitsForActiveSyncLock() = runBlocking {
+        val tmpDir = File.createTempFile("podcast_cache_mutex_", "")
+        tmpDir.delete()
+        tmpDir.mkdirs()
+        try {
+            val core = RadioCore.open(File(tmpDir, "radio.db").absolutePath, 19u)
+            val parent = core.createSource(
+                SourceInput("Feed", SourceType.PODCAST, "https://e.org/f.rss", null,
+                    PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, null, null),
+            )
+            val content = core.createSource(
+                SourceInput("C", SourceType.PODCAST, null, null,
+                    PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, parent.id,
+                    ContentConfig(null, PodcastContentMode.FILTER, emptyList(), emptyList(),
+                        emptyList(), emptyList(), precacheEpisodes = true)),
+            )
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val cache = PodcastEpisodeCache(
+                cacheDir = File(tmpDir, "cache"),
+                core = core,
+                downloader = { _, dest, _ ->
+                    started.complete(Unit)
+                    gate.await()
+                    val b = "LOCKED-AUDIO".toByteArray()
+                    dest.writeBytes(b)
+                    b.size.toLong()
+                },
+            )
+            val todayIso = ZonedDateTime.now().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+            val ep = EpisodeInfo("ep-lock", "Ep", "https://e.org/l.mp3", todayIso, 120.0)
+            val syncDeferred = async { cache.syncContent(content, parent, listOf(ep)) }
+            started.await()
+            val delDeferred = async {
+                cache.deleteSelected(listOf(PodcastCacheKey(parent.id, ep.guid)))
+            }
+            delay(25)
+            assertFalse(delDeferred.isCompleted)
+            gate.complete(Unit)
+            val syncRes = syncDeferred.await()
+            val (delCount, freed) = delDeferred.await()
+            assertEquals(1, syncRes.downloadedCount)
+            assertEquals(1, delCount)
+            assertTrue(freed > 0L)
+            assertTrue(core.listCachedPodcastEpisodes().isEmpty())
+            assertTrue((File(tmpDir, "cache").listFiles() ?: emptyArray()).isEmpty())
         } finally {
             tmpDir.deleteRecursively()
         }

@@ -72,10 +72,10 @@ async def set_language(
 @api_router.post("/api/votes", response_model=VoteResponse)
 async def upsert_vote(payload: VoteRequest, svc: ServicesDep) -> VoteResponse:
     """Record a global thumbs up/down/neutral vote for a local song."""
-    state = await svc.db.run(
-        svc.db.history.upsert_vote, payload, svc.engine.now_iso()
+    state, gen = await svc.db.run(
+        svc.db.history.upsert_vote_versioned, payload, svc.engine.now_iso()
     )
-    await svc.engine.apply_vote(state)
+    await svc.engine.apply_vote(state, gen)
     return VoteResponse(
         program_id=payload.program_id,
         file_path=state.file_path,

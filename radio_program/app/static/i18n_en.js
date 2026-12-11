@@ -157,7 +157,7 @@ export const EN = {
   import_json: "Import JSON",
   import_summary:
     "Imported: +{sc} sources ({sd} dedup, {sl} local skipped), " +
-    "+{pc} / ~{pu} programs",
+    "+{cc} content ({cd} dedup), +{pc} / ~{pu} programs",
   program_sources: "Program Sources & Fallback Order",
   program_sources_hint:
     "Top source is Default; entries below act as Fallback order. " +

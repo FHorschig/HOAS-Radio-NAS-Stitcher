@@ -23,11 +23,11 @@ def _require_cache(svc: ServicesDep) -> PodcastCacheManager:
 
 
 async def _require_podcast_content(svc: ServicesDep, content_id: str) -> Source:
-    """Load source/content by ID and ensure it is a podcast entry."""
+    """Load Content entry by ID and ensure it is a child podcast subset."""
     source = await svc.db.run(svc.db.get_source, content_id)
     if source is None:
         raise ApiError(404, "source_not_found")
-    if source.type != "podcast":
+    if source.type != "podcast" or source.parent_source_id is None:
         raise ApiError(400, "invalid_source_type")
     return source
 

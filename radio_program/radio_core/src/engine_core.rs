@@ -167,11 +167,11 @@ impl RadioCore {
         let switched = self.db.delete_program(program_id.clone())?;
         self.picker
             .clear_slot_choices(program_id.clone(), None, None);
-        self.runtime
-            .lock()
-            .unwrap()
-            .manual_queue
-            .remove(&program_id);
+        {
+            let mut rt = self.runtime.lock().unwrap();
+            rt.manual_queue.remove(&program_id);
+            rt.skipped_slots.remove(&program_id);
+        }
         if switched {
             self.on_program_changed();
         }
@@ -739,6 +739,29 @@ impl RadioCore {
             .get(&program.id)
             .map(|q| !q.is_empty())
             .unwrap_or(false))
+    }
+
+    pub fn has_manual_queue_for(&self, program_id: String) -> bool {
+        let rt = self.runtime.lock().unwrap();
+        rt.manual_queue
+            .get(&program_id)
+            .map(|q| !q.is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn peek_manual_queue_for(&self, program_id: String) -> Option<ManualQueueEntry> {
+        let rt = self.runtime.lock().unwrap();
+        rt.manual_queue
+            .get(&program_id)
+            .and_then(|q| q.first().cloned())
+    }
+
+    pub fn manual_queue_count_for(&self, program_id: String) -> i32 {
+        let rt = self.runtime.lock().unwrap();
+        rt.manual_queue
+            .get(&program_id)
+            .map(|q| q.len() as i32)
+            .unwrap_or(0)
     }
 
     pub fn enqueue_manual_item(
@@ -2027,6 +2050,57 @@ mod tests {
                 duration_sec: None,
             })
             .is_err());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn in_memory_manual_queue_accessors_and_delete_program_cleanup() {
+        let (path, core) = temp_core("manual_for");
+        let p2 = core
+            .create_program(ProgramCreateInput {
+                name: "Second".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        core.set_active_program_id(p2.id.clone()).unwrap();
+
+        assert!(!core.has_manual_queue_for(p2.id.clone()));
+        assert_eq!(core.manual_queue_count_for(p2.id.clone()), 0);
+        assert!(core.peek_manual_queue_for(p2.id.clone()).is_none());
+
+        let added = core
+            .enqueue_manual_item(ManualQueueInput {
+                source_id: "nas_default".into(),
+                file_path: Some("first.mp3".into()),
+                episode: None,
+                duration_sec: Some(120.0),
+            })
+            .unwrap();
+        assert!(core.has_manual_queue_for(p2.id.clone()));
+        assert_eq!(core.manual_queue_count_for(p2.id.clone()), 1);
+        assert_eq!(
+            core.peek_manual_queue_for(p2.id.clone()).map(|e| e.id),
+            Some(added.id)
+        );
+        assert!(!core.has_manual_queue_for("standardprogramm".into()));
+        assert_eq!(core.manual_queue_count_for("unknown".into()), 0);
+        assert!(core
+            .peek_manual_queue_for("standardprogramm".into())
+            .is_none());
+
+        core.mark_slot_completed(
+            p2.id.clone(),
+            "slot_1".into(),
+            "2026-04-06T08:00:00+02:00".into(),
+        );
+        core.delete_program(p2.id.clone()).unwrap();
+
+        let rt = core.runtime.lock().unwrap();
+        assert!(!rt.manual_queue.contains_key(&p2.id));
+        assert!(!rt.skipped_slots.contains_key(&p2.id));
+        drop(rt);
 
         let _ = std::fs::remove_file(path);
     }

@@ -7,15 +7,34 @@ from types import SimpleNamespace
 import httpx
 
 from app import engine_switch
+from app.cast import CastManager
+from app.db import Database
+from app.engine import EngineDeps, EngineOptions, StreamEngine
 from app.engine_state import ActivePlayback, TrackDetails, TrackPlan
 from app.main import create_ingress_app
-from app.models import ProgramSlot, ProgramUpdate, Source, SourcePayload
+from app.media_roots import MediaRoots
+from app.models import (
+    ProgramCreate,
+    ProgramSlot,
+    ProgramUpdate,
+    Source,
+    SourcePayload,
+)
 from app.routes.deps import AppServices
-from app.scheduler import SlotMatch
+from app.scheduler import EpisodeInfo, SlotMatch
+from app.sources import SourceResolver
+from app.sources_media import ProbeResult
+from tests.helpers import (
+    BERLIN_TZ,
+    HTTP_BAD_REQUEST,
+    berlin_dt,
+    make_test_config,
+)
 from tests.test_upcoming_routes import (
     HTTP_CONFLICT,
     HTTP_OK,
     _build_services,
+    _EmptyCast,
 )
 
 MAX_MANUAL = 5
@@ -260,3 +279,184 @@ async def test_manual_eof_completes_podcast_slot_and_failure_isolates(
             deps, ctrl.runtime, prog, man_act, "decode_failed"
         )
         assert "nas_default" not in ctrl.runtime.failed_sources
+
+
+def _seed_multi_roots(tmp_path: Path) -> MediaRoots:
+    """Create two aliased media roots with audio tracks for scope tests."""
+    dir_a, dir_b = tmp_path / "ra", tmp_path / "rb"
+    (dir_a / "rock").mkdir(parents=True)
+    dir_b.mkdir(parents=True)
+    (dir_a / "s1.mp3").write_bytes(b"mp3")
+    (dir_a / "rock" / "jam.mp3").write_bytes(b"mp3")
+    (dir_b / "s2.mp3").write_bytes(b"mp3")
+    return MediaRoots.from_env(f"a={dir_a}:b={dir_b}")
+
+
+@asynccontextmanager
+async def _multi_root_client(
+    tmp_path: Path, transport: httpx.MockTransport | None = None
+) -> AsyncIterator[tuple[AppServices, httpx.AsyncClient]]:
+    """Yield multi-root (AppServices, AsyncClient) with clean teardown."""
+    roots = _seed_multi_roots(tmp_path)
+    cfg = make_test_config(tmp_path, roots.primary)
+    db = Database(cfg.db_path)
+
+    async def _probe(_t: str, _to: float, _h: bool) -> ProbeResult:
+        return ProbeResult(ok=True, duration_sec=60.0)
+
+    async with httpx.AsyncClient(
+        transport=transport or _mock_transport()
+    ) as http_client:
+        res = SourceResolver(roots, BERLIN_TZ, http_client, probe_fn=_probe)
+        opts = EngineOptions(now_fn=lambda: berlin_dt(2026, 3, 2, 10, 0))
+        deps = EngineDeps(db, res, BERLIN_TZ, cfg.timezone, None, opts)
+        svc = AppServices(
+            cfg,
+            BERLIN_TZ,
+            db,
+            res,
+            StreamEngine(deps),
+            CastManager(cfg.stream_url, _EmptyCast()),  # type: ignore[arg-type]
+        )
+        app_tr = httpx.ASGITransport(app=create_ingress_app(svc))
+        try:
+            async with httpx.AsyncClient(
+                transport=app_tr, base_url="http://multi-test"
+            ) as client:
+                yield svc, client
+        finally:
+            await svc.engine.shutdown()
+            await svc.resolver.shutdown()
+
+
+async def test_manual_queue_multi_root_media_dir_scope(tmp_path: Path) -> None:
+    """Multi-root nas_default & alias folder sources pass scope checks."""
+    async with _multi_root_client(tmp_path) as (svc, client):
+        src_a = svc.db.create_source(
+            SourcePayload(name="A", type="file", path="a")
+        )
+        src_r = svc.db.create_source(
+            SourcePayload(name="Rock", type="file", path="a/rock")
+        )
+        for sid, fp in [(src_a.id, "b/s2.mp3"), (src_r.id, "a/s1.mp3")]:
+            bad = await _add_manual(client, {"source_id": sid, "file_path": fp})
+            assert bad.status_code == HTTP_BAD_REQUEST
+        ok_cases = [
+            ("nas_default", "a/s1.mp3"),
+            ("nas_default", "b/s2.mp3"),
+            (src_a.id, "a/s1.mp3"),
+            (src_a.id, "a/rock/jam.mp3"),
+            (src_r.id, "a/rock/jam.mp3"),
+        ]
+        for sid, fp in ok_cases:
+            assert (
+                await _add_manual(client, {"source_id": sid, "file_path": fp})
+            ).status_code == HTTP_OK
+
+
+def _mount_synthetic_active(
+    svc: AppServices, source: Source, det: TrackDetails, title: str
+) -> str:
+    """Mount synthetic active playback item on engine controller."""
+    prog = svc.db.get_active_program()
+    target = det.file_path or (det.episode.url if det.episode else "")
+    plan = TrackPlan(source, target, source.type != "file", title, det)
+    act = ActivePlayback(
+        prog.id, plan, _make_active_radio(prog.id, source).worker, 0.0
+    )
+    svc.engine._ctrl.active = act  # pylint: disable=protected-access
+    svc.engine._ctrl.state = "playing"  # pylint: disable=protected-access
+    return prog.id
+
+
+async def test_skip_song_on_manual_podcast_marks_played_and_switches(
+    tmp_path: Path,
+) -> None:
+    """skip_song on manual podcast episode records played & plays next."""
+    async with _manual_client(tmp_path) as (svc, client):
+        await _add_manual(
+            client, {"source_id": "nas_default", "file_path": "s1.mp3"}
+        )
+        pod = svc.db.get_source("ard_0630")
+        assert pod is not None
+        ep = EpisodeInfo("ep-skip", "Skip", "https://ex.com/s.mp3", None)
+        pid = _mount_synthetic_active(
+            svc, pod, TrackDetails(episode=ep, is_manual=True), ep.title
+        )
+        res = await client.post("/api/stream/skip-song")
+        assert res.status_code == HTTP_OK
+        assert "ep-skip" in svc.db.history.get_played_guids(pid, pod.id)
+        act = svc.engine._ctrl.active  # pylint: disable=protected-access
+        assert act is not None and act.plan.details.file_path == "s1.mp3"
+
+
+async def test_skip_regular_song_pops_first_manual_keeping_second(
+    tmp_path: Path,
+) -> None:
+    """skip_song on regular music plays 1st manual and preserves 2nd."""
+    async with _manual_client(tmp_path) as (svc, client):
+        for fp in ("s1.mp3", "s2.mp3"):
+            await _add_manual(
+                client, {"source_id": "nas_default", "file_path": fp}
+            )
+        nas = svc.db.get_source("nas_default")
+        assert nas is not None
+        pid = _mount_synthetic_active(
+            svc, nas, TrackDetails(file_path="s3.mp3", is_manual=False), "s3"
+        )
+        assert (
+            await client.post("/api/stream/skip-song")
+        ).status_code == HTTP_OK
+        act = svc.engine._ctrl.active  # pylint: disable=protected-access
+        assert act is not None and act.plan.details.file_path == "s1.mp3"
+        rest = svc.engine._ctrl.runtime.manual_queue_for(pid)  # pylint: disable=protected-access
+        assert [m.file_path for m in rest] == ["s2.mp3"]
+
+
+async def test_enqueue_during_rss_fetch_uses_new_active_program(
+    tmp_path: Path,
+) -> None:
+    """Active program change mid-RSS fetch queues into new active program."""
+    holder: list[tuple[AppServices, str]] = []
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        if holder:
+            svc_ref, new_pid = holder[0]
+            svc_ref.db.set_active_program_id(new_pid)
+        return httpx.Response(200, text=_fake_rss_xml())
+
+    async with _multi_root_client(tmp_path, httpx.MockTransport(handler)) as (
+        svc,
+        client,
+    ):
+        p2 = svc.db.create_program(
+            ProgramCreate(name="Evening", source_ids=["nas_default"])
+        )
+        holder.append((svc, p2.id))
+        res = await _add_manual(
+            client, {"source_id": "ard_0630", "episode_guid": "ep-morning-1"}
+        )
+        assert res.status_code == HTTP_OK
+        rt = svc.engine._ctrl.runtime  # pylint: disable=protected-access
+        assert len(rt.manual_queue_for(p2.id)) == 1
+        assert not rt.manual_queue_for("standardprogramm")
+
+
+async def test_delete_program_prunes_runtime_manual_and_skips(
+    tmp_path: Path,
+) -> None:
+    """DELETE /api/programs/{id} clears runtime manual_queue and skipped."""
+    async with _manual_client(tmp_path) as (svc, client):
+        p2 = svc.db.create_program(
+            ProgramCreate(name="Temp", source_ids=["nas_default"])
+        )
+        svc.db.set_active_program_id(p2.id)
+        await _add_manual(
+            client, {"source_id": "nas_default", "file_path": "s1.mp3"}
+        )
+        rt = svc.engine._ctrl.runtime  # pylint: disable=protected-access
+        rt.skipped_for(p2.id).add(("s1", "2026-04-06T08:00"))
+        res = await client.delete(f"/api/programs/{p2.id}")
+        assert res.status_code == HTTP_OK
+        assert p2.id not in rt.manual_queue
+        assert p2.id not in rt.skipped_slots

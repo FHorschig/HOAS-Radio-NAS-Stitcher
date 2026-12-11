@@ -183,17 +183,25 @@ class HistoryStore:
             ).fetchall()
         return {str(row["episode_guid"]) for row in rows}
 
+    def upsert_vote_versioned(
+        self,
+        req: VoteRequest,
+        now_iso: str | None = None,
+    ) -> tuple[TrackVote, int]:
+        """Apply global vote and return (state, votes_gen) atomically."""
+        ts = now_iso if now_iso is not None else _utc_now_iso()
+        with self._lock, self._connect() as conn:
+            state = db_votes.upsert_vote_row(conn, req, ts)
+            self.votes_gen += 1
+            return state, self.votes_gen
+
     def upsert_vote(
         self,
         req: VoteRequest,
         now_iso: str | None = None,
     ) -> TrackVote:
         """Apply and persist a global song vote and hotness transition."""
-        ts = now_iso if now_iso is not None else _utc_now_iso()
-        with self._lock, self._connect() as conn:
-            state = db_votes.upsert_vote_row(conn, req, ts)
-            self.votes_gen += 1
-            return state
+        return self.upsert_vote_versioned(req, now_iso)[0]
 
     def get_vote_state(
         self,

@@ -101,11 +101,28 @@ class VoteDeckSync:
         await asyncio.to_thread(self._picker.set_votes, votes)
         self._synced_gen = gen
 
-    async def on_vote_applied(self, state: TrackVote, now: datetime) -> None:
-        """Apply single vote mutation via thread offload and sync generation."""
-        await asyncio.to_thread(self._picker.apply_vote, state, now)
-        if self._db is not None:
-            self._synced_gen = self._db.history.votes_gen
+    async def _apply_versioned(
+        self, state: TrackVote, now: datetime, gen: int
+    ) -> None:
+        """Apply vote if sequential, skip if stale, else reload snapshot."""
+        if self._db is None or gen <= self._synced_gen:
+            return
+        if gen == self._synced_gen + 1 and self._db.history.votes_gen == gen:
+            await asyncio.to_thread(self._picker.apply_vote, state, now)
+            self._synced_gen = gen
+            return
+        await self.sync_if_stale(now.isoformat())
+
+    async def on_vote_applied(
+        self, state: TrackVote, now: datetime, gen: int | None = None
+    ) -> None:
+        """Apply single vote mutation safely with optional monotonic gen."""
+        if self._db is None or gen is None:
+            await asyncio.to_thread(self._picker.apply_vote, state, now)
+            if self._db is not None:
+                self._synced_gen = self._db.history.votes_gen
+            return
+        await self._apply_versioned(state, now, gen)
 
     async def pick_next(
         self,

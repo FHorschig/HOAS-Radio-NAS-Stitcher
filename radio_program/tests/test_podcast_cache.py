@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from app.engine_plan_builder import TrackPlanBuilder
 from app.engine_state import ActivePlayback, PlaybackTrackers
 from app.engine_switch import spawn_worker
 from app.main import AppServices, build_services, create_ingress_app
-from app.models import Source, SourcePayload
+from app.models import ProgramCreate, Source, SourcePayload
 from app.models_cache import PodcastCacheKey
 from app.podcast_cache import PodcastCacheLimits, PodcastCacheManager
 from app.scheduler import EpisodeInfo, SlotCandidate
@@ -31,7 +32,8 @@ AUDIO_TODAY = b"ID3TODAYAUDIO123"
 AUDIO_OLD = b"ID3OLDAUDIO4567"
 EXPECTED_TWO = 2
 HTTP_ACCEPTED = 202
-POLL_ITERS = 50
+HTTP_BAD_REQUEST = 400
+POLL_TIMEOUT_SEC = 0.5
 CAP_ONE = 1
 CAP_BYTES_TOTAL = 20
 CAP_BYTES_EP = 16
@@ -239,11 +241,12 @@ async def _poll_precache_done(
     api_client: httpx.AsyncClient, cid: str
 ) -> dict[str, Any]:
     """Yield until background precache job finishes cleanly."""
-    for _ in range(POLL_ITERS):
+    deadline = time.monotonic() + POLL_TIMEOUT_SEC
+    while time.monotonic() < deadline:
         res = (await api_client.get(f"/api/contents/{cid}/precache")).json()
         if res["status"] in {"done", "error"}:
             return dict(res)
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.005)
     raise AssertionError("Precache job did not finish")
 
 
@@ -475,10 +478,10 @@ class _SlowCancelStream(httpx.AsyncByteStream):
 
 
 def _cancel_transport(
-    started: asyncio.Event, gate: asyncio.Event
+    started: asyncio.Event, gate: asyncio.Event, today_rfc: str | None = None
 ) -> httpx.MockTransport:
     """Transport returning RSS feed and a cancellable slow audio stream."""
-    feed = _build_rss("Thu, 10 Dec 2026 06:30:00 +0100")
+    feed = _build_rss(today_rfc or "Thu, 10 Dec 2026 06:30:00 +0100")
 
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url).endswith(".rss"):
@@ -509,11 +512,12 @@ async def test_cancel_during_download_cleans_part_file(tmp_path: Path) -> None:
 
 async def _wait_bg_status(mgr: PodcastCacheManager, cid: str) -> str:
     """Yield until background sync finishes cleanly or errors."""
-    for _ in range(POLL_ITERS):
+    deadline = time.monotonic() + POLL_TIMEOUT_SEC
+    while time.monotonic() < deadline:
         st = mgr.get_precache_status(cid).status
         if st in {"done", "error"}:
             return st
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.005)
     raise AssertionError("Background status did not settle")
 
 
@@ -616,3 +620,81 @@ async def test_periodic_sync_cycle_downloads_new_episode(
         _, mgr = _make_precache_manager(tmp_path, db, client)
         await mgr.run_sync_cycle()
         assert await mgr.resolve_cached_path(parent.id, "ep-today") is not None
+
+
+async def test_delete_source_cleans_cache_files_and_keeps_when_in_use(
+    tmp_path: Path,
+) -> None:
+    """Deleting source removes cache files; 400 in-use preserves them."""
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        svc = _build_test_services(tmp_path, client)
+        parent, audio = _seed_cached_autodel_file(tmp_path / "data", svc.db)
+        prog = svc.db.create_program(
+            ProgramCreate(name="Busy", source_ids=[parent.id])
+        )
+        tr = httpx.ASGITransport(app=create_ingress_app(svc))
+        async with httpx.AsyncClient(transport=tr, base_url="http://t") as api:
+            assert (
+                await api.delete(f"/api/sources/{parent.id}")
+            ).status_code == (HTTP_BAD_REQUEST)
+            assert audio.is_file()
+            svc.db.delete_program(prog.id)
+            assert (
+                await api.delete(f"/api/sources/{parent.id}")
+            ).status_code == (HTTP_OK)
+            assert not audio.exists()
+            assert svc.db.podcast_cache.get(parent.id, "g-del") is None
+        await svc.resolver.shutdown()
+        await svc.engine.shutdown()
+
+
+async def _run_locked_delete_race(
+    mgr: PodcastCacheManager,
+    parent: Source,
+    content: Source,
+    started: asyncio.Event,
+    gate: asyncio.Event,
+) -> None:
+    """Trigger delete_selected mid-download and verify serialized outcome."""
+    sync_task = asyncio.create_task(mgr.sync_content(content))
+    await started.wait()
+    key = PodcastCacheKey(source_id=parent.id, episode_guid="ep-today")
+    del_task = asyncio.create_task(mgr.delete_selected([key]))
+    await asyncio.sleep(0.01)
+    assert not del_task.done()
+    gate.set()
+    sync_res, del_res = await asyncio.gather(sync_task, del_task)
+    assert sync_res.downloaded_count == 1 and del_res.deleted_count == 1
+
+
+async def test_concurrent_delete_selected_waits_for_sync_lock(
+    tmp_path: Path,
+) -> None:
+    """Concurrent delete_selected serializes behind active download lock."""
+    db = Database(tmp_path / "lockrace.db")
+    parent, content = _seed_precache_sources(db)
+    started, gate = asyncio.Event(), asyncio.Event()
+    now_rfc = datetime.now(BERLIN_TZ).strftime("%a, %d %b %Y %H:%M:%S %z")
+    async with httpx.AsyncClient(
+        transport=_cancel_transport(started, gate, now_rfc)
+    ) as client:
+        _, mgr = _make_precache_manager(tmp_path, db, client)
+        await _run_locked_delete_race(mgr, parent, content, started, gate)
+        assert not db.podcast_cache.list_all()
+        assert not list((tmp_path / "podcast_cache").iterdir())
+
+
+async def test_precache_route_rejects_root_podcast_source(
+    tmp_path: Path,
+) -> None:
+    """POST /api/contents/{root_id}/precache rejects root podcast sources."""
+    async with httpx.AsyncClient(transport=_mock_transport()) as client:
+        svc = _build_test_services(tmp_path, client)
+        parent, _ = _seed_precache_sources(svc.db)
+        tr = httpx.ASGITransport(app=create_ingress_app(svc))
+        async with httpx.AsyncClient(transport=tr, base_url="http://t") as api:
+            res = await api.post(f"/api/contents/{parent.id}/precache")
+            assert res.status_code == HTTP_BAD_REQUEST
+            assert res.json()["code"] == "invalid_source_type"
+        await svc.resolver.shutdown()
+        await svc.engine.shutdown()

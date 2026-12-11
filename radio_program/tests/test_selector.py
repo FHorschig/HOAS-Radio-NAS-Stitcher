@@ -216,3 +216,56 @@ def test_py_fallback_logs_and_ignores_votes(
     mgr.set_votes([vote])
     mgr.apply_vote(vote)
     assert "ShuffleStrategy" in caplog.text
+
+
+class _SpyPicker:
+    """Minimal TrackQueueManager double recording set_votes and apply_vote."""
+
+    def __init__(self) -> None:
+        self.applied: list[int] = []
+        self.snapshots: list[dict[str, int]] = []
+
+    def set_votes(self, votes: list[TrackVote]) -> None:
+        """Record full vote snapshot like counts."""
+        self.snapshots.append({v.file_path: v.like_count for v in votes})
+
+    def apply_vote(self, state: TrackVote, _now: object = None) -> None:
+        """Record incremental vote like_count."""
+        self.applied.append(state.like_count)
+
+    def pick_next(
+        self, _key: object, files: list[str], now: object = None
+    ) -> str | None:
+        """Stub pick_next unused in sync unit test."""
+        del now
+        return files[0] if files else None
+
+
+async def test_vote_deck_sync_ignores_stale_generation(tmp_path: Path) -> None:
+    """Late stale generation delivery does not overwrite newer picker vote."""
+    db = Database(tmp_path / "vote_race1.db")
+    spy = _SpyPicker()
+    sync = VoteDeckSync(db, spy)  # type: ignore[arg-type]
+    sync.sync_initial()
+    now = berlin_dt(2026, 12, 1, 12, 0)
+    req = VoteRequest(file_path="s0.mp3", source_id="nas_default", vote=1)
+    st1, gen1 = db.history.upsert_vote_versioned(req, now.isoformat())
+    st2, gen2 = db.history.upsert_vote_versioned(req, now.isoformat())
+    await sync.on_vote_applied(st2, now, gen2)
+    await sync.on_vote_applied(st1, now, gen1)
+    assert spy.snapshots[-1]["s0.mp3"] == gen2 and not spy.applied
+
+
+async def test_vote_deck_sync_reloads_when_db_ahead(tmp_path: Path) -> None:
+    """When DB votes_gen already jumped ahead, gen1 reloads latest state."""
+    db = Database(tmp_path / "vote_race2.db")
+    spy = _SpyPicker()
+    sync = VoteDeckSync(db, spy)  # type: ignore[arg-type]
+    sync.sync_initial()
+    now = berlin_dt(2026, 12, 1, 12, 0)
+    req = VoteRequest(file_path="s0.mp3", source_id="nas_default", vote=1)
+    st1, gen1 = db.history.upsert_vote_versioned(req, now.isoformat())
+    st2, gen2 = db.history.upsert_vote_versioned(req, now.isoformat())
+    await sync.on_vote_applied(st1, now, gen1)
+    await sync.on_vote_applied(st2, now, gen2)
+    assert spy.snapshots[-1]["s0.mp3"] == gen2 and not spy.applied

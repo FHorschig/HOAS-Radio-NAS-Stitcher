@@ -12,8 +12,8 @@ android {
         applicationId = "com.fhorschig.radioprogram"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.7.0"
+        versionCode = 27
+        versionName = "1.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
