@@ -181,10 +181,10 @@ def _outgoing_gain(fade: CrossfadeState) -> float:
 
 
 def _read_worker_chunk(worker: InputWorker | None) -> bytes:
-    """Pop one 100 ms chunk from worker or return silence if empty."""
+    """Pop one 100 ms tick from worker or return silence if empty/buffering."""
     if worker is None:
         return silence_chunk()
-    data = worker.pop_pcm(CHUNK_BYTES)
+    data = worker.pop_tick()
     if not data:
         return silence_chunk()
     return pad_or_trim(data, CHUNK_BYTES)

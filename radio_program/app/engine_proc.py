@@ -9,7 +9,7 @@ from app.pcm import CHUNK_BYTES, FRAME_BYTES
 from app.proc_utils import AsyncProcess, cancel_task, drain_stderr, kill_proc
 
 LOGGER = logging.getLogger(__name__)
-LIVE_MAX_BUFFER_BYTES = CHUNK_BYTES * 20
+LIVE_MAX_BUFFER_BYTES = CHUNK_BYTES * 120
 FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 70
 READ_SIZE = CHUNK_BYTES
 
@@ -42,6 +42,7 @@ class WorkerStatus:
     clean_eof: bool = False
     stderr_lines: deque[str] = field(default_factory=lambda: deque(maxlen=20))
     min_ready_bytes: int = CHUNK_BYTES
+    buffering: bool = False
 
 
 def _ready_event() -> asyncio.Event:
@@ -66,7 +67,9 @@ class InputWorker:
         self.is_live = is_live
         self._mono = mono_fn
         self.status = WorkerStatus(
-            last_pcm_at=mono_fn(), min_ready_bytes=min_ready_bytes
+            last_pcm_at=mono_fn(),
+            min_ready_bytes=min_ready_bytes,
+            buffering=min_ready_bytes > CHUNK_BYTES,
         )
         self._buf = bytearray()
         self._space_event = _ready_event()
@@ -102,11 +105,12 @@ class InputWorker:
 
     def ready_for_tick(self, min_bytes: int | None = None) -> bool:
         """Return True when buffered PCM or EOF tail audio is ready."""
-        threshold = (
-            self.status.min_ready_bytes if min_bytes is None else min_bytes
-        )
         avail = self.buffered_bytes
-        return avail >= threshold or (self.status.eof and avail > 0)
+        if min_bytes is not None:
+            return avail >= min_bytes or (self.status.eof and avail > 0)
+        if self.status.buffering:
+            return False
+        return avail >= CHUNK_BYTES or (self.status.eof and avail > 0)
 
     def pop_pcm(self, num_bytes: int = CHUNK_BYTES) -> bytes:
         """Pop up to num_bytes of frame-aligned PCM from the worker buffer."""
@@ -117,6 +121,16 @@ class InputWorker:
         del self._buf[:take]
         self._update_backpressure()
         return chunk
+
+    def pop_tick(self) -> bytes:
+        """Pop one full 100 ms tick, rebuffering on non-EOF underruns."""
+        if self.status.buffering:
+            return b""
+        if self.buffered_bytes >= CHUNK_BYTES or self.status.eof:
+            return self.pop_pcm(CHUNK_BYTES)
+        if self.status.min_ready_bytes > CHUNK_BYTES:
+            self.status.buffering = True
+        return b""
 
     def is_stalled(self, watchdog_sec: float) -> bool:
         """Return True if no PCM arrived within watchdog_sec."""
@@ -157,6 +171,14 @@ class InputWorker:
             await self._space_event.wait()
         return await reader.read(READ_SIZE)
 
+    def _clear_buffering_if_ready(self) -> None:
+        """Exit buffering mode once min_ready_bytes or EOF is reached."""
+        if self.status.buffering and (
+            self.buffered_bytes >= self.status.min_ready_bytes
+            or self.status.eof
+        ):
+            self.status.buffering = False
+
     def _append_pcm(self, data: bytes) -> None:
         """Append PCM data, dropping oldest whole frames for live overflow."""
         self._buf.extend(data)
@@ -164,6 +186,7 @@ class InputWorker:
         self.status.last_pcm_at = self._mono()
         if self.is_live and len(self._buf) > LIVE_MAX_BUFFER_BYTES:
             self._trim_live_overflow()
+        self._clear_buffering_if_ready()
         self._update_backpressure()
 
     def _trim_live_overflow(self) -> None:
@@ -187,6 +210,7 @@ class InputWorker:
         code = await self._wait_exit_code()
         self.status.eof = True
         self.status.clean_eof = self.status.has_pcm and (code == 0)
+        self._clear_buffering_if_ready()
 
     async def _wait_exit_code(self) -> int | None:
         """Wait briefly for process return code after stdout EOF."""

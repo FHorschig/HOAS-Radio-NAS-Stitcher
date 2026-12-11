@@ -28,6 +28,14 @@ from app.proc_utils import build_file_input_cmd, build_http_input_cmd
 LOGGER = logging.getLogger(__name__)
 EOF_PREROLL_MS = 1500
 HTTP_MIN_READY_BYTES = CHUNK_BYTES * 5
+LIVE_MIN_READY_BYTES = CHUNK_BYTES * 10
+
+
+def _min_ready_for(plan: TrackPlan) -> int:
+    """Return pre-buffer threshold for live radio, HTTP podcast, or file."""
+    if plan.source.type == "radio":
+        return LIVE_MIN_READY_BYTES
+    return HTTP_MIN_READY_BYTES if plan.is_http else CHUNK_BYTES
 
 
 async def spawn_worker(
@@ -48,7 +56,7 @@ async def spawn_worker(
         )
     )
     proc = await factory(cmd, False)
-    min_ready = HTTP_MIN_READY_BYTES if plan.is_http else CHUNK_BYTES
+    min_ready = _min_ready_for(plan)
     return InputWorker(proc, plan.source.type == "radio", mono_fn, min_ready)
 
 

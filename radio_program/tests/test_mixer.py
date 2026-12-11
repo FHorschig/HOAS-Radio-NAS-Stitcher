@@ -7,18 +7,26 @@ import pytest
 
 from app.db import Database
 from app.engine_actions import ClockPair, ControllerDeps
+from app.engine_controller import PlaybackController
+from app.engine_encoder import OutputEncoder
 from app.engine_history import HistoryRecorder
 from app.engine_mixer import PcmMixer
-from app.engine_proc import FILE_MAX_BUFFER_BYTES, InputWorker
+from app.engine_proc import (
+    FILE_MAX_BUFFER_BYTES,
+    LIVE_MAX_BUFFER_BYTES,
+    InputWorker,
+)
 from app.engine_resolve import PlaybackPlanner
 from app.engine_state import ActivePlayback, EngineConfig, TrackPlan
 from app.engine_switch import (
     EOF_PREROLL_MS,
     HTTP_MIN_READY_BYTES,
+    LIVE_MIN_READY_BYTES,
     eof_ready_for_switch,
     is_eof_ready,
     spawn_worker,
 )
+from app.engine_wiring import prepare_pump_tick
 from app.models_api import FadeSettingsPayload
 from app.pcm import (
     CHUNK_BYTES,
@@ -26,6 +34,7 @@ from app.pcm import (
     RAMP_DOWN_FRAMES,
     TICK_FRAMES,
     mix_ramp_down,
+    silence_chunk,
 )
 from app.sources import SourceResolver
 from tests.helpers import (
@@ -267,3 +276,85 @@ async def test_l4_superseded_outgoing_ramps_down_over_50ms() -> None:
     assert samples[RAMP_DOWN_FRAMES * 2 - 2] < RAMP_TAIL_MAX
     assert samples[RAMP_DOWN_FRAMES * 2] == 0 and w1.eof
     await asyncio.gather(mixer.clear(), w_cur.stop())
+
+
+async def _push_and_wait(
+    proc: FakeProcess, worker: InputWorker, data: bytes, target: int
+) -> None:
+    """Push PCM bytes into fake process and wait until worker buffers target."""
+    proc.push_pcm(data)
+    await _wait_buffered(worker, target)
+
+
+async def test_live_radio_prebuffer_and_hls_burst_capacity() -> None:
+    """Live radio uses 1.0 s pre-buffer and holds 8 s HLS bursts uncut."""
+    plan = TrackPlan(
+        make_source("ts", "radio"), "https://x/master.m3u8", True, "TS"
+    )
+    proc = FakeProcess(stall=True)
+
+    async def _factory(_cmd: list[str], _stdin: bool) -> FakeProcess:
+        return proc
+
+    worker = await spawn_worker(_factory, plan, lambda: 100.0)
+    assert worker.status.min_ready_bytes == LIVE_MIN_READY_BYTES
+    assert LIVE_MAX_BUFFER_BYTES >= CHUNK_BYTES * 100
+    hls_burst = CHUNK_BYTES * 80
+    await _push_and_wait(proc, worker, _pcm(SAMPLE_NEW, hls_burst), hls_burst)
+    assert worker.ready_for_tick() and worker.buffered_bytes == hls_burst
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_OLD, CHUNK_BYTES * 60), LIVE_MAX_BUFFER_BYTES
+    )
+    assert worker.buffered_bytes == LIVE_MAX_BUFFER_BYTES
+    assert worker.buffered_bytes % FRAME_BYTES == 0
+    await worker.stop()
+
+
+async def test_live_worker_rebuffer_hysteresis_avoids_partial_padding() -> None:
+    """Underrun preserves partial bytes and rebuffers instead of zero-pad."""
+    mixer, half = PcmMixer(), CHUNK_BYTES // 2
+    proc = FakeProcess(stall=True)
+    worker = InputWorker(proc, is_live=True, min_ready_bytes=CHUNK_BYTES * 3)
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_OLD, CHUNK_BYTES + half), CHUNK_BYTES + half
+    )
+    assert mixer.next_tick(worker) == silence_chunk()
+    assert worker.buffered_bytes == CHUNK_BYTES + half
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_OLD, CHUNK_BYTES * 2), CHUNK_BYTES * 3 + half
+    )
+    assert [mixer.next_tick(worker) for _ in range(3)] == [_pcm(SAMPLE_OLD)] * 3
+    assert mixer.next_tick(worker) == silence_chunk()
+    assert worker.status.buffering and worker.buffered_bytes == half
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_NEW, CHUNK_BYTES * 3), CHUNK_BYTES * 3 + half
+    )
+    assert mixer.next_tick(worker) == _pcm(SAMPLE_OLD, half) + _pcm(
+        SAMPLE_NEW, half
+    )
+    await worker.stop()
+
+
+async def test_cold_start_prepare_pump_tick_holds_until_ready(
+    tmp_path: Path,
+) -> None:
+    """prepare_pump_tick holds cold-start silence until min_ready_bytes."""
+    deps = await _make_deps(tmp_path)
+    ctrl, enc = PlaybackController(deps), OutputEncoder(deps.subprocess_factory)
+    ctrl.state, proc = "starting", FakeProcess(stall=True)
+    worker = InputWorker(proc, is_live=True, min_ready_bytes=CHUNK_BYTES * 3)
+    plan = TrackPlan(make_source("br3", "radio"), "https://x/r", True, "BR3")
+    ctrl.active = ActivePlayback("p", plan, worker, 0.0)
+    await _push_and_wait(proc, worker, _pcm(SAMPLE_NEW), CHUNK_BYTES)
+    assert prepare_pump_tick(ctrl, deps.mixer, enc, 0.2, EngineConfig()) == (
+        True,
+        None,
+    )
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_NEW, CHUNK_BYTES * 2), CHUNK_BYTES * 3
+    )
+    assert prepare_pump_tick(ctrl, deps.mixer, enc, 0.3, EngineConfig()) == (
+        False,
+        worker,
+    )
+    await worker.stop()

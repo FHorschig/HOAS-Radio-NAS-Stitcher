@@ -270,7 +270,7 @@ def _recording_factory(spawned: list[FakeProcess]) -> SubprocessFactory:
     async def factory(_cmd: list[str], need_stdin: bool) -> AsyncProcess:
         proc = FakeProcess(stall=True, is_encoder=need_stdin)
         if not need_stdin:
-            proc.push_pcm(_pcm(SAMPLE_NAS, 4))
+            proc.push_pcm(_pcm(SAMPLE_NAS, 10))
             spawned.append(proc)
         return proc
 

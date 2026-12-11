@@ -51,8 +51,8 @@ class PlaybackController:
     async def _evaluate_running(
         self, program: ProgramDetail, active: ActivePlayback, mono: float
     ) -> None:
-        """Check PCM arrival, history ticks, worker health, and schedule."""
-        if active.worker.has_pcm and self.state != "playing":
+        """Check PCM readiness, history ticks, worker health, and schedule."""
+        if active.worker.ready_for_tick() and self.state != "playing":
             self.state = "playing"
             if not active.plan.details.on_fallback:
                 self.runtime.clear_error()

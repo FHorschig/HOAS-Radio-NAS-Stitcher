@@ -61,13 +61,11 @@ def prepare_pump_tick(
 ) -> tuple[bool, InputWorker | None]:
     """Check cold-start silence hold, sync pre-roll, and return worker."""
     worker = ctrl.active.worker if ctrl.active else None
-    has_pcm = worker is not None and worker.has_pcm
+    ready = worker is not None and worker.ready_for_tick()
     in_fade = mixer.crossfade is not None
-    if should_hold_startup_silence(
-        ctrl.state, has_pcm or in_fade, elapsed, cfg
-    ):
+    if should_hold_startup_silence(ctrl.state, ready or in_fade, elapsed, cfg):
         return True, None
-    sync_encoder_preroll(ctrl.state, has_pcm and not in_fade, encoder)
+    sync_encoder_preroll(ctrl.state, ready and not in_fade, encoder)
     return False, worker
 
 

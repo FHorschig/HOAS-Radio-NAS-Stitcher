@@ -115,7 +115,7 @@ def _make_pcm_factory(
         proc = FakeProcess(stall=True, is_encoder=need_stdin)
         if not need_stdin:
             if not (stall_first_input and not input_seen):
-                proc.push_pcm(PCM_BLOCK)
+                proc.push_pcm(PCM_BLOCK * 10)
             input_seen.append(1)
         spawned.append(proc)
         return proc
