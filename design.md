@@ -39,7 +39,7 @@ The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radi
 .github/workflows/
 └── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml              # HAOS add-on manifest (v0.6.4, Ingress + Port 8000 + /media + HA API)
+├── config.yaml              # HAOS add-on manifest (v0.6.5, Ingress + Port 8000 + /media + HA API)
 ├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
 ├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
 ├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
@@ -85,7 +85,7 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.6.4"
+version: "0.6.5"
 # image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -477,6 +477,13 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `POST ./api/podcast-cache/clear` | Body `{ episodes: [{ source_id, episode_guid }] }` — delete only selected cached episodes (`{ deleted_count, freed_bytes }`) |
 | `POST ./api/contents/{id}/precache` | Returns `202 Accepted` scheduling non-blocking background pre-cache of unplayed episodes matching the Content's window (`{ content_id, status, downloaded_count, cached_count, failed_count }`) |
 | `GET ./api/contents/{id}/precache` | Poll background pre-cache sync status/progress (`{ content_id, status: "idle"\|"queued"\|"running"\|"done"\|"error", downloaded_count, cached_count, failed_count }`) |
+| `GET ./api/config/export` | Export portable JSON backup preserving `radio`, `podcast`, sanitized local `file` root sources, Contents (including Music Contents), and programs/slots |
+| `POST ./api/config/import` | Import JSON configuration with `ImportSummary` deduplication (`id` -> path -> lowercase `name` for `file` roots, keeping recipient SAF URIs intact) |
+
+#### Portable JSON Config Export & Import (`config_io.rs`)
+- **Preserved Entities (HAOS `0.6.5+` / Android `v1.8.1+`):** JSON exports include all root sources (including `file` folders), all Contents (including Music Contents with relative selections/exclusions), and all program slots (including multiple slots sharing a Music Content/source).
+- **Path Sanitization (`sanitize_portable_file_path`):** Strips Android SAF `content://` URIs, OS absolute paths, `.` / `..` traversals, and Windows drive prefixes to `""` on export while preserving safe relative NAS subpaths.
+- **Root Matching on Import (`import_config_json`):** Matches `file` root sources by `id` -> non-empty relative path -> lowercase `name` without overwriting existing recipient SAF URIs or collapsing separate named custom folders.
 
 #### Podcast Episode Pre-Caching & Auto-Delete (`podcast_cache`, Settings)
 - **Content Option (`precache_episodes`) & Sync Cadence:** Podcast Content subsets (`ContentConfig.precache_episodes = true`) download matching unplayed episodes (`filter_content_episodes_at`, excluding GUIDs already in `podcast_played_episodes` across all programs on both HAOS and Android) into local app storage (`$DATA_DIR/podcast_cache/` in HAOS, `filesDir/podcast_cache/` on Android), keyed by `(history_source_id(source), episode_guid)` in `podcast_episode_cache`. Pre-caching runs on startup, on Content save/trigger, and periodically every 30 minutes (Android skips automatic background downloads on metered networks while keeping manual downloads enabled).
@@ -759,7 +766,7 @@ docker run --rm -p 8099:8099 -p 8000:8000 \
 The Android application (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`) runs completely standalone on-device with no backend server or WebView, sharing the exact same Rust domain core (`radio_program/radio_core/`) via UniFFI/JNA.
 
 ### Runtime & Playback Architecture
-- **Shared Rust Core (`RadioCore`):** Opened at `filesDir/radio_program.db` with persistent SQLite WAL connection pooling (`synchronous=NORMAL`), providing identical scheduling, weighted shuffling/hotness, Content filtering, manual Queue Now, 30-entry projection, RSS/PLS/M3U parsing, and JSON config import/export.
+- **Shared Rust Core (`RadioCore`):** Opened at `filesDir/radio_program.db` with persistent SQLite WAL connection pooling (`synchronous=NORMAL`), providing identical scheduling, weighted shuffling/hotness, Content filtering, manual Queue Now, 30-entry projection, RSS/PLS/M3U parsing, and portable JSON config import/export (preserving sanitized local `file` folders, Music Contents, and local-music slots).
 - **Media3 Audio Engine (`PlaybackEngine` + `RadioPlaybackService`):** Dual-player crossfade engine built on AndroidX Media3 (`ExoPlayer` + HLS + `MediaSessionService`) with background foreground-service notification, lock-screen controls, and podcast resume/pre-cache playback.
 - **Fast SAF Local Library (`SafMediaLibrary`):** Traverses user-selected `OpenDocumentTree` folders using batched `ContentResolver.query` calls against `DocumentsContract.buildChildDocumentsUriUsingTree(...)` (one IPC query per folder instead of per-file `DocumentFile` round-trips), falling back to `DocumentFile.listFiles()` if a document provider rejects direct queries, with a 5-minute TTL folder cache and pure unit-tested child classification (`classifySafChildren`).
 - **Lazy Startup (`AppContainer`, `HttpFetcher`, `AppUpdater`):** `OkHttpClient` instances (`client`, `downloadClient`) and `AppUpdater` are deferred via `by lazy` so `Application.onCreate()` avoids eager thread-pool/socket initialization before the first network request.
@@ -772,8 +779,9 @@ The Android application (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`) run
   - Release builds enable `isMinifyEnabled = true` and `isShrinkResources = true` with JNA `Structure` (`-keepattributes RuntimeVisibleAnnotations,InnerClasses,EnclosingMethod,Signature`) and `uniffi.radio_core.**` keep rules, shrinking DEX payload from 8 files (`62.91 MB` uncompressed) to 1 `classes.dex` (`4.30 MB` uncompressed / `2.06 MB` compressed) and total release APK size to `~13.8 MB` (down from `~32–36 MB` debug APKs).
   - Bundles stripped `arm64-v8a` and `x86_64` `libradio_core.so` (`lto = "thin"`, `codegen-units = 1`, stripped post-bindgen via NDK `llvm-strip --strip-unneeded`).
   - JVM unit tests (`gradle testDebugUnitTest`) load the host release `libradio_core.so` via `jna.library.path` with `RADIO_DB_SYNC_OFF=1`.
-- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`):**
+- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`, current `v1.8.1` / `versionCode = 30`):**
   - Out-of-repo release signing reads `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` env vars or `~/.android/radio_program_signing.properties` (falling back to debug signing on unconfigured dev machines; `*.jks` and `*.keystore` are gitignored).
   - Release APKs are published to the `android-apk` branch (`RadioProgram-v<versionName>-release.apk` + `latest.json`) and verified with `apksigner verify` (`CN=RadioProgram`).
-  - **One-time migration from `<= v1.7.2`:** Switching from debug-signed APKs (`CN=Android Debug`) to release-signed APKs (`CN=RadioProgram`) requires a one-time uninstall of the old debug APK (users should export JSON config beforehand and re-import after installing `v1.8.0`). All subsequent `v1.8.x+` releases upgrade in-place.
+  - `v1.8.1` (`versionCode = 30`) preserves local music folders, Music Contents, and local-music slots across JSON export/import while stripping device-local SAF `content://` URIs (so custom folders imported onto a new device only need their folder re-picked once).
+  - **One-time migration from `<= v1.7.2`:** Switching from debug-signed APKs (`CN=Android Debug`) to release-signed APKs (`CN=RadioProgram`) requires a one-time uninstall of the old debug APK (users should export JSON config beforehand and re-import after installing `v1.8.0+`). All subsequent `v1.8.x+` releases upgrade in-place.
 

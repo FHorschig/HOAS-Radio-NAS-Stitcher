@@ -1854,7 +1854,12 @@ mod tests {
         assert!(exported_sources.iter().any(|s| s["name"] == "Jazz FM"));
         assert!(exported_sources.iter().any(|s| s["name"] == "Daily Pod"));
         assert!(exported_sources.iter().any(|s| s["id"] == "br3_live"));
-        assert!(exported_sources.iter().all(|s| s["type"] != "file"));
+        assert!(exported_sources
+            .iter()
+            .any(|s| s["id"] == "nas_default" && s["type"] == "file" && s["path"] == ""));
+        assert!(exported_sources
+            .iter()
+            .any(|s| s["name"] == "Phone Folder" && s["type"] == "file" && s["path"] == ""));
         assert!(!exported_sources.iter().any(|s| s["name"] == "Jazz News"));
 
         core_b
@@ -1864,7 +1869,8 @@ mod tests {
             })
             .unwrap();
         let src_summary = core_b.import_config_json(sources_json).unwrap();
-        assert_eq!(src_summary.sources_created, 2);
+        assert_eq!(src_summary.sources_created, 3);
+        assert_eq!(src_summary.sources_deduplicated, 6);
         assert_eq!(src_summary.contents_created, 0);
         assert_eq!(src_summary.programs_created, 0);
         assert_eq!(src_summary.programs_updated, 0);

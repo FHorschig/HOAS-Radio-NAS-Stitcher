@@ -275,8 +275,9 @@ fun RadioApp(container: AppContainer) {
             }.onSuccess { res ->
                 reloadAll()
                 engine.onProgramOrConfigChanged()
+                val skipped = if (res.slotsSkipped > 0u) " · ${res.slotsSkipped} ${strings.importSkippedSlotsLabel}" else ""
                 snackbar.showSnackbar(
-                    "${strings.importDoneLabel}: +${res.sourcesCreated} src (${res.sourcesDeduplicated} dedup, ${res.sourcesSkippedLocal} local) · +${res.contentsCreated} cnt (${res.contentsDeduplicated} dedup) · +${res.programsCreated}/~${res.programsUpdated}"
+                    "${strings.importDoneLabel}: +${res.sourcesCreated} src (${res.sourcesDeduplicated} dedup) · +${res.contentsCreated} cnt (${res.contentsDeduplicated} dedup) · +${res.programsCreated}/~${res.programsUpdated}$skipped"
                 )
             }.onFailure(::showError)
         }

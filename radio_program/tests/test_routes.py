@@ -257,8 +257,58 @@ async def test_ingress_source_rescan_picks_up_new_files(tmp_path: Path) -> None:
             assert bad.status_code == HTTP_BAD_REQUEST
 
 
+async def _roundtrip_music_slot_config(
+    client: httpx.AsyncClient,
+) -> None:
+    """Export/import preserves Music Content and local-music slots."""
+    created = await client.post(
+        "/api/contents",
+        json={
+            "name": "Local Mix",
+            "parent_source_id": "nas_default",
+            "content_config": {"selected_dirs": ["Pop"]},
+        },
+    )
+    cid = created.json()["id"]
+    prog = (await client.get("/api/programs/standardprogramm")).json()
+    await client.put(
+        "/api/programs/standardprogramm",
+        json={
+            "name": prog["name"],
+            "source_ids": prog["source_ids"],
+            "crossfade_ms": prog["crossfade_ms"],
+            "slots": [
+                {
+                    "name": "Morning Pop",
+                    "start_minute": 420,
+                    "end_minute": 450,
+                    "weekdays": [0, 1, 2],
+                    "source_ids": [cid],
+                }
+            ],
+        },
+    )
+    exp = await client.get("/api/config/export")
+    assert exp.status_code == HTTP_OK
+    nas = next(s for s in exp.json()["sources"] if s["id"] == "nas_default")
+    assert nas["path"] == "" and any(
+        c["id"] == cid for c in exp.json()["contents"]
+    )
+    imp = await client.post("/api/config/import", content=exp.text)
+    body = imp.json()
+    assert (
+        imp.status_code == HTTP_OK
+        and body["sources_created"] == 0
+        and body["sources_deduplicated"] >= 1
+        and body["contents_deduplicated"] >= 1
+        and body["programs_updated"] >= 1
+    )
+    slots = (await client.get("/api/programs/standardprogramm")).json()["slots"]
+    assert len(slots) == 1 and slots[0]["name"] == "Morning Pop"
+
+
 async def test_ingress_config_export_and_import_dedup(tmp_path: Path) -> None:
-    """Export skips file sources; import deduplicates URLs and updates."""
+    """Export keeps sanitized file sources/contents/slots; import dedups."""
     spawns: list[int] = []
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _r: httpx.Response(200))
@@ -269,18 +319,7 @@ async def test_ingress_config_export_and_import_dedup(tmp_path: Path) -> None:
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
         ) as client:
-            exp = await client.get("/api/config/export")
-            assert exp.status_code == HTTP_OK
-            data = exp.json()
-            assert all(s["type"] != "file" for s in data["sources"])
-            imp = await client.post("/api/config/import", content=exp.text)
-            assert imp.status_code == HTTP_OK
-            body = imp.json()
-            assert (
-                body["sources_created"] == 0
-                and body["sources_deduplicated"] >= 1
-                and body["programs_updated"] >= 1
-            )
+            await _roundtrip_music_slot_config(client)
 
 
 async def test_ingress_program_multi_source_priority_list(
@@ -402,7 +441,8 @@ async def _export_sources_bundle_with_extra(tmp_path: Path) -> str:
         assert data["schema_version"] == SCHEMA_V2
         assert data["programs"] == [] and data["contents"] == []
         assert "settings" not in data and "active_program_name" not in data
-        assert all(s["type"] != "file" for s in data["sources"])
+        nas = next(s for s in data["sources"] if s["id"] == "nas_default")
+        assert nas["type"] == "file" and nas["path"] == ""
         data["sources"].append(
             {
                 "name": "AddedFM",

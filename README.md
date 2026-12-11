@@ -78,10 +78,10 @@ The Android app runs completely standalone on-device (Android 8.0+ / API 26+) wi
 - Built-in **Update Check** in Settings pulls release metadata from the `android-apk` branch (`latest.json`).
 
 ### Prebuilt Release APKs & Upgrading to `v1.8.0+`
-Prebuilt APKs are published on the [`android-apk`](https://github.com/FHorschig/HOAS-Radio-NAS-Stitcher/tree/android-apk) branch (latest: [`RadioProgram-v1.8.0-release.apk`](https://raw.githubusercontent.com/FHorschig/HOAS-Radio-NAS-Stitcher/android-apk/RadioProgram-v1.8.0-release.apk)).
+Prebuilt APKs are published on the [`android-apk`](https://github.com/FHorschig/HOAS-Radio-NAS-Stitcher/tree/android-apk) branch (latest: [`RadioProgram-v1.8.1-release.apk`](https://raw.githubusercontent.com/FHorschig/HOAS-Radio-NAS-Stitcher/android-apk/RadioProgram-v1.8.1-release.apk)).
 
 > **Important — One-time uninstall required when upgrading from `v1.7.2` or earlier:**
-> Starting with **`v1.8.0` (`versionCode 29`)**, published APKs are R8 full-mode minified, resource-shrunk, stripped (`arm64-v8a` + `x86_64`), and signed with a persistent release certificate (`CN=RadioProgram`, ~`13.8 MB` vs `~36 MB` for prior debug builds). Android rejects an in-place install over older debug-signed APKs. Before uninstalling an older debug build, export your configuration JSON in **Settings** so you can re-import your programs and sources after installing `v1.8.0`. All future releases (`v1.8.x+`) upgrade in-place via the in-app updater.
+> Starting with **`v1.8.0` (`versionCode 29`)**, published APKs are R8 full-mode minified, resource-shrunk, stripped (`arm64-v8a` + `x86_64`), and signed with a persistent release certificate (`CN=RadioProgram`, ~`13.8 MB` vs `~36 MB` for prior debug builds). Android rejects an in-place install over older debug-signed APKs. Before uninstalling an older debug build, export your configuration JSON (starting in `v1.8.1` / HAOS `0.6.5`, JSON export preserves local music folders, Music Contents with sanitized relative paths, and all local-music slots — just re-pick any custom SAF folder URI if empty on the new install). All future releases (`v1.8.x+`) upgrade in-place via the in-app updater.
 
 ### Building from Source
 

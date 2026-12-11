@@ -150,6 +150,38 @@ pub fn normalize_path(raw: &str) -> String {
     raw.trim().replace('\\', "/").trim_matches('/').to_string()
 }
 
+fn has_unsafe_path_prefix(trimmed: &str) -> bool {
+    if trimmed.is_empty()
+        || trimmed.contains("://")
+        || trimmed.contains('\0')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+    {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+pub fn sanitize_portable_file_path(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return String::new();
+    };
+    let trimmed = raw.trim();
+    if has_unsafe_path_prefix(trimmed) {
+        return String::new();
+    }
+    let norm = normalize_path(trimmed);
+    if norm.is_empty()
+        || norm
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return String::new();
+    }
+    norm
+}
+
 fn source_dedup_key(
     source_type: &SourceType,
     url: Option<&str>,
@@ -172,12 +204,17 @@ fn source_dedup_key(
 }
 
 fn to_export_source(src: &Source) -> ExportSource {
+    let path = if is_device_local_folder(&src.source_type) {
+        Some(sanitize_portable_file_path(src.path.as_deref()))
+    } else {
+        src.path.clone()
+    };
     ExportSource {
         id: Some(src.id.clone()),
         name: src.name.clone(),
         source_type: src.source_type.as_str().to_string(),
         url: src.url.clone(),
-        path: src.path.clone(),
+        path,
         podcast_order: Some(src.podcast_order.as_str().to_string()),
         podcast_age_filter: Some(src.podcast_age_filter.as_str().to_string()),
     }
@@ -199,13 +236,13 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
         .slots
         .iter()
         .filter_map(|slot| {
-            let portable_ids: Vec<String> = slot
+            let exported_slot_ids: Vec<String> = slot
                 .source_ids
                 .iter()
                 .filter(|sid| exported_ids.contains(*sid))
                 .cloned()
                 .collect();
-            if portable_ids.is_empty() {
+            if exported_slot_ids.is_empty() {
                 return None;
             }
             Some(ExportSlot {
@@ -223,11 +260,11 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
                 weekdays: slot.weekdays.clone(),
                 end_on_episode_conclude: slot.end_on_episode_conclude,
                 sort_order: slot.sort_order,
-                source_ids: portable_ids,
+                source_ids: exported_slot_ids,
             })
         })
         .collect();
-    let portable_prog_sources: Vec<String> = prog
+    let exported_prog_sources: Vec<String> = prog
         .effective_source_ids()
         .into_iter()
         .filter(|sid| exported_ids.contains(sid))
@@ -240,28 +277,27 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
         fallback_source_id: exported_ids
             .contains(&prog.fallback_source_id)
             .then(|| prog.fallback_source_id.clone()),
-        source_ids: portable_prog_sources,
+        source_ids: exported_prog_sources,
         crossfade_ms: prog.crossfade_ms,
         slots,
     }
 }
 
-fn collect_portable_catalog(all_sources: &[Source]) -> (Vec<&Source>, Vec<&Source>) {
-    let portable_roots: Vec<&Source> = all_sources
+fn collect_export_catalog(all_sources: &[Source]) -> (Vec<&Source>, Vec<&Source>) {
+    let roots: Vec<&Source> = all_sources
         .iter()
-        .filter(|s| s.parent_source_id.is_none() && !is_device_local_folder(&s.source_type))
+        .filter(|s| s.parent_source_id.is_none())
         .collect();
-    let root_ids: HashSet<&str> = portable_roots.iter().map(|s| s.id.as_str()).collect();
-    let portable_contents: Vec<&Source> = all_sources
+    let root_ids: HashSet<&str> = roots.iter().map(|s| s.id.as_str()).collect();
+    let contents: Vec<&Source> = all_sources
         .iter()
         .filter(|s| {
             s.parent_source_id
                 .as_deref()
                 .is_some_and(|pid| root_ids.contains(pid))
-                && !is_device_local_folder(&s.source_type)
         })
         .collect();
-    (portable_roots, portable_contents)
+    (roots, contents)
 }
 
 fn collect_program_referenced_ids(prog: &ProgramDetail) -> HashSet<String> {
@@ -299,12 +335,12 @@ fn serialize_export_bundle(bundle: &ExportBundle) -> Result<String, CoreError> {
 fn export_single_program_bundle(
     db: &RadioDb,
     program_id: String,
-    portable_roots: Vec<&Source>,
-    portable_contents: Vec<&Source>,
+    roots: Vec<&Source>,
+    contents: Vec<&Source>,
 ) -> Result<ExportBundle, CoreError> {
     let detail = db.get_program(program_id)?;
     let referenced = collect_program_referenced_ids(&detail);
-    let scoped_contents: Vec<&Source> = portable_contents
+    let scoped_contents: Vec<&Source> = contents
         .into_iter()
         .filter(|c| referenced.contains(&c.id))
         .collect();
@@ -314,7 +350,7 @@ fn export_single_program_bundle(
             required_roots.insert(pid);
         }
     }
-    let scoped_sources: Vec<&Source> = portable_roots
+    let scoped_sources: Vec<&Source> = roots
         .into_iter()
         .filter(|s| required_roots.contains(s.id.as_str()))
         .collect();
@@ -334,11 +370,11 @@ fn export_single_program_bundle(
 
 fn export_full_bundle(
     db: &RadioDb,
-    portable_roots: Vec<&Source>,
-    portable_contents: Vec<&Source>,
+    roots: Vec<&Source>,
+    contents: Vec<&Source>,
 ) -> Result<ExportBundle, CoreError> {
-    let mut exported_ids: HashSet<String> = portable_roots.iter().map(|s| s.id.clone()).collect();
-    exported_ids.extend(portable_contents.iter().map(|c| c.id.clone()));
+    let mut exported_ids: HashSet<String> = roots.iter().map(|s| s.id.clone()).collect();
+    exported_ids.extend(contents.iter().map(|c| c.id.clone()));
 
     let list = db.list_programs()?;
     let mut programs = Vec::with_capacity(list.programs.len());
@@ -362,32 +398,25 @@ fn export_full_bundle(
             same_source_crossfade_ms: fade.same_source_crossfade_ms,
             auto_delete_played_episodes: Some(auto_del),
         }),
-        sources: portable_roots.into_iter().map(to_export_source).collect(),
-        contents: portable_contents
-            .into_iter()
-            .map(to_export_content)
-            .collect(),
+        sources: roots.into_iter().map(to_export_source).collect(),
+        contents: contents.into_iter().map(to_export_content).collect(),
         programs,
     })
 }
 
 pub fn export_config_json(db: &RadioDb, program_id: Option<String>) -> Result<String, CoreError> {
     let all_sources = db.list_sources()?;
-    let (portable_roots, portable_contents) = collect_portable_catalog(&all_sources);
+    let (roots, contents) = collect_export_catalog(&all_sources);
     let bundle = match program_id {
-        Some(pid) => export_single_program_bundle(db, pid, portable_roots, portable_contents)?,
-        None => export_full_bundle(db, portable_roots, portable_contents)?,
+        Some(pid) => export_single_program_bundle(db, pid, roots, contents)?,
+        None => export_full_bundle(db, roots, contents)?,
     };
     serialize_export_bundle(&bundle)
 }
 
 pub fn export_sources_json(db: &RadioDb) -> Result<String, CoreError> {
     let roots = db.list_root_sources()?;
-    let sources = roots
-        .iter()
-        .filter(|s| !is_device_local_folder(&s.source_type))
-        .map(to_export_source)
-        .collect();
+    let sources = roots.iter().map(to_export_source).collect();
     let bundle = ExportBundle {
         schema_version: SCHEMA_VERSION,
         exported_at: Some(utc_now_iso()),
@@ -438,109 +467,193 @@ fn default_fallback_source_id(sources: &[Source]) -> Option<String> {
         .map(|s| s.id.clone())
 }
 
-pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary, CoreError> {
-    let bundle: ExportBundle = serde_json::from_str(json_text)
-        .map_err(|e| CoreError::validation("invalid_json", format!("Invalid JSON: {e}")))?;
-    if bundle.schema_version != 1 && bundle.schema_version != SCHEMA_VERSION {
-        return Err(CoreError::validation(
-            "unsupported_schema_version",
-            format!(
-                "Unsupported export schema version: {}",
-                bundle.schema_version
-            ),
-        ));
-    }
+struct ImportIndexes {
+    url_dedup: HashMap<(String, String), String>,
+    file_by_id: HashSet<String>,
+    file_by_rel_path: HashMap<String, String>,
+    file_by_name: HashMap<String, String>,
+    content_dedup: HashMap<(String, String), String>,
+    known_ids: HashSet<String>,
+    root_type_by_id: HashMap<String, SourceType>,
+}
 
-    let mut summary = ImportSummary::default();
-    let existing_sources = db.list_sources()?;
-    let mut dedup_index: HashMap<(String, String), String> = HashMap::new();
-    let mut content_dedup_index: HashMap<(String, String), String> = HashMap::new();
-    let mut non_local_ids: HashSet<String> = HashSet::new();
-    let mut root_type_by_id: HashMap<String, SourceType> = HashMap::new();
-
-    for src in &existing_sources {
-        if !is_device_local_folder(&src.source_type) {
-            non_local_ids.insert(src.id.clone());
-        }
-        if let Some(pid) = src.parent_source_id.as_ref() {
-            let key = (pid.clone(), src.name.trim().to_lowercase());
-            content_dedup_index
-                .entry(key)
-                .or_insert_with(|| src.id.clone());
-        } else {
-            root_type_by_id.insert(src.id.clone(), src.source_type.clone());
-            if let Some(key) =
-                source_dedup_key(&src.source_type, src.url.as_deref(), src.path.as_deref())
-            {
-                dedup_index.entry(key).or_insert_with(|| src.id.clone());
+impl ImportIndexes {
+    fn from_sources(existing_sources: &[Source]) -> Self {
+        let mut indexes = Self {
+            url_dedup: HashMap::new(),
+            file_by_id: HashSet::new(),
+            file_by_rel_path: HashMap::new(),
+            file_by_name: HashMap::new(),
+            content_dedup: HashMap::new(),
+            known_ids: HashSet::new(),
+            root_type_by_id: HashMap::new(),
+        };
+        for src in existing_sources {
+            indexes.known_ids.insert(src.id.clone());
+            if let Some(pid) = src.parent_source_id.as_ref() {
+                let key = (pid.clone(), src.name.trim().to_lowercase());
+                indexes
+                    .content_dedup
+                    .entry(key)
+                    .or_insert_with(|| src.id.clone());
+            } else {
+                indexes.register_root(src);
             }
         }
+        indexes
     }
 
-    let mut id_map: HashMap<String, String> = HashMap::new();
-    for src in &bundle.sources {
-        let source_type = parse_export_source_type(&src.source_type)?;
-        if is_device_local_folder(&source_type) {
-            summary.sources_skipped_local += 1;
-            continue;
+    fn register_root(&mut self, src: &Source) {
+        self.root_type_by_id
+            .insert(src.id.clone(), src.source_type.clone());
+        if src.source_type == SourceType::File {
+            self.file_by_id.insert(src.id.clone());
+            let safe_path = sanitize_portable_file_path(src.path.as_deref());
+            if !safe_path.is_empty() {
+                self.file_by_rel_path
+                    .entry(safe_path)
+                    .or_insert_with(|| src.id.clone());
+            }
+            self.file_by_name
+                .entry(src.name.trim().to_lowercase())
+                .or_insert_with(|| src.id.clone());
+        } else if let Some(key) =
+            source_dedup_key(&src.source_type, src.url.as_deref(), src.path.as_deref())
+        {
+            self.url_dedup.entry(key).or_insert_with(|| src.id.clone());
         }
-        let key = source_dedup_key(&source_type, src.url.as_deref(), src.path.as_deref())
-            .ok_or_else(|| {
-                CoreError::validation(
-                    "invalid_source_url",
-                    format!("Source '{}' is missing a valid URL", src.name),
-                )
-            })?;
-        let target_id = if let Some(existing_id) = dedup_index.get(&key) {
-            summary.sources_deduplicated += 1;
-            existing_id.clone()
+    }
+
+    fn match_file_source(&self, src: &ExportSource, safe_path: &str) -> Option<String> {
+        if let Some(id) = src.id.as_deref().filter(|id| self.file_by_id.contains(*id)) {
+            return Some(id.to_string());
+        }
+        if !safe_path.is_empty() {
+            if let Some(id) = self.file_by_rel_path.get(safe_path) {
+                return Some(id.clone());
+            }
+        }
+        self.file_by_name
+            .get(&src.name.trim().to_lowercase())
+            .cloned()
+    }
+
+    fn resolve_ref(&self, sid: &str, id_map: &HashMap<String, String>) -> Option<String> {
+        id_map
+            .get(sid)
+            .cloned()
+            .or_else(|| self.known_ids.contains(sid).then(|| sid.to_string()))
+    }
+}
+
+fn import_file_source(
+    db: &RadioDb,
+    src: &ExportSource,
+    indexes: &mut ImportIndexes,
+    summary: &mut ImportSummary,
+) -> Result<String, CoreError> {
+    let safe_path = sanitize_portable_file_path(src.path.as_deref());
+    if let Some(existing_id) = indexes.match_file_source(src, &safe_path) {
+        summary.sources_deduplicated += 1;
+        return Ok(existing_id);
+    }
+    let created = db.create_source(SourceInput {
+        name: src.name.clone(),
+        source_type: SourceType::File,
+        url: None,
+        path: Some(safe_path),
+        podcast_order: PodcastOrder::parse(src.podcast_order.as_deref().unwrap_or("newest_first")),
+        podcast_age_filter: PodcastAgeFilter::parse(
+            src.podcast_age_filter.as_deref().unwrap_or("all"),
+        ),
+        parent_source_id: None,
+        content_config: None,
+    })?;
+    summary.sources_created += 1;
+    indexes.known_ids.insert(created.id.clone());
+    indexes.register_root(&created);
+    Ok(created.id)
+}
+
+fn import_network_source(
+    db: &RadioDb,
+    src: &ExportSource,
+    source_type: SourceType,
+    indexes: &mut ImportIndexes,
+    summary: &mut ImportSummary,
+) -> Result<String, CoreError> {
+    let key = source_dedup_key(&source_type, src.url.as_deref(), src.path.as_deref()).ok_or_else(
+        || {
+            CoreError::validation(
+                "invalid_source_url",
+                format!("Source '{}' is missing a valid URL", src.name),
+            )
+        },
+    )?;
+    if let Some(existing_id) = indexes.url_dedup.get(&key) {
+        summary.sources_deduplicated += 1;
+        return Ok(existing_id.clone());
+    }
+    let created = db.create_source(SourceInput {
+        name: src.name.clone(),
+        source_type: source_type.clone(),
+        url: src.url.clone(),
+        path: None,
+        podcast_order: PodcastOrder::parse(src.podcast_order.as_deref().unwrap_or("newest_first")),
+        podcast_age_filter: PodcastAgeFilter::parse(
+            src.podcast_age_filter.as_deref().unwrap_or("all"),
+        ),
+        parent_source_id: None,
+        content_config: None,
+    })?;
+    summary.sources_created += 1;
+    indexes.url_dedup.insert(key, created.id.clone());
+    indexes.known_ids.insert(created.id.clone());
+    indexes
+        .root_type_by_id
+        .insert(created.id.clone(), source_type);
+    Ok(created.id)
+}
+
+fn import_root_sources(
+    db: &RadioDb,
+    bundle_sources: &[ExportSource],
+    indexes: &mut ImportIndexes,
+    summary: &mut ImportSummary,
+) -> Result<HashMap<String, String>, CoreError> {
+    let mut id_map: HashMap<String, String> = HashMap::new();
+    for src in bundle_sources {
+        let source_type = parse_export_source_type(&src.source_type)?;
+        let target_id = if source_type == SourceType::File {
+            import_file_source(db, src, indexes, summary)?
         } else {
-            let input = SourceInput {
-                name: src.name.clone(),
-                source_type: source_type.clone(),
-                url: src.url.clone(),
-                path: None,
-                podcast_order: PodcastOrder::parse(
-                    src.podcast_order.as_deref().unwrap_or("newest_first"),
-                ),
-                podcast_age_filter: PodcastAgeFilter::parse(
-                    src.podcast_age_filter.as_deref().unwrap_or("all"),
-                ),
-                parent_source_id: None,
-                content_config: None,
-            };
-            let created = db.create_source(input)?;
-            summary.sources_created += 1;
-            dedup_index.insert(key, created.id.clone());
-            non_local_ids.insert(created.id.clone());
-            root_type_by_id.insert(created.id.clone(), source_type);
-            created.id
+            import_network_source(db, src, source_type, indexes, summary)?
         };
         if let Some(old_id) = src.id.as_deref() {
             id_map.insert(old_id.to_string(), target_id);
         }
     }
+    Ok(id_map)
+}
 
-    for item in &bundle.contents {
-        let mapped_parent = id_map.get(&item.parent_source_id).cloned().or_else(|| {
-            non_local_ids
-                .contains(&item.parent_source_id)
-                .then(|| item.parent_source_id.clone())
-        });
-        let Some(parent_id) = mapped_parent else {
+fn import_content_items(
+    db: &RadioDb,
+    bundle_contents: &[ExportContent],
+    indexes: &mut ImportIndexes,
+    id_map: &mut HashMap<String, String>,
+    summary: &mut ImportSummary,
+) -> Result<(), CoreError> {
+    for item in bundle_contents {
+        let Some(parent_id) = indexes.resolve_ref(&item.parent_source_id, id_map) else {
             summary.sources_skipped_local += 1;
             continue;
         };
-        let Some(parent_type) = root_type_by_id.get(&parent_id).cloned() else {
+        let Some(parent_type) = indexes.root_type_by_id.get(&parent_id).cloned() else {
             summary.sources_skipped_local += 1;
             continue;
         };
-        if is_device_local_folder(&parent_type) {
-            summary.sources_skipped_local += 1;
-            continue;
-        }
         let ckey = (parent_id.clone(), item.name.trim().to_lowercase());
-        let target_id = if let Some(existing_id) = content_dedup_index.get(&ckey) {
+        let target_id = if let Some(existing_id) = indexes.content_dedup.get(&ckey) {
             summary.contents_deduplicated += 1;
             existing_id.clone()
         } else {
@@ -559,16 +672,48 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
                 content_config: item.content_config.clone(),
             })?;
             summary.contents_created += 1;
-            content_dedup_index.insert(ckey, created.id.clone());
-            non_local_ids.insert(created.id.clone());
+            indexes.content_dedup.insert(ckey, created.id.clone());
+            indexes.known_ids.insert(created.id.clone());
             created.id
         };
         if let Some(old_id) = item.id.as_deref() {
             id_map.insert(old_id.to_string(), target_id);
         }
     }
+    Ok(())
+}
 
-    import_programs(db, &bundle.programs, &id_map, &non_local_ids, &mut summary)?;
+pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary, CoreError> {
+    let bundle: ExportBundle = serde_json::from_str(json_text)
+        .map_err(|e| CoreError::validation("invalid_json", format!("Invalid JSON: {e}")))?;
+    if bundle.schema_version != 1 && bundle.schema_version != SCHEMA_VERSION {
+        return Err(CoreError::validation(
+            "unsupported_schema_version",
+            format!(
+                "Unsupported export schema version: {}",
+                bundle.schema_version
+            ),
+        ));
+    }
+
+    let mut summary = ImportSummary::default();
+    let existing_sources = db.list_sources()?;
+    let mut indexes = ImportIndexes::from_sources(&existing_sources);
+    let mut id_map = import_root_sources(db, &bundle.sources, &mut indexes, &mut summary)?;
+    import_content_items(
+        db,
+        &bundle.contents,
+        &mut indexes,
+        &mut id_map,
+        &mut summary,
+    )?;
+    import_programs(
+        db,
+        &bundle.programs,
+        &id_map,
+        &indexes.known_ids,
+        &mut summary,
+    )?;
     apply_imported_fade_settings(db, &bundle)?;
 
     Ok(summary)
@@ -577,7 +722,7 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
 fn map_export_slots(
     slots: &[ExportSlot],
     id_map: &HashMap<String, String>,
-    non_local_ids: &HashSet<String>,
+    known_ids: &HashSet<String>,
     summary: &mut ImportSummary,
 ) -> Vec<ProgramSlotInput> {
     let mut out = Vec::new();
@@ -588,7 +733,7 @@ fn map_export_slots(
             let resolved = id_map
                 .get(sid)
                 .cloned()
-                .or_else(|| non_local_ids.contains(sid).then(|| sid.clone()));
+                .or_else(|| known_ids.contains(sid).then(|| sid.clone()));
             if let Some(target_sid) = resolved {
                 if seen.insert(target_sid.clone()) {
                     mapped_sids.push(target_sid);
@@ -634,7 +779,7 @@ fn import_programs(
     db: &RadioDb,
     programs: &[ExportProgram],
     id_map: &HashMap<String, String>,
-    non_local_ids: &HashSet<String>,
+    known_ids: &HashSet<String>,
     summary: &mut ImportSummary,
 ) -> Result<(), CoreError> {
     if !programs.iter().any(|p| !p.name.trim().is_empty()) {
@@ -658,14 +803,9 @@ fn import_programs(
         if name.is_empty() {
             continue;
         }
-        let source_ids = resolve_program_sources(
-            prog,
-            id_map,
-            non_local_ids,
-            &fallback_local,
-            &fallback_radio,
-        );
-        let slots = map_export_slots(&prog.slots, id_map, non_local_ids, summary);
+        let source_ids =
+            resolve_program_sources(prog, id_map, known_ids, &fallback_local, &fallback_radio);
+        let slots = map_export_slots(&prog.slots, id_map, known_ids, summary);
         let crossfade = prog.crossfade_ms.clamp(0, MAX_CROSSFADE_MS);
         let name_key = name.to_lowercase();
         if let Some(existing_id) = existing_by_name.get(&name_key).cloned() {
@@ -753,7 +893,7 @@ fn apply_imported_fade_settings(db: &RadioDb, bundle: &ExportBundle) -> Result<(
 fn resolve_mapped_source(
     raw_id: Option<&str>,
     id_map: &HashMap<String, String>,
-    non_local_ids: &HashSet<String>,
+    known_ids: &HashSet<String>,
     default_id: &str,
 ) -> String {
     let Some(sid) = raw_id else {
@@ -762,7 +902,7 @@ fn resolve_mapped_source(
     if let Some(mapped) = id_map.get(sid) {
         return mapped.clone();
     }
-    if non_local_ids.contains(sid) {
+    if known_ids.contains(sid) {
         return sid.to_string();
     }
     default_id.to_string()
@@ -777,7 +917,7 @@ fn push_unique_source(out: &mut Vec<String>, seen: &mut HashSet<String>, sid: St
 fn resolve_program_sources(
     prog: &ExportProgram,
     id_map: &HashMap<String, String>,
-    non_local_ids: &HashSet<String>,
+    known_ids: &HashSet<String>,
     fallback_local: &str,
     fallback_radio: &str,
 ) -> Vec<String> {
@@ -792,7 +932,7 @@ fn resolve_program_sources(
             let resolved = id_map
                 .get(sid)
                 .cloned()
-                .or_else(|| non_local_ids.contains(sid).then(|| sid.clone()));
+                .or_else(|| known_ids.contains(sid).then(|| sid.clone()));
             if let Some(target_sid) = resolved {
                 push_unique_source(&mut out, &mut seen, target_sid);
             }
@@ -804,7 +944,7 @@ fn resolve_program_sources(
             resolve_mapped_source(
                 prog.default_source_id.as_deref(),
                 id_map,
-                non_local_ids,
+                known_ids,
                 fallback_local,
             ),
         );
@@ -814,7 +954,7 @@ fn resolve_program_sources(
             resolve_mapped_source(
                 prog.fallback_source_id.as_deref(),
                 id_map,
-                non_local_ids,
+                known_ids,
                 fallback_radio,
             ),
         );
@@ -863,7 +1003,7 @@ mod tests {
     }
 
     #[test]
-    fn export_skips_device_local_folders_and_import_deduplicates() {
+    fn export_sanitizes_device_paths_and_preserves_local_contents_and_slots() {
         let (path_a, db_a) = temp_db("src_a");
         let (path_b, db_b) = temp_db("src_b");
 
@@ -975,7 +1115,7 @@ mod tests {
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 0,
-                        source_ids: vec![local_folder.id],
+                        source_ids: vec![_local_playlist.id.clone()],
                     },
                     ProgramSlotInput {
                         id: None,
@@ -996,11 +1136,12 @@ mod tests {
         )
         .unwrap();
 
-        // Export only Workday + its referenced portable sources & contents
+        // Export only Workday + referenced sources & contents (device SAF URI sanitized to "")
         let exported = export_config_json(&db_a, Some(prog.id)).unwrap();
         assert!(!exported.contains("content://com.android.externalstorage"));
-        assert!(!exported.contains("Phone Jazz"));
-        assert!(!exported.contains("Local Only Slot"));
+        assert!(exported.contains("Phone Music"));
+        assert!(exported.contains("Phone Jazz"));
+        assert!(exported.contains("Local Only Slot"));
         assert!(exported.contains("Jazz FM"));
         assert!(exported.contains("Jazz News Window"));
         assert!(exported.contains("Tech Daily"));
@@ -1020,46 +1161,100 @@ mod tests {
             .unwrap();
 
         let summary = import_config_json(&db_b, &exported).unwrap();
-        // Tech Daily created; Jazz News Window content created; seeded presets + Jazz FM deduplicated
-        assert_eq!(summary.sources_created, 1);
+        // Phone Music + Tech Daily created; Phone Jazz + Jazz News Window created; br3_live + Jazz FM deduplicated
+        assert_eq!(summary.sources_created, 2);
         assert!(summary.sources_deduplicated >= 2);
-        assert_eq!(summary.contents_created, 1);
+        assert_eq!(summary.contents_created, 2);
         assert_eq!(summary.contents_deduplicated, 0);
         assert_eq!(summary.sources_skipped_local, 0);
+        assert_eq!(summary.slots_skipped, 0);
         assert_eq!(summary.programs_created, 1);
         assert_eq!(summary.programs_updated, 0);
 
-        // Re-importing the exact same JSON deduplicates sources + contents and updates Workday in-place
+        // User picks a device B SAF URI for the imported Phone Music folder, then re-imports:
+        let imported_phone = db_b
+            .list_root_sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == "Phone Music")
+            .unwrap();
+        assert_eq!(imported_phone.path.as_deref(), Some(""));
+        db_b.update_source(
+            imported_phone.id.clone(),
+            SourceInput {
+                name: imported_phone.name.clone(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("content://device_b/tree/Music".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            },
+        )
+        .unwrap();
+
+        // Re-importing the exact same JSON deduplicates Phone Music + Phone Jazz and keeps Device B SAF URI intact
         let second = import_config_json(&db_b, &exported).unwrap();
         assert_eq!(second.sources_created, 0);
         assert_eq!(second.contents_created, 0);
-        assert_eq!(second.contents_deduplicated, 1);
+        assert_eq!(second.contents_deduplicated, 2);
         assert_eq!(second.programs_created, 0);
         assert_eq!(second.programs_updated, 1);
-
-        // Verify imported content points to deduplicated existing_jazz parent
-        let contents_b = db_b.list_contents(None).unwrap();
-        assert_eq!(contents_b.len(), 1);
         assert_eq!(
-            contents_b[0].parent_source_id.as_deref(),
-            Some(existing_jazz.id.as_str())
+            db_b.get_source(imported_phone.id.clone())
+                .unwrap()
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("content://device_b/tree/Music")
         );
 
-        // Verify imported Workday points to nas_default (device B local folder) -> existing_jazz -> br3_live
+        let contents_b = db_b.list_contents(None).unwrap();
+        assert_eq!(contents_b.len(), 2);
+        let imported_jazz_news = contents_b
+            .iter()
+            .find(|c| c.name == "Jazz News Window")
+            .unwrap();
+        let imported_phone_jazz = contents_b.iter().find(|c| c.name == "Phone Jazz").unwrap();
+        assert_eq!(
+            imported_jazz_news.parent_source_id.as_deref(),
+            Some(existing_jazz.id.as_str())
+        );
+        assert_eq!(
+            imported_phone_jazz.parent_source_id.as_deref(),
+            Some(imported_phone.id.as_str())
+        );
+        assert_eq!(
+            imported_phone_jazz
+                .content_config
+                .as_ref()
+                .unwrap()
+                .selected_dirs,
+            vec!["Jazz"]
+        );
+
+        // Verify Workday retains Phone Music + both slots intact
         let progs_b = db_b.list_programs().unwrap().programs;
         let workday = progs_b.iter().find(|p| p.name == "Workday").unwrap();
         let detail = db_b.get_program(workday.id.clone()).unwrap();
-        assert_eq!(detail.default_source_id, "nas_default");
+        assert_eq!(detail.default_source_id, imported_phone.id);
         assert_eq!(detail.fallback_source_id, existing_jazz.id);
         assert_eq!(
             detail.source_ids,
-            vec!["nas_default", existing_jazz.id.as_str(), "br3_live"]
+            vec![
+                imported_phone.id.as_str(),
+                existing_jazz.id.as_str(),
+                "br3_live"
+            ]
         );
-        assert_eq!(detail.slots.len(), 1);
-        assert_eq!(detail.slots[0].name, "Tech Briefing");
-        assert!(detail.slots[0].source_ids.contains(&contents_b[0].id));
+        assert_eq!(detail.slots.len(), 2);
+        assert_eq!(detail.slots[0].name, "Local Only Slot");
+        assert!(detail.slots[0].source_ids.contains(&imported_phone_jazz.id));
+        assert_eq!(detail.slots[1].name, "Tech Briefing");
+        assert!(detail.slots[1].source_ids.contains(&imported_jazz_news.id));
 
-        // Legacy schema_version=1 JSON without source_ids array still imports cleanly
+        // Legacy schema_version=1 JSON with /mnt/usb sanitizes path to "" and imports cleanly
         let legacy_json = r#"{
             "schema_version": 1,
             "sources": [
@@ -1076,8 +1271,15 @@ mod tests {
             ]
         }"#;
         let legacy_sum = import_config_json(&db_b, legacy_json).unwrap();
-        assert_eq!(legacy_sum.sources_skipped_local, 1);
-        assert_eq!(legacy_sum.sources_created, 0);
+        assert_eq!(legacy_sum.sources_skipped_local, 0);
+        assert_eq!(legacy_sum.sources_created, 1);
+        let usb = db_b
+            .list_root_sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == "USB")
+            .unwrap();
+        assert_eq!(usb.path.as_deref(), Some(""));
         let progs_after = db_b.list_programs().unwrap().programs;
         let legacy_prog = progs_after.iter().find(|p| p.name == "Legacy").unwrap();
         assert_eq!(legacy_prog.source_ids, vec!["antenne_bayern", "br3_live"]);
@@ -1456,7 +1658,7 @@ mod tests {
                         weekdays: vec![0, 1, 2, 3, 4],
                         end_on_episode_conclude: true,
                         sort_order: 0,
-                        source_ids: vec![content_used.id.clone(), file_content.id],
+                        source_ids: vec![content_used.id.clone(), file_content.id.clone()],
                     },
                     ProgramSlotInput {
                         id: None,
@@ -1520,6 +1722,7 @@ mod tests {
                 radio_used.id.as_str(),
                 radio_parent_only.id.as_str(),
                 pod_disabled_slot.id.as_str(),
+                file_root.id.as_str(),
             ]
         );
 
@@ -1529,7 +1732,10 @@ mod tests {
             .iter()
             .map(|c| c["id"].as_str().unwrap())
             .collect();
-        assert_eq!(content_ids, vec![content_used.id.as_str()]);
+        assert_eq!(
+            content_ids,
+            vec![content_used.id.as_str(), file_content.id.as_str()]
+        );
 
         // Importing scoped export into db_b preserves db_b fade settings, active program, and existing programs
         db_b.set_fade_settings(FadeSettings {
@@ -1546,8 +1752,8 @@ mod tests {
             .unwrap();
 
         let summary = import_config_json(&db_b, &exported).unwrap();
-        assert_eq!(summary.sources_created, 3);
-        assert_eq!(summary.contents_created, 1);
+        assert_eq!(summary.sources_created, 4);
+        assert_eq!(summary.contents_created, 2);
         assert_eq!(summary.programs_created, 1);
         assert_eq!(
             db_b.get_fade_settings().unwrap(),
@@ -1566,19 +1772,25 @@ mod tests {
         assert_eq!(detail_a.slots.len(), 2);
         assert!(detail_a.slots[0].enabled);
         assert!(!detail_a.slots[1].enabled);
-        let imported_content = db_b.list_contents(None).unwrap();
-        assert_eq!(imported_content.len(), 1);
-        assert_eq!(imported_content[0].name, "Used Window");
-        assert!(detail_a.slots[0]
-            .source_ids
-            .contains(&imported_content[0].id));
+        let imported_contents = db_b.list_contents(None).unwrap();
+        assert_eq!(imported_contents.len(), 2);
+        let used_win = imported_contents
+            .iter()
+            .find(|c| c.name == "Used Window")
+            .unwrap();
+        let file_win = imported_contents
+            .iter()
+            .find(|c| c.name == "Local Playlist")
+            .unwrap();
+        assert!(detail_a.slots[0].source_ids.contains(&used_win.id));
+        assert!(detail_a.slots[0].source_ids.contains(&file_win.id));
         let parent_b = db_b
-            .get_source(imported_content[0].parent_source_id.clone().unwrap())
+            .get_source(used_win.parent_source_id.clone().unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(parent_b.name, "Parent Only Radio");
 
-        // Program referencing only File sources exports empty sources/contents and imports cleanly
+        // Program referencing only File sources exports sanitized file root & imports cleanly
         let local_only = db_a
             .create_program(ProgramCreateInput {
                 name: "LocalOnly".into(),
@@ -1588,9 +1800,11 @@ mod tests {
             .unwrap();
         let local_json = export_config_json(&db_a, Some(local_only.id)).unwrap();
         let local_val: serde_json::Value = serde_json::from_str(&local_json).unwrap();
-        assert!(local_val["sources"].as_array().unwrap().is_empty());
+        assert_eq!(local_val["sources"].as_array().unwrap().len(), 1);
+        assert_eq!(local_val["sources"][0]["path"], "");
         assert!(local_val["contents"].as_array().unwrap().is_empty());
         let local_sum = import_config_json(&db_b, &local_json).unwrap();
+        assert_eq!(local_sum.sources_deduplicated, 1);
         assert_eq!(local_sum.programs_created, 1);
 
         let _ = std::fs::remove_file(path_a);
@@ -1598,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn export_sources_json_exports_only_portable_roots_and_imports_cleanly() {
+    fn export_sources_json_exports_sanitized_roots_and_imports_cleanly() {
         let (path_a, db_a) = temp_db("sources_only_a");
         let (path_b, db_b) = temp_db("sources_only_b");
 
@@ -1686,13 +1900,16 @@ mod tests {
             assert!(val["programs"].as_array().unwrap().is_empty());
 
             let sources = val["sources"].as_array().unwrap();
-            // 5 seeded portable roots + Smooth Radio + Science Weekly
-            assert_eq!(sources.len(), 7);
-            assert!(sources.iter().all(|s| s["type"] != "file"));
+            // 6 seeded roots (incl. nas_default) + Smooth Radio + Science Weekly + USB Drive = 9
+            assert_eq!(sources.len(), 9);
+            assert!(sources.iter().any(|s| s["id"] == "nas_default"));
             assert!(sources.iter().any(|s| s["name"] == "Smooth Radio"));
             assert!(sources.iter().any(|s| s["name"] == "Science Weekly"));
+            let usb = sources.iter().find(|s| s["name"] == "USB Drive").unwrap();
+            assert_eq!(usb["type"], "file");
+            assert_eq!(usb["path"], "");
             assert!(!sources.iter().any(|s| s["name"] == "Smooth News"));
-            assert!(!sources.iter().any(|s| s["name"] == "USB Drive"));
+            assert!(!raw.contains("/mnt/usb"));
         }
 
         // Import into db_b leaves existing fade settings, active program, and programs untouched
@@ -1702,8 +1919,8 @@ mod tests {
         })
         .unwrap();
         let first = import_config_json(&db_b, &json_direct).unwrap();
-        assert_eq!(first.sources_created, 2);
-        assert_eq!(first.sources_deduplicated, 5);
+        assert_eq!(first.sources_created, 3);
+        assert_eq!(first.sources_deduplicated, 6);
         assert_eq!(first.contents_created, 0);
         assert_eq!(first.programs_created, 0);
         assert_eq!(first.programs_updated, 0);
@@ -1717,10 +1934,10 @@ mod tests {
         assert_eq!(db_b.get_active_program_id().unwrap(), "standardprogramm");
         assert_eq!(db_b.list_programs().unwrap().programs.len(), 1);
 
-        // Re-importing deduplicates all 7 portable roots
+        // Re-importing deduplicates all 9 root sources cleanly
         let second = import_config_json(&db_b, &json_direct).unwrap();
         assert_eq!(second.sources_created, 0);
-        assert_eq!(second.sources_deduplicated, 7);
+        assert_eq!(second.sources_deduplicated, 9);
 
         // Sources-only / empty-programs bundle imports cleanly even when DB has 0 sources & 0 programs
         let (path_empty, db_empty) = temp_db("sources_only_empty");
@@ -1736,12 +1953,280 @@ mod tests {
         assert_eq!(empty_sum.sources_created, 0);
         assert_eq!(empty_sum.programs_created, 0);
         let seeded_from_sources = import_config_json(&db_empty, &json_direct).unwrap();
-        assert_eq!(seeded_from_sources.sources_created, 7);
+        assert_eq!(seeded_from_sources.sources_created, 9);
         assert_eq!(seeded_from_sources.programs_created, 0);
 
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);
         let _ = std::fs::remove_file(path_empty);
+    }
+
+    #[test]
+    fn four_slots_with_shared_music_contents_and_distinct_folders_round_trip() {
+        let (path_a, db_a) = temp_db("four_slots_a");
+        let (path_b, db_b) = temp_db("four_slots_b");
+
+        // Rename built-in nas_default and give it a SAF URI on device A + recipient SAF URI on device B
+        db_a.update_source(
+            "nas_default".into(),
+            SourceInput {
+                name: "Device A Music".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("content://dev-a/tree/root".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            },
+        )
+        .unwrap();
+        db_b.update_source(
+            "nas_default".into(),
+            SourceInput {
+                name: "Device B Music".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("content://dev-b/tree/root".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            },
+        )
+        .unwrap();
+
+        // Two distinct custom Android folders (both sanitize to "") plus a HAOS relative path
+        let adult_folder = db_a
+            .create_source(SourceInput {
+                name: "Adult Music".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("content://dev-a/tree/adult".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let kids_folder = db_a
+            .create_source(SourceInput {
+                name: "Kids Music".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("content://dev-a/tree/kids".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        let haos_rel = db_a
+            .create_source(SourceInput {
+                name: "NAS Jazz".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("Music/Jazz".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+
+        let adult_content = db_a
+            .create_source(SourceInput {
+                name: "Morning Mix".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: Some(adult_folder.id.clone()),
+                content_config: Some(ContentConfig {
+                    selected_dirs: vec!["Ambient".into()],
+                    selected_files: vec!["Ambient/dawn.mp3".into()],
+                    excluded_files: vec!["Ambient/loud.mp3".into()],
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+        let news_content = db_a
+            .create_source(SourceInput {
+                name: "630 Heute".into(),
+                source_type: SourceType::Podcast,
+                url: None,
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::Today,
+                parent_source_id: Some("ard_0630".into()),
+                content_config: Some(ContentConfig {
+                    precache_episodes: true,
+                    ..ContentConfig::default()
+                }),
+            })
+            .unwrap();
+
+        let prog = db_a.get_active_program().unwrap();
+        db_a.update_program(
+            prog.id.clone(),
+            ProgramUpdateInput {
+                name: prog.name.clone(),
+                source_ids: vec!["br3_live".into(), "nas_default".into()],
+                crossfade_ms: 500,
+                slots: vec![
+                    ProgramSlotInput {
+                        id: None,
+                        name: "Early Ambient".into(),
+                        enabled: true,
+                        selection_mode: SelectionMode::Queue,
+                        start_minute: 360,
+                        end_minute: 420,
+                        repeat_hourly: false,
+                        repeat_until_minute: None,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                        end_on_episode_conclude: true,
+                        sort_order: 0,
+                        source_ids: vec![adult_content.id.clone()],
+                    },
+                    ProgramSlotInput {
+                        id: None,
+                        name: "Evening Ambient".into(),
+                        enabled: true,
+                        selection_mode: SelectionMode::Queue,
+                        start_minute: 1080,
+                        end_minute: 1140,
+                        repeat_hourly: false,
+                        repeat_until_minute: None,
+                        weekdays: vec![0, 1, 2, 3, 4],
+                        end_on_episode_conclude: true,
+                        sort_order: 1,
+                        source_ids: vec![adult_content.id.clone(), haos_rel.id.clone()],
+                    },
+                    ProgramSlotInput {
+                        id: None,
+                        name: "630 news".into(),
+                        enabled: true,
+                        selection_mode: SelectionMode::Queue,
+                        start_minute: 480,
+                        end_minute: 495,
+                        repeat_hourly: true,
+                        repeat_until_minute: Some(1080),
+                        weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+                        end_on_episode_conclude: true,
+                        sort_order: 2,
+                        source_ids: vec![news_content.id.clone()],
+                    },
+                    ProgramSlotInput {
+                        id: None,
+                        name: "Kids Bedtime".into(),
+                        enabled: true,
+                        selection_mode: SelectionMode::Random,
+                        start_minute: 1140,
+                        end_minute: 1200,
+                        repeat_hourly: false,
+                        repeat_until_minute: None,
+                        weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+                        end_on_episode_conclude: true,
+                        sort_order: 3,
+                        source_ids: vec![kids_folder.id.clone()],
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let exported = export_config_json(&db_a, Some(prog.id.clone())).unwrap();
+        assert!(!exported.contains("content://"));
+        assert!(exported.contains("\"Music/Jazz\""));
+
+        // Pre-create a differently named relative-path NAS folder on device B to verify path dedup
+        let existing_haos = db_b
+            .create_source(SourceInput {
+                name: "Living Room Jazz".into(),
+                source_type: SourceType::File,
+                url: None,
+                path: Some("Music/Jazz".into()),
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+
+        let summary = import_config_json(&db_b, &exported).unwrap();
+        // Adult Music & Kids Music created separately; nas_default, NAS Jazz (by path), br3_live, ard_0630 deduplicated
+        assert_eq!(summary.sources_created, 2);
+        assert_eq!(summary.sources_deduplicated, 4);
+        assert_eq!(summary.contents_created, 2);
+        assert_eq!(summary.slots_skipped, 0);
+        assert_eq!(summary.programs_updated, 1);
+
+        // Device B's nas_default SAF URI is preserved intact
+        assert_eq!(
+            db_b.get_source("nas_default".into())
+                .unwrap()
+                .unwrap()
+                .path
+                .as_deref(),
+            Some("content://dev-b/tree/root")
+        );
+
+        let roots_b = db_b.list_root_sources().unwrap();
+        let adult_b = roots_b.iter().find(|s| s.name == "Adult Music").unwrap();
+        let kids_b = roots_b.iter().find(|s| s.name == "Kids Music").unwrap();
+        assert_ne!(adult_b.id, kids_b.id);
+
+        let detail_b = db_b.get_program(prog.id).unwrap();
+        assert_eq!(detail_b.slots.len(), 4);
+        let slot_names: Vec<&str> = detail_b.slots.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            slot_names,
+            vec![
+                "Early Ambient",
+                "Evening Ambient",
+                "630 news",
+                "Kids Bedtime",
+            ]
+        );
+        let evening = &detail_b.slots[1];
+        assert!(evening.source_ids.contains(&existing_haos.id));
+        let imported_morning = db_b
+            .list_contents(None)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == "Morning Mix")
+            .unwrap();
+        assert_eq!(
+            detail_b.slots[0].source_ids,
+            vec![imported_morning.id.clone()]
+        );
+        assert_eq!(
+            imported_morning
+                .content_config
+                .as_ref()
+                .unwrap()
+                .selected_files,
+            vec!["Ambient/dawn.mp3"]
+        );
+        assert_eq!(
+            imported_morning
+                .content_config
+                .as_ref()
+                .unwrap()
+                .excluded_files,
+            vec!["Ambient/loud.mp3"]
+        );
+
+        assert_eq!(sanitize_portable_file_path(Some("C:\\Music")), "");
+        assert_eq!(sanitize_portable_file_path(Some("../secret")), "");
+        assert_eq!(
+            sanitize_portable_file_path(Some("Music\\Rock/")),
+            "Music/Rock"
+        );
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
     }
 
     #[test]

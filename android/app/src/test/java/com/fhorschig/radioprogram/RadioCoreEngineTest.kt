@@ -302,31 +302,100 @@ class RadioCoreEngineTest {
                     contentConfig = null,
                 )
             )
-            coreA.createProgram(
+            val contentSrc = coreA.createSource(
+                SourceInput(
+                    name = "Phone Jazz",
+                    sourceType = SourceType.FILE,
+                    url = null,
+                    path = null,
+                    podcastOrder = PodcastOrder.NEWEST_FIRST,
+                    podcastAgeFilter = PodcastAgeFilter.ALL,
+                    parentSourceId = localSrc.id,
+                    contentConfig = ContentConfig(
+                        radioWindow = null,
+                        podcastMode = null,
+                        episodeGuids = emptyList(),
+                        selectedDirs = listOf("Jazz"),
+                        selectedFiles = emptyList(),
+                        excludedFiles = emptyList(),
+                        precacheEpisodes = false,
+                    ),
+                )
+            )
+            val createdEvening = coreA.createProgram(
                 ProgramCreateInput(
                     name = "Evening",
                     sourceIds = listOf(localSrc.id, radioSrc.id, "br3_live"),
                     crossfadeMs = 600,
                 )
             )
+            coreA.updateProgram(
+                createdEvening.id,
+                ProgramUpdateInput(
+                    name = "Evening",
+                    sourceIds = listOf(localSrc.id, radioSrc.id, "br3_live"),
+                    crossfadeMs = 600,
+                    slots = listOf(
+                        ProgramSlotInput(
+                            id = null,
+                            name = "Jazz Early",
+                            enabled = true,
+                            selectionMode = SelectionMode.QUEUE,
+                            startMinute = 360,
+                            endMinute = 420,
+                            repeatHourly = false,
+                            repeatUntilMinute = null,
+                            weekdays = listOf(0, 1, 2, 3, 4),
+                            endOnEpisodeConclude = true,
+                            sortOrder = 0,
+                            sourceIds = listOf(contentSrc.id),
+                        ),
+                        ProgramSlotInput(
+                            id = null,
+                            name = "Jazz Late",
+                            enabled = true,
+                            selectionMode = SelectionMode.QUEUE,
+                            startMinute = 1080,
+                            endMinute = 1140,
+                            repeatHourly = false,
+                            repeatUntilMinute = null,
+                            weekdays = listOf(0, 1, 2, 3, 4),
+                            endOnEpisodeConclude = true,
+                            sortOrder = 1,
+                            sourceIds = listOf(contentSrc.id),
+                        ),
+                    ),
+                ),
+            )
 
             val json = coreA.exportConfigJson(null)
             assertFalse(json.contains("content://com.android.externalstorage"))
             assertTrue(json.contains("Chill Radio"))
+            assertTrue(json.contains("Phone Folder"))
+            assertTrue(json.contains("Phone Jazz"))
+            assertTrue(json.contains("Jazz Early"))
+            assertTrue(json.contains("Jazz Late"))
 
             val first = coreB.importConfigJson(json)
-            assertEquals(1u, first.sourcesCreated)
+            assertEquals(2u, first.sourcesCreated)
+            assertEquals(1u, first.contentsCreated)
             assertEquals(1u, first.programsCreated)
             assertEquals(1u, first.programsUpdated)
+            assertEquals(0u, first.slotsSkipped)
 
+            val importedPhone = coreB.listRootSources().first { it.name == "Phone Folder" }
             val eveningSummary = coreB.listPrograms().programs.first { it.name == "Evening" }
             assertEquals(3, eveningSummary.sourceIds.size)
-            assertEquals("nas_default", eveningSummary.sourceIds[0])
+            assertEquals(importedPhone.id, eveningSummary.sourceIds[0])
             assertEquals("br3_live", eveningSummary.sourceIds[2])
+            val eveningDetail = coreB.getProgram(eveningSummary.id)
+            assertEquals(listOf("Jazz Early", "Jazz Late"), eveningDetail.slots.map { it.name })
 
             val second = coreB.importConfigJson(json)
             assertEquals(0u, second.sourcesCreated)
-            assertTrue(second.sourcesDeduplicated >= 1u)
+            assertTrue(second.sourcesDeduplicated >= 2u)
+            assertEquals(0u, second.contentsCreated)
+            assertEquals(1u, second.contentsDeduplicated)
             assertEquals(0u, second.programsCreated)
             assertEquals(2u, second.programsUpdated)
         } finally {

@@ -158,8 +158,9 @@ export const DE = {
   export_short: "Export",
   import_json: "Import JSON",
   import_summary:
-    "Importiert: +{sc} Quellen ({sd} dedup., {sl} lokal), " +
+    "Importiert: +{sc} Quellen ({sd} dedup.), " +
     "+{cc} Inhalte ({cd} dedup.), +{pc} / ~{pu} Programme",
+  import_skipped_slots: " ({sk} Slots übersprungen)",
   program_sources: "Programmquellen & Fallback-Reihenfolge",
   program_sources_hint:
     "Oberste Quelle ist Standard; Einträge darunter sind Fallback. " +

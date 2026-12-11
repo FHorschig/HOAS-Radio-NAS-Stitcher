@@ -34,17 +34,18 @@ function buildImportButton(actions) {
       try {
         const res = await api.importConfig(await file.text());
         await actions.goPrograms();
-        window.alert(
-          t("import_summary", {
-            sc: res.sources_created,
-            sd: res.sources_deduplicated,
-            sl: res.sources_skipped_local,
-            cc: res.contents_created || 0,
-            cd: res.contents_deduplicated || 0,
-            pc: res.programs_created,
-            pu: res.programs_updated,
-          })
-        );
+        const msg = t("import_summary", {
+          sc: res.sources_created,
+          sd: res.sources_deduplicated,
+          cc: res.contents_created || 0,
+          cd: res.contents_deduplicated || 0,
+          pc: res.programs_created,
+          pu: res.programs_updated,
+        });
+        const extra = res.slots_skipped
+          ? t("import_skipped_slots", { sk: res.slots_skipped })
+          : "";
+        window.alert(msg + extra);
       } catch (err) {
         window.alert(err.message || "Import failed");
       }
