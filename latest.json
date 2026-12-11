@@ -1,9 +1,9 @@
 {
-  "versionCode": 27,
-  "versionName": "1.7.1",
-  "apkFile": "RadioProgram-v1.7.1-debug.apk",
-  "sha256": "355e8ceb385b33962fcf41f3812f09ca381a012087b63917d2e46d4435102ad8",
-  "sizeBytes": 35998105,
-  "commit": "a64849c",
-  "notes": "Eliminate 250ms SQLite polling during live Radio playback, lock podcast cache deletions and source-delete file cleanup, and update QueueNowSheet manual count immediately."
+  "versionCode": 28,
+  "versionName": "1.7.2",
+  "apkFile": "RadioProgram-v1.7.2-debug.apk",
+  "sha256": "0c38d9fb3738dfbb5b2b1953df17cbf9bc1587405b928668e74ba09729296c74",
+  "sizeBytes": 35966585,
+  "commit": "dd5be56",
+  "notes": "Shared Rust SQLite core now uses persistent connection pooling, single-transaction schema init, and WAL synchronous=NORMAL with consistent check_schedule_due clock handling across Python and Android."
 }
