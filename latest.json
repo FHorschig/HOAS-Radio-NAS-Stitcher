@@ -1,9 +1,9 @@
 {
-  "versionCode": 26,
-  "versionName": "1.7.0",
-  "apkFile": "RadioProgram-v1.7.0-debug.apk",
-  "sha256": "613ea441b7c508293846879df130037864c21264f1de1fd4443bfc9e3328ced0",
-  "sizeBytes": 42836393,
-  "commit": "fd6fc66",
-  "notes": "Queue Now feature: search and manually queue up to 5 songs or podcast episodes across all sources from the Programs list or Next 30 preview, with FIFO preservation across reshuffles, immediate live radio preemption, and schedule recalculation behind queued items."
+  "versionCode": 27,
+  "versionName": "1.7.1",
+  "apkFile": "RadioProgram-v1.7.1-debug.apk",
+  "sha256": "355e8ceb385b33962fcf41f3812f09ca381a012087b63917d2e46d4435102ad8",
+  "sizeBytes": 35998105,
+  "commit": "a64849c",
+  "notes": "Eliminate 250ms SQLite polling during live Radio playback, lock podcast cache deletions and source-delete file cleanup, and update QueueNowSheet manual count immediately."
 }
