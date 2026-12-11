@@ -32,7 +32,7 @@ export function renderCastPopover(root, state, actions) {
             className: "header-icon-btn",
             title: t("close"),
             "aria-label": t("close"),
-            onClick: actions.toggleCast,
+            onClick: actions.closeCast,
           },
           [closeIcon()]
         ),

@@ -348,3 +348,19 @@ def test_android_collapsible_picker_queue_tree_and_icons() -> None:
         "IconButton(onClick = onRestoreSkipped)"
     )
     assert strings_kt.count("close =") == EXPECTED_LANG_COUNT
+
+
+def test_web_dismissals_and_upcoming_close_top_right() -> None:
+    """Assert Cast/Next-30 outside-tap dismissals and top-right X layout."""
+    dism_js = (STATIC / "dismissals.js").read_text(encoding="utf-8")
+    hdr_js = (STATIC / "header.js").read_text(encoding="utf-8")
+    cast_js = (STATIC / "cast_popover.js").read_text(encoding="utf-8")
+    up_js = (STATIC / "upcoming_modal.js").read_text(encoding="utf-8")
+    css = (STATIC / "styles.css").read_text(encoding="utf-8")
+    assert "actions.closeCast()" in dism_js
+    assert 'state.modal?.kind === "upcoming"' in dism_js
+    assert '"data-cast-toggle": "1"' in hdr_js
+    assert "onClick: actions.closeCast" in cast_js
+    assert "upcoming-head" in up_js and "upcoming-controls" in up_js
+    assert up_js.index("closeIcon()") < up_js.index("shuffleIcon()")
+    assert ".upcoming-head" in css and "flex-wrap: nowrap" in css

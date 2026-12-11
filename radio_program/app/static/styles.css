@@ -373,6 +373,30 @@ body.is-dragging, body.is-dragging * {
 .upcoming-modal {
   width: min(760px, 100%);
 }
+.upcoming-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.upcoming-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.upcoming-heading {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+}
+.upcoming-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .upcoming-probing {
   background: rgba(56, 189, 248, 0.14);
   border: 1px solid var(--accent);

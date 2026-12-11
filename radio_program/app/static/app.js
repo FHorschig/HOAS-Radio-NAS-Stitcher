@@ -7,6 +7,7 @@ import { renderClearCacheModal } from "./clear_cache_modal.js";
 import { buildContentActions } from "./content_actions.js";
 import { renderContentFormModal } from "./content_modal.js";
 import { renderContentView } from "./content_view.js";
+import { bindDismissals } from "./dismissals.js";
 import { clearEl, el } from "./dom.js";
 import { renderEditorView } from "./editor_view.js";
 import { renderHeader } from "./header.js";
@@ -215,6 +216,7 @@ async function handleHashRoute() {
 
 async function boot() {
   setLang(getLang());
+  bindDismissals({ state, actions, popoverRoot, modalRoot });
   window.addEventListener("hashchange", handleHashRoute);
   window.addEventListener("beforeunload", (evt) => {
     if (hasAnyUnsaved(state) || isSettingsDirty(state)) {

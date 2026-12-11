@@ -183,6 +183,7 @@ function renderCastBtn(state, actions) {
   const label = casting ? t("cast_casting") : t("cast_btn");
   return el("button", {
     className: castCls,
+    "data-cast-toggle": "1",
     title: label,
     "aria-label": label,
     "aria-pressed": String(casting),

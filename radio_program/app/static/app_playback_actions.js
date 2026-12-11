@@ -43,6 +43,12 @@ export function buildPlaybackActions(ctx) {
       render.header();
       render.cast();
     },
+    closeCast: () => {
+      if (!state.castOpen) return;
+      state.castOpen = false;
+      render.header();
+      render.cast();
+    },
     refreshCast: () =>
       runAction(async () => {
         state.castData = await api.discoverCast();

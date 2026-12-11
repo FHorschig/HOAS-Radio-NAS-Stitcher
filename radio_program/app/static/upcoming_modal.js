@@ -35,22 +35,23 @@ function buildHeaderBar(state, data, actions) {
     restoreIcon(),
     el("span", { className: "icon-btn-count", text: String(skipCnt) }),
   ];
-  return el("div", { className: "toolbar" }, [
+  const head = el("div", { className: "upcoming-head" }, [
+    el("h3", { className: "upcoming-heading", text: t("upcoming_title") }),
+    svgBtn(closeIcon(), t("close"), false, actions.closeModal),
+  ]);
+  const controls = el("div", { className: "upcoming-controls" }, [
+    progName ? el("span", { className: "badge", text: progName }) : el("span"),
     el("div", { className: "row" }, [
-      el("h3", { text: t("upcoming_title") }),
-      progName ? el("span", { className: "badge", text: progName }) : null,
-    ]),
-    el("div", { className: "row" }, [
-      svgBtn(shuffleIcon(), t("upcoming_reshuffle"), busy || !data, () =>
-        actions.reshuffleUpcoming()
+      svgBtn(
+        shuffleIcon(), t("upcoming_reshuffle"), busy || !data,
+        () => actions.reshuffleUpcoming()
       ),
       skipCnt > 0
-        ? svgBtn(skipNodes, skipLbl, busy, actions.restoreSkippedSlots)
-        : null,
+        ? svgBtn(skipNodes, skipLbl, busy, actions.restoreSkippedSlots) : null,
       svgBtn(refreshIcon(), t("cast_refresh"), busy, actions.refreshUpcoming),
-      svgBtn(closeIcon(), t("close"), false, actions.closeModal),
     ]),
   ]);
+  return el("div", { className: "upcoming-header" }, [head, controls]);
 }
 
 function svgBtn(svgOrList, label, disabled, onClick) {
