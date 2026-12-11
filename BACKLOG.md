@@ -190,3 +190,77 @@ Fresh review of mobile web bottom nav (`76bb7a5`), static `Cache-Control` (`8598
 - [x] **R2-N2 — Large Android files keep growing:** `PlaybackEngine.kt` (1677 lines, +117) and `RadioApp.kt` (+102) violate AGENTS.md §3; extract podcast-cache wiring into a dedicated class.
 - [x] **R2-N3 — Python fallback picker ignores votes:** `radio_program/app/selector.py` `_py` `set_votes`/`apply_vote` are no-ops without Rust; document or implement.
 - [x] **R2-N4 — Test gaps:** no tests for R2-H1/R2-M1 (static tests only grep tokens), migration crash recovery (R2-M3), cancel/`.part` cleanup (R2-L1), or large-library shuffle performance (R2-H2).
+
+---
+
+# Review 2026-12-11 — changes since `481c358` (`481c358..fd6fc66`)
+
+Fresh independent review across all 16 commits after `481c358` (163 files): mobile Web UI, cache headers, weighted shuffling with decaying hotness, podcast pre-caching & selective clear, sorted slots / hourly `repeat_until` / 24:00 pickers, Cast startup & outside-tap dismiss, `stream_url`, UX icon/tree polish, and Queue Now manual queue. (0 Critical, 3 High, 5 Medium, 3 Low, 3 Nit.)
+
+## High
+
+- [ ] **R3-H1 — Multi-root `MEDIA_DIR` breaks manual track queueing (`_ensure_source_scope` rejects root/alias folders)**
+  - **Files:** `radio_program/app/manual_queue.py` (L122-132), `radio_program/app/media_roots.py` (L110-120)
+  - **Problem:** `_validate_media_file` calls `_ensure_source_scope`, which invokes `resolver.resolve_file_path(source.path or "")` (`MediaRoots.validate_file_path`). When `MEDIA_DIR` uses multiple/aliased roots (`is_multi == True`), both `""` (default `nas_default` source) and `"alias"` (a whole named root where `_split_alias` gives `sub == ""`) raise `SourceResolveError("invalid_path")`, which turns into HTTP 400 `validation_error` on `POST /api/stream/upcoming/manual`.
+  - **Fix:** Check directory scope via `resolver.media_roots.validate_dir_path(source.path or "")` and relative prefix matching against the already-resolved file path `fp`: allow any valid media file when `src_rel == ""`, otherwise require `fp == src_rel` or `fp.startswith(f"{src_rel}/")`.
+
+- [ ] **R3-H2 — Android `tickOnce()` opens SQLite connections every 250 ms during live Radio playback and pre-trigger windows**
+  - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/playback/PlaybackEngine.kt` (L717-759), `radio_program/radio_core/src/engine_core.rs` (L724-742), `radio_program/radio_core/src/db.rs` (L384-400)
+  - **Problem:** `tickOnce()` runs every 250 ms. While `SourceType.RADIO` is playing it unconditionally calls `core.hasManualQueue()`, and during the `crossfadeMs + 500 ms` tail when `crossfadeMs > sameSourceCrossfadeMs` it calls `core.listManualQueue()`. Both Rust methods invoke `self.db.get_active_program()`, which opens two SQLite connections and runs 6+ queries per call (~8 connection opens and ~24+ queries/s continuously during radio playback).
+  - **Fix:** Add pure in-memory `has_manual_queue_for(program_id)` / `peek_manual_head_for(program_id)` in `RadioCore` using cached `activeProgram?.id` in `PlaybackEngine` (avoiding `db.get_active_program()`), or maintain an in-memory manual-queue snapshot updated on enqueue/remove/resolve/schedule ticks.
+
+- [ ] **R3-H3 — Web UI "Quick add to schedule" (`quickAddContentSlot`) aborts silently from `#content`**
+  - **Files:** `radio_program/app/static/content_actions.js` (L53-68), `radio_program/app/static/app.js` (L189-200)
+  - **Problem:** `quickAddContentSlot` runs `await navigateTo("#program/...")` and immediately checks `if (!state.editorProgram) return;`. When navigating from `#content` to `#program/...`, `navigateTo` assigns `window.location.hash` without awaiting `applyHashRoute` (which asynchronously fires on `hashchange` and awaits `api.getProgram(id)`), so `state.editorProgram` is still `null` when `navigateTo` returns.
+  - **Fix:** Have `navigateTo(targetHash)` await `applyHashRoute(targetHash)` directly (updating `window.location.hash` while suppressing duplicate `hashchange` handling via `state.currentHash`), so `await navigateTo(...)` guarantees `state.editorProgram` is populated.
+
+## Medium
+
+- [ ] **R3-M1 — Podcast cache deletions (`delete_selected` / `deleteSelected`) do not acquire the download lock (`_bg.lock` / `syncMutex`)**
+  - **Files:** `radio_program/app/podcast_cache.py` (L128-139, L202-212), `android/app/src/main/java/com/fhorschig/radioprogram/media/PodcastEpisodeCache.kt` (L77-164)
+  - **Problem:** Both HAOS and Android guard `sync_content` / `syncContent` with `_bg.lock` / `syncMutex`, but `delete_selected` / `sweep_played` and `deleteSelected` / `deleteIfAutoEnabled` / `sweepPlayedIfEnabled` run unguarded. Concurrent clear/auto-delete during an active download can interleave file replacement, deletion, and DB upsert, leaving orphaned disk files or DB rows pointing to missing files.
+  - **Fix:** Acquire `self._bg.lock` around `delete_selected` in HAOS and make `deleteSelected` / `deleteIfAutoEnabled` / `sweepPlayedIfEnabled` `suspend` functions guarded by `syncMutex.withLock` on Android.
+
+- [ ] **R3-M2 — Deleting a root podcast source cascades DB cache rows without deleting cached files on disk**
+  - **Files:** `radio_program/app/db_schema.py` (L117-128), `radio_program/radio_core/src/db_schema.rs` (L114-125), `radio_program/app/routes/sources.py` (L56-60), `android/app/src/main/java/com/fhorschig/radioprogram/ui/RadioApp.kt` (L601-609)
+  - **Problem:** `podcast_episode_cache.source_id` uses `ON DELETE CASCADE`, so deleting a root podcast source drops its DB rows while leaving the audio files in `podcast_cache/`. Those files disappear from the Clear Cache UI and from 1 GB quota calculations (`_current_total_bytes` / `usedBytes`), leaking disk space permanently.
+  - **Fix:** Collect and delete cached files for `source_id` before deleting the source (and optionally prune unreferenced files in `podcast_cache/` during periodic sweeps).
+
+- [ ] **R3-M3 — Concurrent `POST /api/votes` calls can apply a stale vote to `TrackQueueManager` while advancing `votes_gen`**
+  - **Files:** `radio_program/app/routes/stream.py` (L72-86), `radio_program/app/engine.py` (L226-231), `radio_program/app/vote_bridge.py` (L93-109), `radio_program/app/db_history.py` (L186-196)
+  - **Problem:** `upsert_vote` persists to SQLite and increments `votes_gen` under `db._lock`, releases it, and then awaits `engine.apply_vote(state)` under `_tasks.lock`. Out-of-order task acquisition (`state2` at `gen=2` before `state1` at `gen=1`) overwrites the live picker with `state1` while `on_vote_applied` sets `_synced_gen = db.history.votes_gen` (`2`), preventing `sync_if_stale` from ever recovering.
+  - **Fix:** Serialize DB vote persistence and `apply_vote` under a shared lock, or return `(state, gen)` from `HistoryStore.upsert_vote` and trigger `sync_if_stale` in `on_vote_applied` if `db.history.votes_gen != gen`.
+
+- [ ] **R3-M4 — HAOS `enqueue_manual_upcoming` reads `active_program` before an HTTP RSS fetch without re-checking under lock**
+  - **Files:** `radio_program/app/manual_catalog.py` (L155-179), `radio_program/app/manual_queue.py` (L176-189)
+  - **Problem:** `enqueue_manual_upcoming` reads `program = await ctx.db.run(ctx.db.get_active_program)` outside `ctx.lock`, awaits `create_manual_entry` (which may perform an HTTP RSS fetch), and passes that stale `program` into `_append_and_preempt` under `ctx.lock`. Switching programs mid-fetch queues into the old program and preempts live radio back to it.
+  - **Fix:** Re-fetch `program = await ctx.db.run(ctx.db.get_active_program)` after `create_manual_entry` inside `_append_and_preempt` under `ctx.lock`.
+
+- [ ] **R3-M5 — Android `QueueNowSheet` counter and button state lag behind `enqueueManualItem` until `refreshUpcoming()` finishes**
+  - **Files:** `android/app/src/main/java/com/fhorschig/radioprogram/playback/PlaybackEngine.kt` (L1625-1651), `android/app/src/main/java/com/fhorschig/radioprogram/ui/QueueNowSheet.kt` (L93, L222-243)
+  - **Problem:** `enqueueManualItem` returns before its launched `refreshUpcoming()` coroutine finishes scanning SAF files and RSS caches, while `QueueNowSheet` clears `busy = false` immediately. `manualCount` stays stale (`0/5` or `4/5` with `+` still enabled) until `refreshUpcoming()` completes.
+  - **Fix:** Patch `_upcoming.value`'s `manualQueueCount` (or expose a synchronous `manualQueueCount` flow) directly from `core.listManualQueue().size` in `enqueueManualItem` / `removeManualItem` before launching `refreshUpcoming()`.
+
+## Low
+
+- [ ] **R3-L1 — HAOS `delete_program` leaks `manual_queue` and `skipped_slots` entries in `EngineRuntime`**
+  - **Files:** `radio_program/app/routes/programs.py` (L49-55) vs `radio_program/radio_core/src/engine_core.rs` (L166-179)
+  - **Problem:** Unlike `RadioCore::delete_program` in Rust, HAOS `delete_program` never prunes `program_id` from `EngineRuntime.manual_queue` or `skipped_slots`.
+  - **Fix:** Add `forget_program(program_id)` on `StreamEngine` / `EngineRuntime` and invoke it from `routes/programs.py:delete_program`.
+
+- [ ] **R3-L2 — Web UI silently clamps `repeat_until_minute == 1440` (`24:00`) to `1439` (`23:59`)**
+  - **Files:** `radio_program/app/static/slot_time.js` (L4-10), `radio_program/app/static/slot_modal.js` (L53-54), `radio_program/app/static/content_summary.js` (L133-151)
+  - **Problem:** Backend models and Android permit `repeat_until_minute == 1440`, whereas Web UI clamps `repeat_until_minute` to `1439` and omits a `24:00` toggle for `repeatUntil`, silently rewriting `1440 -> 1439` when editing an Android-created slot/window.
+  - **Fix:** Support `24:00` for `repeatUntil` via `buildEndTimeControl` / `formatHHMM` when `== 1440` (or normalize `1440 -> 1439` consistently).
+
+- [ ] **R3-L3 — Flaky zero-delay async polling and remaining test gaps**
+  - **Files:** `radio_program/tests/test_podcast_cache.py` (L238-247, L510-517), `radio_program/tests/test_manual_queue.py`, `radio_program/tests/test_frontend_header.py`, `android/app/src/test/java/com/fhorschig/radioprogram/PodcastCacheTest.kt`
+  - **Problem:** (a) `_poll_precache_done` and `_wait_bg_status` loop 50 times with `await asyncio.sleep(0)` against real `asyncio.to_thread` work, risking intermittent `AssertionError` under host load. (b) No behavioral tests cover Android `PlaybackEngine` manual queue preemption / crossfade lead / `isManual` failure isolation / `PodcastEpisodeCache` playback cleanup, HAOS `skip_song` on manual podcast episodes or with a manual item queued behind a normal song, deleting a root podcast source, concurrent cache delete vs download, or runtime JS behavior (`quickAddContentSlot`).
+  - **Fix:** Use a wall-clock timeout / short `asyncio.sleep(0.005)` (or `asyncio.Event`) in test poll helpers and add unit tests for the uncovered paths.
+
+## Nit
+
+- [ ] **R3-N1 — `precache` route allows root podcast IDs:** `_require_podcast_content` in `radio_program/app/routes/podcast_cache.py` (L25-32) checks `source.type == "podcast"` without requiring `source.parent_source_id is not None`.
+- [ ] **R3-N2 — Web import toast omits content counts:** `radio_program/app/static/programs_view.js` (L37-47) passes `cc`/`cd` to `t("import_summary", ...)`, while `i18n_de.js` (L160-162) and `i18n_en.js` (L158-160) omit content counts (unlike `RadioApp.kt` L278).
+- [ ] **R3-N3 — Zero line headroom in `podcast_cache.py`:** `radio_program/app/podcast_cache.py` (L1-250) sits at 250/250 lines (`test_code_limits.py` limit), so any fix there will require helper extraction.
+
