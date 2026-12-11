@@ -16,19 +16,20 @@ See [`design.md`](design.md) for the complete architecture, API contract, and te
 ## Architecture Overview
 
 ```text
-                ┌────────────────────────────────────────────┐
+                ┌───────────────────────────────────────────────┐
                 │   Shared Rust Core (radio_program/radio_core) │
-                │   SQLite WAL DB · Scheduler · Shuffling    │
-                │   30-Entry Projector · RSS & PLS/M3U       │
-                └──────────────┬───────────────┬─────────────┘
-                     UniFFI Python          UniFFI Kotlin + JNI
-                               │               │
-      ┌────────────────────────▼──┐       ┌────▼──────────────────────────┐
-      │  HAOS Python Add-on       │       │  Native Android App (android/) │
-      │  FastAPI + FFmpeg + Cast  │       │  Jetpack Compose + Media3 +    │
-      │  Ingress Web GUI (:8099)  │       │  SAF Local Folders (Offline)   │
-      │  MP3 Stream (:8000)       │       │  No server / no WebView        │
-      └───────────────────────────┘       └────────────────────────────────┘
+                │   SQLite WAL DB · Scheduler · Shuffling       │
+                │   30-Entry Projector · Queue Now · RSS/M3U    │
+                │   Native PCM Crossfade & Ramp-Down            │
+                └──────────────┬─────────────────┬──────────────┘
+                 UniFFI Python + C ABI       UniFFI Kotlin + JNI
+                               │                 │
+      ┌────────────────────────▼──┐         ┌────▼──────────────────────────┐
+      │  HAOS Python Add-on       │         │  Native Android App (android/) │
+      │  FastAPI + uvicorn[std]   │         │  Jetpack Compose + Media3 +    │
+      │  FFmpeg + Cast (:8099)    │         │  Fast SAF Folder Scan (Offline)│
+      │  MP3 Stream (:8000)       │         │  R8 Release APK · No server    │
+      └───────────────────────────┘         └────────────────────────────────┘
 ```
 
 ---
@@ -58,40 +59,51 @@ See [`design.md`](design.md) for the complete architecture, API contract, and te
 4. Enable **Show in sidebar** and click **Start**.
 
 ### Add-on Configuration & Updates
-- **Options** (under the add-on's **Configuration** tab — both optional):
+- **Options** (under the add-on's **Configuration** tab — all optional):
   - `timezone`: Leave blank to inherit the HA system timezone (falls back to `Europe/Berlin`).
   - `lan_host`: Leave blank to auto-detect the primary LAN IPv4 via HA Supervisor; set manually if HA has multiple NICs/VLANs.
-- **Updating:** On Option A, click **Update** in the add-on panel when a new commit lands; on Option B, replace `/addons/radio_program/` and click **Rebuild**.
-- **Optional 1-Tap Dashboard Card:** See [`radio_program/DOCS.md`](radio_program/DOCS.md) for a ready-to-paste `media_player.play_media` Dashboard button YAML snippet.
+  - `stream_url`: Optional full `http://` or `https://` URL (for example `https://stream.homelab.com/stream.mp3` behind a reverse proxy) advertised to Google Cast speakers and API clients. Overrides `lan_host` when set.
+- **Audio & Web Performance (`v0.6.3`–`v0.6.4`):** Native Rust PCM crossfading, `uvicorn[standard]` (`uvloop` + `httptools`), stream-safe GZip compression + `Link` preload hints on Ingress, and a `1.0 s` live radio jitter pre-buffer with rebuffering hysteresis and `12.0 s` HLS/Icecast burst buffer capacity.
+- **Updating:** On Option A, click **Update** in the add-on panel when a new release lands; on Option B, replace `/addons/radio_program/` and click **Rebuild**. Multi-arch GHCR images (`amd64` + `aarch64`) can also be built via `.github/workflows/build-haos-addon.yaml`.
+- **Optional 1-Tap Dashboard Card & Reverse Proxy Notes:** See [`radio_program/DOCS.md`](radio_program/DOCS.md).
 
 ---
 
-## Building the Standalone Native Android App (`android/`)
+## Standalone Native Android App (`android/`)
 
 The Android app runs completely standalone on-device (Android 8.0+ / API 26+) with no server or WebView:
-- Pick any local music folder(s) via Android's native **Storage Access Framework** (`OpenDocumentTree` with persisted read permissions).
-- Stream live radio (direct MP3/AAC, `.m3u`, `.pls`, HLS `.m3u8`) and RSS podcasts natively via **AndroidX Media3 (`ExoPlayer` + `MediaSessionService`)** with background playback and lock-screen controls.
-- Edit programs, scheduled slots, sources, thumbs up/down votes, and the interactive **"Nächste 30" / "Up Next (30)"** queue directly in Jetpack Compose.
+- Pick any local music folder(s) via Android's native **Storage Access Framework** (`OpenDocumentTree` with persisted read permissions) with fast batched `DocumentsContract` directory scanning.
+- Stream live radio (direct MP3/AAC, `.m3u`, `.pls`, HLS `.m3u8`) and RSS podcasts (with optional offline pre-caching and auto-delete after playback) natively via **AndroidX Media3 (`ExoPlayer` + `MediaSessionService`)** with background playback and lock-screen controls.
+- Manage programs, scheduled slots, sources/content, global thumbs up/down votes, **Queue Now** (priority queue of up to 5 tracks/episodes with instant live-radio preemption), and the interactive **"Nächste 30" / "Up Next (30)"** queue directly in Jetpack Compose.
+- Built-in **Update Check** in Settings pulls release metadata from the `android-apk` branch (`latest.json`).
 
-### Prerequisites
+### Prebuilt Release APKs & Upgrading to `v1.8.0+`
+Prebuilt APKs are published on the [`android-apk`](https://github.com/FHorschig/HOAS-Radio-NAS-Stitcher/tree/android-apk) branch (latest: [`RadioProgram-v1.8.0-release.apk`](https://raw.githubusercontent.com/FHorschig/HOAS-Radio-NAS-Stitcher/android-apk/RadioProgram-v1.8.0-release.apk)).
+
+> **Important — One-time uninstall required when upgrading from `v1.7.2` or earlier:**
+> Starting with **`v1.8.0` (`versionCode 29`)**, published APKs are R8 full-mode minified, resource-shrunk, stripped (`arm64-v8a` + `x86_64`), and signed with a persistent release certificate (`CN=RadioProgram`, ~`13.8 MB` vs `~36 MB` for prior debug builds). Android rejects an in-place install over older debug-signed APKs. Before uninstalling an older debug build, export your configuration JSON in **Settings** so you can re-import your programs and sources after installing `v1.8.0`. All future releases (`v1.8.x+`) upgrade in-place via the in-app updater.
+
+### Building from Source
+
+#### Prerequisites
 - Rust toolchain (`rustup`) with Android targets:
   ```bash
   rustup target add aarch64-linux-android x86_64-linux-android
   ```
 - Android SDK (API 35) + Android NDK (e.g., NDK 27/28) and JDK 17/21.
 
-### Build Steps
+#### Build Steps
 1. **Cross-compile the shared Rust core & generate Kotlin UniFFI bindings:**
    ```bash
    ./android/scripts/build_rust_android.sh
    ```
-   This compiles `libradio_core.so` for `arm64-v8a` and `x86_64` into `android/app/src/main/jniLibs/` and generates `android/app/src/main/java/uniffi/radio_core/radio_core.kt`. For faster local single-ABI builds during development, set `ANDROID_ABIS=arm64-v8a`.
+   This compiles and strips `libradio_core.so` (`lto = "thin"`, `codegen-units = 1`) for `arm64-v8a` and `x86_64` into `android/app/src/main/jniLibs/` and generates `android/app/src/main/java/uniffi/radio_core/radio_core.kt`. For faster local single-ABI builds during development, set `ANDROID_ABIS=arm64-v8a`.
 2. **Build the R8-minified release (or debug) APK and run unit tests:**
    ```bash
    cd android
    gradle testDebugUnitTest assembleRelease   # or assembleDebug
    ```
-   Or open `android/` directly in **Android Studio** and click **Run**. Release signing automatically reads `~/.android/radio_program_signing.properties` or `ANDROID_KEYSTORE_*` env vars (falling back to debug signing locally).
+   Or open `android/` directly in **Android Studio** and click **Run**. Release signing automatically reads `ANDROID_KEYSTORE_*` env vars or `~/.android/radio_program_signing.properties` (falling back to debug signing locally).
 3. **Install onto a connected Android device:**
    ```bash
    adb install -r android/app/build/outputs/apk/release/app-release.apk
@@ -222,7 +234,7 @@ MEDIA_DIR="nas=/mnt/nas:local=./dev_media" DATA_DIR=./dev_data TZ=Europe/Berlin 
 
 1. **Shared Rust Core (`radio_program/radio_core/`):**
    ```bash
-   cargo test && cargo clippy --all-targets -- -D warnings
+   cargo fmt --check && cargo test && cargo clippy --all-targets -- -D warnings
    ```
 2. **HAOS Python Add-on (`radio_program/`, after `python scripts/build_core.py`):**
    ```bash
@@ -234,7 +246,8 @@ MEDIA_DIR="nas=/mnt/nas:local=./dev_media" DATA_DIR=./dev_data TZ=Europe/Berlin 
      && pytest --timeout=1 --disable-socket --allow-unix-socket
    ```
    *(On Windows, run `pytest --timeout=1` without `--disable-socket`.)*
-3. **Android App (`android/`, after `./android/scripts/build_rust_android.sh`):**
+3. **Android App (`android/`, after `./android/scripts/build_rust_android.sh` and host `python scripts/build_core.py`):**
    ```bash
    gradle testDebugUnitTest assembleRelease
+   apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
    ```

@@ -27,60 +27,66 @@ This add-on will:
 
 ## 2. Architecture & Technical Spec (For the Flash Agent)
 
-Build a **local HAOS Add-on** using **Python 3.12 (FastAPI + uvicorn)**, **SQLite (`sqlite3` stdlib)**, and **FFmpeg** (chosen over Liquidsoap for fast ARM64 Raspberry Pi builds, straightforward debugging, and native support for HLS video streams, `.m3u`/`.pls` playlists, RSS podcasts, and local NAS audio files).
+Build a **cross-platform architecture** centered on a **shared Rust core (`radio_program/radio_core/`)** exposed via **UniFFI** (plus zero-copy C ABI symbols for Python PCM mixing):
+- **HAOS Add-on (`radio_program/`):** **Python 3.12 (FastAPI + `uvicorn[standard]`)**, **SQLite** (shared WAL schema with persistent connection pooling), and **FFmpeg** (chosen over Liquidsoap for fast ARM64 Raspberry Pi builds, straightforward debugging, and native support for HLS video streams, `.m3u`/`.pls` playlists, RSS podcasts, and local NAS audio files).
+- **Standalone Native Android App (`android/`):** **Kotlin + Jetpack Compose + AndroidX Media3 (`ExoPlayer` + `MediaSessionService`)** consuming `libradio_core.so` via UniFFI/JNA with no backend server required (see Section 8).
 
 ### Directory Structure
 
-Place inside `/addons/radio_program/` on HAOS (**one level under `/addons/`**, *not* `/addons/local/`):
+The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radio_program/` to `/addons/radio_program/` — **one level under `/addons/`**, *not* `/addons/local/`):
 
 ```text
+.github/workflows/
+└── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml          # HAOS add-on manifest (Ingress + Port 8000 + /media + HA API)
-├── Dockerfile           # python:3.12-slim + ffmpeg + tzdata
-├── pyproject.toml       # Ruff, Pylint, Mypy, and Pytest rules (80 chars, max 8/15 stmts)
-├── requirements.txt     # HAOS runtime deps: fastapi, uvicorn, httpx, pydantic
-├── requirements-dev.txt # Local dev/test deps: -r requirements.txt + pychromecast, pytest*, ruff, pylint, mypy
-├── tests/               # Offline unit & API tests (<1 s each, zero network sockets)
+├── config.yaml              # HAOS add-on manifest (v0.6.4, Ingress + Port 8000 + /media + HA API)
+├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
+├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
+├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
+├── requirements-dev.txt     # Local dev/test deps: -r requirements.txt + pychromecast, pytest*, ruff, pylint, mypy
+├── scripts/build_core.py    # Compiles radio_core, runs uniffi-bindgen, strips copied libradio_core.so
+├── radio_core/              # Shared Rust workspace (lto = "thin", codegen-units = 1)
+│   ├── Cargo.toml           # Workspace root (members = [".", "bindgen"])
+│   ├── bindgen/             # Isolated uniffi-bindgen CLI crate (keeps ~58 CLI crates out of radio_core)
+│   └── src/                 # SQLite DB, scheduler, selector, weights, projector, content_rules, rss, playlist, config_io, pcm
+├── tests/                   # Offline unit & API tests (<1 s each, zero network sockets)
 └── app/
-    ├── main.py          # Server wiring & centralized signal handling (zero business logic)
-    ├── routes/          # Thin FastAPI routers split by domain (programs, sources, stream, cast)
-    ├── db.py            # SQLite persistence only (WAL, per-connection FK helper, lock)
-    ├── models.py        # Typed Pydantic / frozen dataclass schemas & validation
-    ├── scheduler.py     # PURE functions: slot matching, repeat_hourly, queue/random, podcast filter
-    ├── pcm.py           # PURE functions: s16le crossfade, silence chunks, frame alignment
-    ├── sources.py       # URL/.m3u/.pls/RSS/NAS resolvers & duration probing
-    ├── cast.py          # Cast adapter (HA Core API in HAOS; optional pychromecast on dev PC)
-    ├── engine.py        # Thin asyncio orchestrator: FFmpeg subprocesses, PCM pump & fan-out
-    └── static/
-        ├── index.html   # Shell with persistent header + view containers
-        ├── styles.css   # Clean responsive styles + sorted slot list & modals
-        ├── dom.js       # Safe DOM builder (el() using textContent; no unsafe innerHTML)
-        ├── i18n_de.js   # German (default) translation strings
-        ├── i18n_en.js   # English translation strings
-        ├── i18n.js      # Translation loader + t(key, vars) + API code/preview formatters
-        ├── app.js       # ES module: hash routing, store, header/Cast/votes/skip/lang, modals
-        ├── slot_list.js # ES module: vertically sorted daily slot cards
-        └── slot_time.js # ES module: canonical 24h <input type="time">, 24:00 toggle & repeat-until
+    ├── main.py              # Server wiring, StreamSafeGZipMiddleware, NoCacheStaticFiles & signal handling
+    ├── http_perf.py         # StreamSafeGZipMiddleware (skips /stream.mp3) & RFC 8288 Link preload hints
+    ├── routes/              # Thin FastAPI routers split by domain (programs, sources, content, stream, upcoming, cast, podcast_cache)
+    ├── db.py                # Thread-safe SQLite pool, WAL + synchronous=NORMAL, DbCache & sub-stores
+    ├── models.py            # Typed Pydantic / frozen dataclass schemas & validation
+    ├── scheduler.py         # Pure wrapper over radio_core slot matching, repeat_hourly, podcast filters
+    ├── pcm.py               # Zero-copy ctypes bridge into radio_core PCM crossfade & ramp-down
+    ├── sources.py           # URL/.m3u/.pls/RSS/NAS resolvers & duration probing
+    ├── cast.py              # Cast adapter (HA Core API in HAOS; optional pychromecast on dev PC)
+    ├── engine.py            # Thin asyncio orchestrator (engine_controller, engine_mixer, engine_proc, engine_encoder, engine_switch)
+    ├── upcoming.py          # 30-entry projection, manual Queue Now catalog & mutations
+    ├── podcast_cache.py     # Local podcast episode pre-caching & auto-delete sweep
+    └── static/              # Vanilla ES modules (<=250 lines/file, dom.js textContent only, i18n_de/en, modals)
+android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.8.0+, see Section 8)
 ```
 
 ### Docker, Runtime & Environment Variables (`Dockerfile` & `requirements*.txt`)
-- Use **`python:3.12-slim`** (glibc — avoids musl/Rust wheel build failures for `pydantic-core` on ARM64 Raspberry Pi that happen on Alpine).
-- Install runtime packages: `apt-get update && apt-get install -y --no-install-recommends ffmpeg tzdata && rm -rf /var/lib/apt/lists/*`.
-- Set `WORKDIR /app`, copy `requirements.txt` and `app/`, install `requirements.txt` only (keep `pychromecast` and test/lint tools out of the HAOS image for fast ARM64 builds — HAOS uses the built-in HA Core API), and finish with `CMD ["python", "-m", "app.main"]`.
-- `requirements.txt`: `fastapi`, `uvicorn` (plain `uvicorn`, **not** `uvicorn[standard]`), `httpx`, `pydantic`.
+- Multi-stage **`rust:1-slim` → `python:3.12-slim`** (glibc — avoids musl/Rust wheel build failures for `pydantic-core` on ARM64 Raspberry Pi that happen on Alpine).
+- Rust builder stage pre-builds Cargo dependencies (`cargo build --release --lib` and `cargo build --release -p uniffi-bindgen`) in a cached Docker layer before copying `radio_core/src`, compiles `libradio_core.so` (`lto = "thin"`, `codegen-units = 1`), generates UniFFI Python bindings, verifies `radio_core.py` is non-empty, and runs `strip --strip-unneeded` on the copied `.so`.
+- Python stage installs `ffmpeg` and `tzdata`, sets `WORKDIR /app`, installs `requirements.txt` only (keeping `pychromecast` and test/lint tools out of the HAOS image), copies `radio_core_py/` and `app/`, and runs `CMD ["python", "-m", "app.main"]`.
+- `requirements.txt`: `fastapi`, `uvicorn[standard]` (`uvloop` + `httptools`), `httpx`, `pydantic`.
 - `requirements-dev.txt`: `-r requirements.txt` plus `pychromecast`, `pytest`, `pytest-asyncio`, `pytest-timeout`, `pytest-socket`, `ruff`, `pylint`, `mypy`.
 - Configurable environment variables (enables local dev/testing outside HAOS without root):
-  - `DATA_DIR` (default `/data`, stores `radio.db`)
-  - `MEDIA_DIR` (default `/media`)
+  - `DATA_DIR` (default `/data`, stores `radio.db` and `podcast_cache/`)
+  - `MEDIA_DIR` (default `/media`; supports multiple labeled roots separated by `:` on Linux/macOS or `;` on Windows)
   - `OPTIONS_FILE` (default `/data/options.json`)
   - `LAN_HOST` (optional override for dev PC LAN IPv4)
+  - `STREAM_URL` (optional full `http://`/`https://` override for Cast/API stream URL)
 
 ### HAOS Manifest (`config.yaml`)
 
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.1.0"
+version: "0.6.4"
+# image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
 arch:
@@ -148,35 +154,37 @@ Docker bridge networking in HAOS blocks mDNS multicast (`224.0.0.251:5353`), so 
 
 ---
 
-### Dual-Port Server Split (`main.py`)
+### Dual-Port Server Split (`main.py` & `http_perf.py`)
 
 **SECURITY REQUIREMENT:** Never serve the admin GUI/API on port `8000`. Create **two separate FastAPI apps** sharing the same in-process `db`, `engine`, and `cast_manager`:
 
 1. **`ingress_app` (`0.0.0.0:8099` — HA Ingress authenticated):**
+   - Wrap with `StreamSafeGZipMiddleware` (GZip-compresses API JSON and static assets ≥ 500 B while explicitly bypassing `/stream.mp3`).
    - Register all `/api/*` and `GET`/`HEAD /stream.mp3` routes **first**.
-   - Mount `StaticFiles(directory="app/static", html=True)` at `"/"` **last** (so it never shadows `/api/*` or `/stream.mp3`).
+   - Mount `NoCacheStaticFiles(directory="app/static", html=True)` at `"/"` **last** (sets `Cache-Control: no-cache, must-revalidate` with ETag 304 revalidation and emits RFC 8288 `Link` `preload` / `modulepreload` hints on `/` responses so browsers fetch CSS and ES modules in parallel).
 2. **`stream_app` (`0.0.0.0:8000` — unauthenticated LAN port for Google Nest):**
    - Serves **ONLY** `GET`/`HEAD /stream.mp3` and `GET /health`.
 3. **Startup & Clean Dual-Server Shutdown:**
    - Create two `uvicorn.Server(uvicorn.Config(...))` instances and disable their per-server signal handlers (`ingress_server.install_signal_handlers = lambda: None`, `stream_server.install_signal_handlers = lambda: None`).
    - Install **one** shared signal handler (`loop.add_signal_handler` for `SIGINT`/`SIGTERM`, with `signal.signal` fallback) that sets `should_exit = True` on **both** servers, then run `await asyncio.gather(ingress_server.serve(), stream_server.serve())`.
-   - On shutdown, cleanly terminate all FFmpeg subprocesses and flush any active `radio_history.ended_at`.
+   - On shutdown, cleanly terminate all FFmpeg subprocesses, flush any active `radio_history.ended_at`, and close the SQLite connection pool.
 
 ---
 
-### SQLite Database Schema (`db.py`, stored at `$DATA_DIR/radio.db`)
+### SQLite Database Schema (`db.py` / `radio_core/src/db*.rs`, stored at `$DATA_DIR/radio.db`)
 
 - **Connection & Concurrency Safety:**
-  - Set `PRAGMA journal_mode=WAL;` on initialization.
-  - Because `PRAGMA foreign_keys=ON;` is **per connection**, open every connection through a single helper that runs `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`.
-  - Serialize DB writes via a `threading.Lock` and execute DB writes off the event loop (`asyncio.to_thread`) so slow Pi SD card writes never stall the 100 ms PCM pump.
+  - Set `PRAGMA journal_mode=WAL;` and execute DDL, migrations, and bootstrap seeds in a single transaction on startup.
+  - Reuse persistent thread-local connections (`ConnectionPool` in Python, persistent pooled connection in Rust `radio_core`) initialized with `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`.
+  - Serialize DB writes via a lock and execute DB calls off the asyncio event loop (`asyncio.to_thread`) backed by an in-memory `DbCache` so slow Pi SD cards never stall the 100 ms PCM pump.
 
 ```sql
 CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
--- Keys: 'active_program_id', 'language' ('de' default | 'en')
+-- Keys: 'active_program_id', 'language' ('de' default | 'en'),
+--       'crossfade_ms', 'same_source_crossfade_ms', 'auto_delete_played_episodes'
 
 CREATE TABLE sources (
     id                 TEXT PRIMARY KEY,
@@ -372,8 +380,8 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   - `POST ./api/cast/play` invokes `StreamEngine.prewarm()` (waking input worker + encoder before/alongside Cast receiver launch, armed with normal idle shutdown if no listener connects).
   - HTTP decoders add `-fflags +nobuffer -probesize 131072 -analyzeduration 1000000` before `-i`.
   - Cold-start NAS duration lookups use SQLite/memory cache (`get_cached`) on the hot path and run `ffprobe` asynchronously in background on `on_playback_started` when uncached.
-  - Pump holds leading silence during a brief startup grace (`startup_silence_grace_sec = 2.0`, capped at `watchdog_sec * 0.25`) so Cast players don't buffer 1–2 s of silence while initial PCM arrives.
-  - `OutputEncoder` retains a ~3 s (`48 KB`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), clearing pre-roll on song/slot/program switches.
+  - Pump holds leading silence during a brief startup grace (`startup_silence_grace_sec = 2.0`, capped at `watchdog_sec * 0.25`) until `worker.ready_for_tick()` is satisfied so Cast players don't buffer 1–2 s of silence while initial PCM accumulates.
+  - `OutputEncoder` retains a ~3 s (`48 KB`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), pausing/clearing pre-roll on rebuffering, song/slot/program switches, or error states.
 - Fan-out encoder stdout chunks using **`queue.put_nowait(chunk)`**: if a client's queue is full, drop its oldest queued chunk (`get_nowait()` then `put_nowait()`) so one slow client never stalls other listeners or the encoder.
 - Auto-restart output encoder on `BrokenPipeError`/`ConnectionResetError` if listeners remain connected.
 
@@ -395,8 +403,12 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
     ```
   - Always set `stdin=DEVNULL`, drain `stderr` in a background task (keeping last ~20 lines for diagnostics), and terminate processes via `kill_proc` (`terminate()` → 2 s wait → `kill()` + `wait()`).
   - **No-PCM startup/stall watchdog:** Because `-reconnect 1` keeps FFmpeg alive while retrying a dead endpoint, if an input worker produces **0 PCM bytes for 12 seconds** (either at startup or mid-stream), terminate it via `kill_proc` and treat it as a source failure so multi-source slot retry / `fallback_source_id` triggers promptly.
-  - Read stdout into a per-worker bounded PCM buffer (OS pipe backpressure naturally paces files/podcasts; live streams drop oldest whole 4-byte frames if buffer exceeds ~2 s).
-  - Crossfade over `crossfade_ms` using stdlib `array.array('h')` clamped to `[-32768, 32767]`.
+  - **Per-worker PCM buffering & jitter hysteresis (`engine_proc.py`, `engine_switch.py`):**
+    - **Live radio (`radio`):** `LIVE_MIN_READY_BYTES = 1.0 s` (`10` ticks) initial/rebuffer cushion and `LIVE_MAX_BUFFER_BYTES = 12.0 s` (`120` ticks, ~2.0 MiB) cap so 4–10 s HLS segments (e.g., Tagesschau24) and Icecast bursts are preserved intact before trimming oldest whole 4-byte frames on overflow.
+    - **HTTP podcasts (`podcast`):** `HTTP_MIN_READY_BYTES = 0.5 s` (`5` ticks) cushion with OS pipe backpressure up to `FILE_MAX_BUFFER_BYTES = 7.0 s` (`70` ticks).
+    - **Local NAS files (`file`):** `0.1 s` (`1` tick) ready threshold with OS pipe backpressure up to `7.0 s`.
+    - **No mid-stream zero-padding (`InputWorker.pop_tick`):** On a non-EOF underrun (`buffered_bytes < CHUNK_BYTES`), partial PCM bytes stay buffered untouched and HTTP/live workers re-enter `buffering = True` until `min_ready_bytes` is rebuilt (emitting clean silence rather than rapid partial-tick clicks; EOF tails still drain and pad normally).
+  - **Native Rust PCM crossfade & ramp-down (`radio_core/src/pcm.rs`, `app/pcm.py`):** Stereo `s16le` linear crossfading and 50 ms superseded-worker ramp-down are implemented in Rust (`crossfade_pcm_s16le` / `mix_ramp_down_s16le` UniFFI exports + zero-copy `extern "C"` symbols `radio_core_crossfade_pcm_s16le` / `radio_core_mix_ramp_down_s16le` called via `ctypes` from `app/pcm.py`, `< 1 ms` per 1.0 s crossfade).
 
 - **Slot Window Matching & Precedence:**
   - For regular slots (`repeat_hourly = 0`): active on matching weekday when `start_minute <= current_minute_of_day < end_minute`.
@@ -501,14 +513,14 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 - **Center:** **Now Playing** readout — shows `Ruhezustand` / `Dormant` or active **Song / Episode / Station** title (+ slot/fallback indicator) alongside contextual icon controls:
   - **👍 / 👎 vote buttons:** Shown **only when `can_vote == true`** (local NAS music file, global across programs). 👍 always submits `+1` (stacking hotness up to `4.0`) and scales visually (`1.0×` when `current_vote != 1`, and `1.08 + 0.10 * clamp(current_hotness, 0.0, 4.0)` = `1.08×..1.48×` when `current_vote == 1`); 👎 submits `-1` when neutral/liked and `0` to undo when active, keeping the current track playing.
   - **Skip Song / Skip Slot:** Compact icon buttons shown contextually (`can_skip_song` / `can_skip_slot`), maximizing space for the active title.
-- **Right:** Icon controls for **Queue / Up Next** (clicking opens the 2-row queue drawer showing timestamp + full-width title on row 1, duration/source/slot badges and reorder/skip icons on row 2, with no `#N` numbers), **Cast**, and **Language (`DE | EN`)**.
+- **Right:** Icon controls for **Queue / Up Next** (opens the 2-row queue drawer showing timestamp + full-width title on row 1, duration/source/slot badges and reorder/skip icons on row 2, with no `#N` numbers, top-right `×` close button beside the title, and **Queue Now** button), **Cast** (popout auto-closes on outside tap/click as does the Next 30 drawer), and **Language (`DE | EN`)**.
 
 #### 2. Main Screen: Program Selection
 - Displays all saved programs as cards, highlighting the **currently active program**.
 - Actions on each card (compact icon buttons to maximize readability):
   - **Active program card:** Browser preview **Listen / Pause** (`Anhören` / `Pause`) icon button directly on the card (`audio.src = './stream.mp3?t=' + Date.now()`; stopping runs `audio.pause(); audio.removeAttribute('src'); audio.load();`), plus **Edit**, **Export**, and **Delete** icons.
   - **Inactive program cards:** **Activate**, **Edit**, **Export**, and **Delete** icons.
-- Top icon actions: **+ New Program** and **Import JSON** (Sources and Content live on their own bottom-navigation tabs).
+- Top icon actions: **Queue Now**, **+ New Program**, and **Import JSON** (Sources and Content live on their own bottom-navigation tabs).
 
 #### 3. Program Editor Screen (Create / Edit Program + Sorted Schedule List)
 - **Program Settings:** Name and ordered **Music / Fallback Sources** chain (index 0 = default, index 1+ = fallback chain). For existing programs, the candidate search, filters, and source list start collapsed behind an inline **`+` / `×` icon toggle** so scheduled slots stay prominent.
@@ -574,6 +586,7 @@ Keep pure business logic isolated from I/O so it is trivial to read and test in 
 [tool.ruff]
 line-length = 80
 target-version = "py312"
+exclude = ["radio_core", "radio_core_py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "C90", "PLR"]
@@ -591,6 +604,7 @@ max-branches = 6
 
 [tool.pylint.main]
 disable = ["missing-module-docstring", "too-few-public-methods"]
+jobs = 0
 
 [tool.pylint.format]
 max-line-length = 80
@@ -603,6 +617,10 @@ max-branches = 6
 python_version = "3.12"
 disallow_untyped_defs = true
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "radio_core_py.*"
+ignore_errors = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -733,4 +751,29 @@ docker run --rm -p 8099:8099 -p 8000:8000 \
   - `GET /api/stream/upcoming/catalog?q=&kind=&refresh=` — cross-source searchable catalog of root music files and podcast episodes.
   - `POST /api/stream/upcoming/manual` — enqueue a manual song or podcast episode (preempts live radio immediately).
   - `POST /api/stream/upcoming/manual/remove` — remove a single queued manual item by `manual_id`.
+
+---
+
+## 8. Standalone Native Android App (`android/`, `v1.8.0+`)
+
+The Android application (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`) runs completely standalone on-device with no backend server or WebView, sharing the exact same Rust domain core (`radio_program/radio_core/`) via UniFFI/JNA.
+
+### Runtime & Playback Architecture
+- **Shared Rust Core (`RadioCore`):** Opened at `filesDir/radio_program.db` with persistent SQLite WAL connection pooling (`synchronous=NORMAL`), providing identical scheduling, weighted shuffling/hotness, Content filtering, manual Queue Now, 30-entry projection, RSS/PLS/M3U parsing, and JSON config import/export.
+- **Media3 Audio Engine (`PlaybackEngine` + `RadioPlaybackService`):** Dual-player crossfade engine built on AndroidX Media3 (`ExoPlayer` + HLS + `MediaSessionService`) with background foreground-service notification, lock-screen controls, and podcast resume/pre-cache playback.
+- **Fast SAF Local Library (`SafMediaLibrary`):** Traverses user-selected `OpenDocumentTree` folders using batched `ContentResolver.query` calls against `DocumentsContract.buildChildDocumentsUriUsingTree(...)` (one IPC query per folder instead of per-file `DocumentFile` round-trips), falling back to `DocumentFile.listFiles()` if a document provider rejects direct queries, with a 5-minute TTL folder cache and pure unit-tested child classification (`classifySafChildren`).
+- **Lazy Startup (`AppContainer`, `HttpFetcher`, `AppUpdater`):** `OkHttpClient` instances (`client`, `downloadClient`) and `AppUpdater` are deferred via `by lazy` so `Application.onCreate()` avoids eager thread-pool/socket initialization before the first network request.
+- **UI & Feature Parity (Jetpack Compose, German default `DE | EN`):**
+  - Icon-first controls, collapsible source picker (`+` / `×`) for existing programs, 2-row **Next 30** sheet with top-right `×` close button and outside-tap dismissal, **Queue Now** (up to 5 items with instant live-radio preemption), scroll-preserving Content selection trees with icon-only expand/collapse toggles, dedicated `ClearPodcastCacheActivity`, and Settings **Update Check** (`AppUpdater` reading `android-apk/latest.json`).
+
+### Release Build, R8 Optimization & Signing (`v1.8.0+`)
+- **Gradle & R8 Configuration (`android/gradle.properties`, `android/app/build.gradle.kts`, `android/app/proguard-rules.pro`):**
+  - Enabled `org.gradle.caching=true`, `org.gradle.parallel=true`, `org.gradle.configuration-cache=true`, and `android.enableR8.fullMode=true`.
+  - Release builds enable `isMinifyEnabled = true` and `isShrinkResources = true` with JNA `Structure` (`-keepattributes RuntimeVisibleAnnotations,InnerClasses,EnclosingMethod,Signature`) and `uniffi.radio_core.**` keep rules, shrinking DEX payload from 8 files (`62.91 MB` uncompressed) to 1 `classes.dex` (`4.30 MB` uncompressed / `2.06 MB` compressed) and total release APK size to `~13.8 MB` (down from `~32–36 MB` debug APKs).
+  - Bundles stripped `arm64-v8a` and `x86_64` `libradio_core.so` (`lto = "thin"`, `codegen-units = 1`, stripped post-bindgen via NDK `llvm-strip --strip-unneeded`).
+  - JVM unit tests (`gradle testDebugUnitTest`) load the host release `libradio_core.so` via `jna.library.path` with `RADIO_DB_SYNC_OFF=1`.
+- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`):**
+  - Out-of-repo release signing reads `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` env vars or `~/.android/radio_program_signing.properties` (falling back to debug signing on unconfigured dev machines; `*.jks` and `*.keystore` are gitignored).
+  - Release APKs are published to the `android-apk` branch (`RadioProgram-v<versionName>-release.apk` + `latest.json`) and verified with `apksigner verify` (`CN=RadioProgram`).
+  - **One-time migration from `<= v1.7.2`:** Switching from debug-signed APKs (`CN=Android Debug`) to release-signed APKs (`CN=RadioProgram`) requires a one-time uninstall of the old debug APK (users should export JSON config beforehand and re-import after installing `v1.8.0`). All subsequent `v1.8.x+` releases upgrade in-place.
 

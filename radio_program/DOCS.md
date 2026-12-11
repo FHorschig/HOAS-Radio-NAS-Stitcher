@@ -18,12 +18,18 @@ Multi-program radio, router NAS music, and RSS podcast stitcher producing one co
 
 ## Ports & Endpoints
 
-- **Port `8099` (HA Ingress):** Authenticated Web GUI (`Radioprogramm` sidebar panel) and REST API.
+- **Port `8099` (HA Ingress):** Authenticated Web GUI (`Radioprogramm` sidebar panel) and REST API (GZip-compressed API/assets with `Link` preload hints).
 - **Port `8000/tcp` (LAN Stream):** Unauthenticated `GET`/`HEAD /stream.mp3` and `GET /health` for Google Nest / Cast receivers. Stays dormant (`0` FFmpeg processes) until a speaker or browser connects.
+
+## Key Features & Reverse Proxy Notes
+
+- **Queue Now:** Queue up to 5 specific songs or podcast episodes from the Programs header or the **Next 30** drawer; manual items play immediately next (preempting live radio) without clearing earlier queued items.
+- **Live Radio Stability:** Live streams use a `1.0 s` pre-buffer with rebuffering hysteresis and a `12.0 s` burst buffer (smoothly absorbing network jitter and 4–10 s HLS segments), paired with native Rust PCM crossfading.
+- **Reverse Proxy (`stream_url`):** If exposing `/stream.mp3` over HTTPS (for example via Nginx with a wildcard certificate), disable proxy buffering (`proxy_buffering off;`) and compression on `/stream.mp3` so Cast receivers stream smoothly. The add-on already emits `X-Accel-Buffering: no` and bypasses GZip on `/stream.mp3`.
 
 ## Optional: 1-Tap Dashboard Button
 
-In addition to the **Cast** button in the add-on header, you can add a Manual Card to your Home Assistant Dashboard:
+In addition to the **Cast** button in the add-on header, you can add a Manual Card to your Home Assistant Dashboard (use your configured `stream_url` if set):
 
 ```yaml
 type: button
