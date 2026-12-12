@@ -28,6 +28,14 @@ class CrossfadeSlice:
     offset_frames: int
 
 
+@dataclass(frozen=True)
+class ReadyThresholds:
+    """Two-stage PCM readiness thresholds for cold start and rebuffering."""
+
+    initial_bytes: int = CHUNK_BYTES
+    rebuffer_bytes: int = CHUNK_BYTES
+
+
 def _cdylib_path() -> Path:
     """Return path to the compiled libradio_core shared library."""
     lib_dir = Path(rc.__file__).resolve().parent

@@ -11,6 +11,7 @@ from app.engine_proc import InputWorker, SubprocessFactory
 from app.engine_resolve import PlanOutcome
 from app.engine_state import (
     ActivePlayback,
+    ManualQueueItem,
     PlaybackTrackers,
     TrackPlan,
     TransitionMode,
@@ -22,20 +23,25 @@ from app.engine_transitions import (
 )
 from app.manual_queue import pop_manual_outcome
 from app.models import ProgramDetail
-from app.pcm import CHUNK_BYTES, FRAME_BYTES, SAMPLE_RATE
+from app.models_api import FadeSettingsPayload
+from app.pcm import CHUNK_BYTES, FRAME_BYTES, SAMPLE_RATE, ReadyThresholds
 from app.proc_utils import build_file_input_cmd, build_http_input_cmd
 
 LOGGER = logging.getLogger(__name__)
-EOF_PREROLL_MS = 1500
+EOF_PREROLL_MS = 2500
+HTTP_INITIAL_READY_BYTES = CHUNK_BYTES * 2
 HTTP_MIN_READY_BYTES = CHUNK_BYTES * 5
+LIVE_INITIAL_READY_BYTES = CHUNK_BYTES * 3
 LIVE_MIN_READY_BYTES = CHUNK_BYTES * 10
 
 
-def _min_ready_for(plan: TrackPlan) -> int:
-    """Return pre-buffer threshold for live radio, HTTP podcast, or file."""
+def _min_ready_for(plan: TrackPlan) -> ReadyThresholds:
+    """Return two-stage readiness thresholds for radio, HTTP, or file."""
     if plan.source.type == "radio":
-        return LIVE_MIN_READY_BYTES
-    return HTTP_MIN_READY_BYTES if plan.is_http else CHUNK_BYTES
+        return ReadyThresholds(LIVE_INITIAL_READY_BYTES, LIVE_MIN_READY_BYTES)
+    if plan.is_http:
+        return ReadyThresholds(HTTP_INITIAL_READY_BYTES, HTTP_MIN_READY_BYTES)
+    return ReadyThresholds(CHUNK_BYTES, CHUNK_BYTES)
 
 
 async def spawn_worker(
@@ -71,25 +77,38 @@ def eof_ready_for_switch(worker: InputWorker, crossfade_ms: int) -> bool:
     return worker.buffered_bytes <= lead_bytes
 
 
+def _eof_fade_ms(
+    active: ActivePlayback,
+    manual: list[ManualQueueItem],
+    fade: FadeSettingsPayload,
+) -> int:
+    """Return expected crossfade duration for active track at EOF."""
+    if manual:
+        return resolve_crossfade_ms(active, manual[0].source, fade)
+    if active.plan.source.type != "file":
+        return 0
+    return (
+        max(fade.crossfade_ms, fade.same_source_crossfade_ms)
+        if active.plan.details.is_manual
+        else fade.same_source_crossfade_ms
+    )
+
+
 async def is_eof_ready(
     deps: ControllerDeps,
     active: ActivePlayback,
     runtime: EngineRuntime | None = None,
 ) -> bool:
     """Return True when active worker reached EOF or its fade+preroll window."""
-    if not active.worker.eof:
+    if not active.worker.eof or (
+        runtime is not None and runtime.prewarm_mode and active.worker.clean_eof
+    ):
         return False
     fade = await deps.db.run(deps.db.get_fade_settings)
     manual = runtime.manual_queue_for(active.program_id) if runtime else []
-    if manual:
-        fade_ms = resolve_crossfade_ms(active, manual[0].source, fade)
-    else:
-        fade_ms = (
-            fade.same_source_crossfade_ms
-            if active.plan.source.type == "file"
-            else 0
-        )
-    return eof_ready_for_switch(active.worker, fade_ms)
+    return eof_ready_for_switch(
+        active.worker, _eof_fade_ms(active, manual, fade)
+    )
 
 
 def handoff_worker(
@@ -175,32 +194,16 @@ async def check_schedule_due(
     )
 
 
-async def probe_recovery(
-    deps: ControllerDeps,
-    runtime: EngineRuntime,
-    program: ProgramDetail,
-    mono: float,
-) -> PlanOutcome | None:
-    """Probe primary source; return outcome if playable else record miss."""
-    out = await deps.planner.resolve_primary(
-        program, deps.clocks.now_fn(), runtime.skipped_for(program.id)
-    )
-    if out.plan is not None:
-        runtime.failed_sources.clear()
-        return out
-    engine_actions.record_recovery_miss(
-        runtime, program.id, out, mono, deps.cfg
-    )
-    return None
-
-
 async def resolve_planned_next(
     deps: ControllerDeps,
     runtime: EngineRuntime,
     program: ProgramDetail,
+    peek_manual: bool = False,
 ) -> PlanOutcome:
     """Resolve next manual queue item first, else scheduled program item."""
-    return await engine_actions.resolve_planned_next(deps, runtime, program)
+    return await engine_actions.resolve_planned_next(
+        deps, runtime, program, peek_manual
+    )
 
 
 async def resolve_eof_next(
@@ -232,10 +235,14 @@ async def resolve_failure_next(
     """Record failure and resolve NAS retry or fallback outcome."""
     engine_actions.record_worker_failure(runtime, active, error_code)
     if active.plan.details.is_manual:
-        return await resolve_planned_next(deps, runtime, program)
+        return await resolve_planned_next(
+            deps, runtime, program, runtime.prewarm_mode
+        )
     if engine_actions.should_retry_nas(
         runtime, active, deps.cfg.retries.max_nas_errors
     ):
         return await resolve_same_source(deps, program.id, active)
     runtime.failed_sources.add(active.plan.source.id)
-    return await resolve_planned_next(deps, runtime, program)
+    return await resolve_planned_next(
+        deps, runtime, program, runtime.prewarm_mode
+    )

@@ -5,30 +5,25 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from app.pcm import CHUNK_BYTES, FRAME_BYTES
+from app.pcm import CHUNK_BYTES, FRAME_BYTES, ReadyThresholds
 from app.proc_utils import AsyncProcess, cancel_task, drain_stderr, kill_proc
 
 LOGGER = logging.getLogger(__name__)
 LIVE_MAX_BUFFER_BYTES = CHUNK_BYTES * 120
-FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 70
+FILE_MAX_BUFFER_BYTES = CHUNK_BYTES * 90
 READ_SIZE = CHUNK_BYTES
+_PIPE = asyncio.subprocess.PIPE
 
 SubprocessFactory = Callable[[list[str], bool], Awaitable[AsyncProcess]]
 
 
 async def default_subprocess_factory(
-    cmd: list[str],
-    need_stdin: bool,
+    cmd: list[str], need_stdin: bool
 ) -> AsyncProcess:
     """Spawn a real FFmpeg subprocess with DEVNULL or PIPE stdin."""
-    stdin_arg = (
-        asyncio.subprocess.PIPE if need_stdin else asyncio.subprocess.DEVNULL
-    )
+    stdin = _PIPE if need_stdin else asyncio.subprocess.DEVNULL
     return await asyncio.create_subprocess_exec(
-        *cmd,
-        stdin=stdin_arg,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        *cmd, stdin=stdin, stdout=_PIPE, stderr=_PIPE
     )
 
 
@@ -45,11 +40,33 @@ class WorkerStatus:
     buffering: bool = False
 
 
-def _ready_event() -> asyncio.Event:
-    """Return an asyncio.Event initialized in the set state."""
-    evt = asyncio.Event()
-    evt.set()
-    return evt
+@dataclass
+class WorkerSync:
+    """Internal readiness events and two-stage startup threshold tracking."""
+
+    space: asyncio.Event
+    ready: asyncio.Event
+    initial_ready_bytes: int = CHUNK_BYTES
+    started_once: bool = False
+
+
+def _init_worker_state(
+    mono_now: float, spec: int | ReadyThresholds
+) -> tuple[WorkerStatus, WorkerSync]:
+    """Build initial WorkerStatus and WorkerSync from threshold spec."""
+    init_b, rebuf_b = (
+        (spec.initial_bytes, spec.rebuffer_bytes)
+        if isinstance(spec, ReadyThresholds)
+        else (spec, spec)
+    )
+    space = asyncio.Event()
+    space.set()
+    status = WorkerStatus(
+        last_pcm_at=mono_now,
+        min_ready_bytes=rebuf_b,
+        buffering=init_b > CHUNK_BYTES,
+    )
+    return status, WorkerSync(space, asyncio.Event(), init_b)
 
 
 class InputWorker:
@@ -60,23 +77,25 @@ class InputWorker:
         proc: AsyncProcess,
         is_live: bool,
         mono_fn: Callable[[], float] = time.monotonic,
-        min_ready_bytes: int = CHUNK_BYTES,
+        min_ready_bytes: int | ReadyThresholds = CHUNK_BYTES,
     ) -> None:
         """Start background stdout reader and stderr drain tasks."""
-        self.proc = proc
-        self.is_live = is_live
-        self._mono = mono_fn
-        self.status = WorkerStatus(
-            last_pcm_at=mono_fn(),
-            min_ready_bytes=min_ready_bytes,
-            buffering=min_ready_bytes > CHUNK_BYTES,
-        )
+        self.proc, self.is_live, self._mono = proc, is_live, mono_fn
+        self.status, self._sync = _init_worker_state(mono_fn(), min_ready_bytes)
         self._buf = bytearray()
-        self._space_event = _ready_event()
         self._tasks = (
             asyncio.create_task(self._read_stdout()),
             asyncio.create_task(self._drain_stderr()),
         )
+
+    @property
+    def ready_event(self) -> asyncio.Event:
+        """Return Event signaled when initial audio is ready or stopped."""
+        return self._sync.ready
+
+    async def wait_ready(self) -> None:
+        """Wait until initial audio is ready, EOF arrives, or stopped."""
+        await self._sync.ready.wait()
 
     @property
     def has_pcm(self) -> bool:
@@ -134,13 +153,16 @@ class InputWorker:
 
     def is_stalled(self, watchdog_sec: float) -> bool:
         """Return True if no PCM arrived within watchdog_sec."""
-        if self.status.eof:
+        if self.status.eof or (
+            not self.is_live and self.buffered_bytes >= FILE_MAX_BUFFER_BYTES
+        ):
             return False
         return (self._mono() - self.status.last_pcm_at) >= watchdog_sec
 
     async def stop(self) -> None:
         """Cancel readers, clear buffer, and terminate subprocess."""
-        self._space_event.set()
+        self._sync.space.set()
+        self._sync.ready.set()
         self.status.eof = True
         self._buf.clear()
         for task in self._tasks:
@@ -155,10 +177,7 @@ class InputWorker:
             LOGGER.debug("Input stdout error: %s", exc)
         await self._finalize_eof()
 
-    async def _pump_stdout(
-        self,
-        reader: asyncio.StreamReader | None,
-    ) -> None:
+    async def _pump_stdout(self, reader: asyncio.StreamReader | None) -> None:
         """Loop reading stdout chunks while honoring live/file buffer caps."""
         if reader is None:
             return
@@ -168,16 +187,18 @@ class InputWorker:
     async def _next_chunk(self, reader: asyncio.StreamReader) -> bytes:
         """Wait for buffer space if non-live, then read next stdout chunk."""
         if not self.is_live:
-            await self._space_event.wait()
+            await self._sync.space.wait()
         return await reader.read(READ_SIZE)
 
     def _clear_buffering_if_ready(self) -> None:
-        """Exit buffering mode once min_ready_bytes or EOF is reached."""
-        if self.status.buffering and (
-            self.buffered_bytes >= self.status.min_ready_bytes
-            or self.status.eof
-        ):
-            self.status.buffering = False
+        """Exit buffering once initial/rebuffer threshold or EOF arrives."""
+        st, sy = self.status, self._sync
+        need = st.min_ready_bytes if sy.started_once else sy.initial_ready_bytes
+        if st.buffering and (self.buffered_bytes >= need or st.eof):
+            st.buffering = False
+            sy.started_once = True
+        if self.ready_for_tick() or st.eof:
+            sy.ready.set()
 
     def _append_pcm(self, data: bytes) -> None:
         """Append PCM data, dropping oldest whole frames for live overflow."""
@@ -193,17 +214,16 @@ class InputWorker:
         """Drop oldest whole 4-byte PCM frames beyond live buffer limit."""
         excess = len(self._buf) - LIVE_MAX_BUFFER_BYTES
         rem = excess % FRAME_BYTES
-        drop = excess + ((FRAME_BYTES - rem) % FRAME_BYTES)
-        del self._buf[:drop]
+        del self._buf[: excess + ((FRAME_BYTES - rem) % FRAME_BYTES)]
 
     def _update_backpressure(self) -> None:
         """Pause/resume non-live reads so OS pipe backpressure paces files."""
         if self.is_live:
             return
         if len(self._buf) >= FILE_MAX_BUFFER_BYTES:
-            self._space_event.clear()
+            self._sync.space.clear()
         else:
-            self._space_event.set()
+            self._sync.space.set()
 
     async def _finalize_eof(self) -> None:
         """Mark EOF and clean_eof once subprocess exits."""

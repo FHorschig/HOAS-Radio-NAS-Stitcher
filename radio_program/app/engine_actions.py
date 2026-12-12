@@ -11,7 +11,7 @@ from app.engine_resolve import PlanOutcome, PlaybackPlanner
 from app.engine_state import ActivePlayback, EngineConfig
 from app.engine_transitions import EngineRuntime
 from app.errors import ApiError
-from app.manual_queue import pop_manual_outcome
+from app.manual_queue import peek_manual_outcome, pop_manual_outcome
 from app.models import ProgramDetail
 from app.scheduler import matching_slots
 
@@ -152,11 +152,11 @@ async def resolve_planned_next(
     deps: ControllerDeps,
     runtime: EngineRuntime,
     program: ProgramDetail,
+    peek_manual: bool = False,
 ) -> PlanOutcome:
     """Resolve next manual queue item first, else scheduled program item."""
-    manual = await pop_manual_outcome(
-        deps.db, deps.planner.resolver, runtime, program.id
-    )
+    getter = peek_manual_outcome if peek_manual else pop_manual_outcome
+    manual = await getter(deps.db, deps.planner.resolver, runtime, program.id)
     if manual is not None:
         return manual
     return await deps.planner.resolve_next(
@@ -165,6 +165,23 @@ async def resolve_planned_next(
         runtime.skipped_for(program.id),
         runtime.failed_sources,
     )
+
+
+async def probe_recovery(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program: ProgramDetail,
+    mono: float,
+) -> PlanOutcome | None:
+    """Probe primary source; return outcome if playable else record miss."""
+    out = await deps.planner.resolve_primary(
+        program, deps.clocks.now_fn(), runtime.skipped_for(program.id)
+    )
+    if out.plan is not None:
+        runtime.failed_sources.clear()
+        return out
+    record_recovery_miss(runtime, program.id, out, mono, deps.cfg)
+    return None
 
 
 async def _resolve_after_song_skip(

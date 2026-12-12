@@ -12,8 +12,19 @@ fn fade_ratio(frame_idx: usize, total_frames: u32, offset_frames: u32) -> f64 {
     (pos / f64::from(total_frames)).clamp(0.0, 1.0)
 }
 
-fn blend_sample(old_s: i16, new_s: i16, ratio: f64) -> i16 {
-    let val = (f64::from(old_s) * (1.0 - ratio) + f64::from(new_s) * ratio).round_ties_even();
+fn equal_power_gains(ratio: f64) -> (f64, f64) {
+    if ratio <= 0.0 {
+        (1.0, 0.0)
+    } else if ratio >= 1.0 {
+        (0.0, 1.0)
+    } else {
+        let (in_g, out_g) = (ratio * std::f64::consts::FRAC_PI_2).sin_cos();
+        (out_g, in_g)
+    }
+}
+
+fn blend_sample(old_s: i16, new_s: i16, out_gain: f64, in_gain: f64) -> i16 {
+    let val = (f64::from(old_s) * out_gain + f64::from(new_s) * in_gain).round_ties_even();
     val.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
 }
 
@@ -32,16 +43,19 @@ fn crossfade_into(
     let frames = out.len() / FRAME_BYTES;
     for idx in 0..frames {
         let ratio = fade_ratio(idx, total_frames, offset_frames);
+        let (out_gain, in_gain) = equal_power_gains(ratio);
         let base = idx * FRAME_BYTES;
         let l = blend_sample(
             read_i16_le(old_pcm, base),
             read_i16_le(new_pcm, base),
-            ratio,
+            out_gain,
+            in_gain,
         );
         let r = blend_sample(
             read_i16_le(old_pcm, base + 2),
             read_i16_le(new_pcm, base + 2),
-            ratio,
+            out_gain,
+            in_gain,
         );
         out[base..base + 2].copy_from_slice(&l.to_le_bytes());
         out[base + 2..base + 4].copy_from_slice(&r.to_le_bytes());
@@ -235,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn crossfade_blends_linearly_with_offset_and_clamps_unaligned() {
+    fn crossfade_blends_equal_power_with_offset_and_clamps_unaligned() {
         let mut old_pcm = pack_stereo(&[(1000, 1000); 4]);
         old_pcm.extend_from_slice(&[0x7f, 0x7f]);
         let new_pcm = pack_stereo(&[(0, 0); 4]);
@@ -243,7 +257,7 @@ mod tests {
         assert_eq!(mixed.len(), 16);
         assert_eq!(
             unpack_stereo(&mixed),
-            vec![(1000, 1000), (750, 750), (500, 500), (250, 250)]
+            vec![(1000, 1000), (924, 924), (707, 707), (383, 383)]
         );
 
         let second_half = crossfade_pcm_s16le(
@@ -252,7 +266,23 @@ mod tests {
             4,
             2,
         );
-        assert_eq!(unpack_stereo(&second_half), vec![(500, 0), (250, 500)]);
+        assert_eq!(unpack_stereo(&second_half), vec![(707, 0), (383, 541)]);
+
+        let eq = crossfade_pcm_s16le(
+            pack_stereo(&[(1000, 1000)]),
+            pack_stereo(&[(1000, 1000)]),
+            4,
+            2,
+        );
+        assert_eq!(unpack_stereo(&eq), vec![(1414, 1414)]);
+
+        let clamped = crossfade_pcm_s16le(
+            pack_stereo(&[(30000, 30000)]),
+            pack_stereo(&[(30000, 30000)]),
+            4,
+            2,
+        );
+        assert_eq!(unpack_stereo(&clamped), vec![(i16::MAX, i16::MAX)]);
     }
 
     #[test]
@@ -306,7 +336,7 @@ mod tests {
         assert_eq!(written, 16);
         assert_eq!(
             unpack_stereo(&out),
-            vec![(1000, 1000), (750, 750), (500, 500), (250, 250)]
+            vec![(1000, 1000), (924, 924), (707, 707), (383, 383)]
         );
 
         let base = pack_stereo(&[(100, -100); 4]);

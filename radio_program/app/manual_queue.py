@@ -56,7 +56,7 @@ async def _build_manual_file_plan(
         is_manual=True,
         duration_sec=dur or entry.duration_sec,
     )
-    return TrackPlan(source, str(full), False, entry.title, det)
+    return TrackPlan(source, str(full), False, entry.title, det, entry.id)
 
 
 async def _build_manual_podcast_plan(
@@ -81,7 +81,7 @@ async def _build_manual_podcast_plan(
         duration_sec=ep.duration_sec or entry.duration_sec,
         resume_position_sec=resume,
     )
-    return TrackPlan(source, target, is_http, ep.title, det)
+    return TrackPlan(source, target, is_http, ep.title, det, entry.id)
 
 
 async def build_manual_plan(
@@ -113,6 +113,20 @@ async def pop_manual_outcome(
     queue = runtime.manual_queue_for(program_id)
     while queue:
         entry = queue.pop(0)
+        plan = await build_manual_plan(db, resolver, program_id, entry)
+        if plan is not None:
+            return PlanOutcome(plan=plan)
+    return None
+
+
+async def peek_manual_outcome(
+    db: Database,
+    resolver: SourceResolver,
+    runtime: EngineRuntime,
+    program_id: str,
+) -> PlanOutcome | None:
+    """Return next playable manual queue entry without popping it."""
+    for entry in list(runtime.manual_queue_for(program_id)):
         plan = await build_manual_plan(db, resolver, program_id, entry)
         if plan is not None:
             return PlanOutcome(plan=plan)

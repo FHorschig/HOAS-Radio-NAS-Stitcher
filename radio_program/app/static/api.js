@@ -173,7 +173,10 @@ export const api = {
       body: jsonText,
     }),
   listMediaFolders: () => request("./api/media-folders"),
-  listCastDevices: () => request("./api/cast/devices"),
+  listCastDevices: (prewarm = false) =>
+    request(
+      prewarm ? "./api/cast/devices?prewarm=true" : "./api/cast/devices"
+    ),
   discoverCast: () => request("./api/cast/discover", { method: "POST" }),
   castPlay: (device_id) =>
     request("./api/cast/play", {

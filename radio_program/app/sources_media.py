@@ -189,9 +189,15 @@ def parse_m3u_text(text: str, original_url: str) -> str | None:
     return rc.parse_m3u_text(text, original_url)
 
 
+_FFPROBE_BASE = (
+    "ffprobe -v error -probesize 131072 -analyzeduration 500000 "
+    "-print_format json -show_format"
+).split()
+
+
 def _build_ffprobe_cmd(target: str, is_http: bool) -> list[str]:
     """Build ffprobe command for local files or HTTP(S) streams."""
-    cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format"]
+    cmd = list(_FFPROBE_BASE)
     if is_http:
         cmd.extend(["-user_agent", USER_AGENT])
     cmd.append(target)

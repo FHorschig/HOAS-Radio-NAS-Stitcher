@@ -1,5 +1,6 @@
 import asyncio
 from array import array
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -20,7 +21,9 @@ from app.engine_resolve import PlaybackPlanner
 from app.engine_state import ActivePlayback, EngineConfig, TrackPlan
 from app.engine_switch import (
     EOF_PREROLL_MS,
+    HTTP_INITIAL_READY_BYTES,
     HTTP_MIN_READY_BYTES,
+    LIVE_INITIAL_READY_BYTES,
     LIVE_MIN_READY_BYTES,
     eof_ready_for_switch,
     is_eof_ready,
@@ -198,14 +201,14 @@ async def test_h2_eof_fade_holds_full_gain_until_fade_window() -> None:
     t3 = array("h", mixer.next_tick(new_w))
     t4 = array("h", mixer.next_tick(new_w))
     assert t3[0] == SAMPLE_OLD and t3[-1] > SAMPLE_OLD
-    assert t4[0] > SAMPLE_OLD and t4[100] < SAMPLE_NEW and t4[-1] <= SAMPLE_NEW
+    assert SAMPLE_NEW == t4[-1] < t4[0]
     assert mixer.crossfade is None
     await asyncio.gather(mixer.clear(), new_w.stop())
 
 
 async def test_m1_5000ms_eof_fade_not_shortened() -> None:
     """Verify 5000 ms file EOF crossfade keeps full 220500-frame duration."""
-    assert FILE_MAX_BUFFER_BYTES >= CHUNK_BYTES * 70
+    assert FILE_MAX_BUFFER_BYTES >= CHUNK_BYTES * 90
     mixer = PcmMixer()
     old_w = await _eof_worker([_pcm(SAMPLE_OLD)] * (FIVE_SEC_CHUNKS + 2))
     new_w = await _eof_worker([_pcm(SAMPLE_NEW)] * 4)
@@ -219,8 +222,22 @@ async def test_m1_5000ms_eof_fade_not_shortened() -> None:
     await asyncio.gather(mixer.clear(), new_w.stop())
 
 
+async def _assert_http_rebuffer_hysteresis(
+    proc: FakeProcess, worker: InputWorker
+) -> None:
+    """Drain initial HTTP audio, trigger underrun, then assert 5-chunk ready."""
+    assert worker.pop_tick() and worker.pop_tick()
+    assert worker.pop_tick() == b"" and worker.status.buffering
+    await _push_and_wait(proc, worker, _pcm(SAMPLE_NEW) * 2, CHUNK_BYTES * 2)
+    assert not worker.ready_for_tick()
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_NEW) * 3, HTTP_MIN_READY_BYTES
+    )
+    assert worker.ready_for_tick()
+
+
 async def test_m5_http_min_ready_bytes_and_short_eof_clip() -> None:
-    """HTTP workers wait for min_ready_bytes; short EOF clips ready fast."""
+    """HTTP workers use 2-chunk initial threshold, 5-chunk rebuffer."""
     plan = TrackPlan(
         make_source("pod", "podcast"), "https://x/ep.mp3", True, "e"
     )
@@ -231,12 +248,13 @@ async def test_m5_http_min_ready_bytes_and_short_eof_clip() -> None:
 
     http_w = await spawn_worker(_factory, plan, lambda: 100.0)
     assert http_w.status.min_ready_bytes == HTTP_MIN_READY_BYTES
-    http_proc.push_pcm(_pcm(SAMPLE_NEW) * 2)
-    await _wait_buffered(http_w, CHUNK_BYTES * 2)
+    await _push_and_wait(http_proc, http_w, _pcm(SAMPLE_NEW), CHUNK_BYTES)
     assert not http_w.ready_for_tick()
-    http_proc.push_pcm(_pcm(SAMPLE_NEW) * 3)
-    await _wait_buffered(http_w, HTTP_MIN_READY_BYTES)
+    await _push_and_wait(
+        http_proc, http_w, _pcm(SAMPLE_NEW), HTTP_INITIAL_READY_BYTES
+    )
     assert http_w.ready_for_tick()
+    await _assert_http_rebuffer_hysteresis(http_proc, http_w)
     short_w = InputWorker(
         FakeProcess(chunks=[_pcm(SAMPLE_NEW)]),
         is_live=False,
@@ -286,27 +304,52 @@ async def _push_and_wait(
     await _wait_buffered(worker, target)
 
 
-async def test_live_radio_prebuffer_and_hls_burst_capacity() -> None:
-    """Live radio uses 1.0 s pre-buffer and holds 8 s HLS bursts uncut."""
-    plan = TrackPlan(
-        make_source("ts", "radio"), "https://x/master.m3u8", True, "TS"
-    )
-    proc = FakeProcess(stall=True)
+def _const_factory(
+    proc: FakeProcess,
+) -> Callable[[list[str], bool], Awaitable[FakeProcess]]:
+    """Build subprocess factory returning a fixed FakeProcess."""
 
-    async def _factory(_cmd: list[str], _stdin: bool) -> FakeProcess:
+    async def _spawn(_cmd: list[str], _stdin: bool) -> FakeProcess:
         return proc
 
-    worker = await spawn_worker(_factory, plan, lambda: 100.0)
-    assert worker.status.min_ready_bytes == LIVE_MIN_READY_BYTES
-    assert LIVE_MAX_BUFFER_BYTES >= CHUNK_BYTES * 100
+    return _spawn
+
+
+async def test_live_radio_prebuffer_and_hls_burst_capacity() -> None:
+    """Live radio starts at 300 ms, holds 8 s HLS bursts, rebuffers 1.0 s."""
+    proc = FakeProcess(stall=True)
+    worker = await spawn_worker(
+        _const_factory(proc),
+        TrackPlan(
+            make_source("ts", "radio"), "https://x/master.m3u8", True, "TS"
+        ),
+        lambda: 100.0,
+    )
+    assert (
+        worker.status.min_ready_bytes == LIVE_MIN_READY_BYTES
+        and LIVE_MAX_BUFFER_BYTES >= CHUNK_BYTES * 100
+    )
+    await _push_and_wait(proc, worker, _pcm(SAMPLE_NEW) * 2, CHUNK_BYTES * 2)
+    assert not worker.ready_for_tick()
+    await _push_and_wait(
+        proc, worker, _pcm(SAMPLE_NEW), LIVE_INITIAL_READY_BYTES
+    )
+    assert worker.ready_for_tick()
     hls_burst = CHUNK_BYTES * 80
-    await _push_and_wait(proc, worker, _pcm(SAMPLE_NEW, hls_burst), hls_burst)
-    assert worker.ready_for_tick() and worker.buffered_bytes == hls_burst
+    await _push_and_wait(
+        proc,
+        worker,
+        _pcm(SAMPLE_NEW, hls_burst - LIVE_INITIAL_READY_BYTES),
+        hls_burst,
+    )
+    assert worker.buffered_bytes == hls_burst
     await _push_and_wait(
         proc, worker, _pcm(SAMPLE_OLD, CHUNK_BYTES * 60), LIVE_MAX_BUFFER_BYTES
     )
-    assert worker.buffered_bytes == LIVE_MAX_BUFFER_BYTES
-    assert worker.buffered_bytes % FRAME_BYTES == 0
+    assert (
+        worker.buffered_bytes == LIVE_MAX_BUFFER_BYTES
+        and worker.buffered_bytes % FRAME_BYTES == 0
+    )
     await worker.stop()
 
 

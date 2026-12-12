@@ -61,7 +61,13 @@ class HistoryRecorder:
         active.trackers.last_radio_flush = self._mono()
 
     async def _probe_duration(self, active: ActivePlayback) -> None:
-        """Probe missing file/podcast duration asynchronously."""
+        """Probe missing duration once active decoder produced initial PCM."""
+        await active.worker.wait_ready()
+        if active.worker.has_pcm:
+            await self._store_probed_duration(active)
+
+    async def _store_probed_duration(self, active: ActivePlayback) -> None:
+        """Execute duration probe and record result if still missing."""
         try:
             dur = await self._run_probe(active)
             if dur is not None and active.trackers.duration_sec is None:

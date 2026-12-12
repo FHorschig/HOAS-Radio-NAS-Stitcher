@@ -1,4 +1,5 @@
 import asyncio
+import math
 
 from app.engine_proc import InputWorker
 from app.engine_state import CrossfadeState
@@ -38,8 +39,10 @@ class PcmMixer:
         preserve_eof_tail: bool = False,
     ) -> None:
         """Hold outgoing worker until incoming is ready, then crossfade."""
-        if outgoing.is_drained or (
-            self.crossfade is not None and not outgoing.has_pcm
+        if (
+            outgoing.is_drained
+            or not outgoing.has_pcm
+            or not outgoing.ready_for_tick()
         ):
             self.retire_worker(outgoing)
             return
@@ -127,13 +130,13 @@ class PcmMixer:
         current: InputWorker,
     ) -> bytes:
         """Start blending outgoing into ready incoming worker."""
-        fade.started = True
-        if fade.outgoing.eof:
-            avail_frames = fade.outgoing.buffered_bytes // FRAME_BYTES
-            fade.total_frames = min(fade.total_frames, avail_frames)
-        if fade.total_frames <= 0:
+        if not fade.outgoing.ready_for_tick() or fade.total_frames <= 0:
             self._finish_crossfade()
             return _read_worker_chunk(current)
+        fade.started = True
+        if fade.outgoing.eof:
+            avail = fade.outgoing.buffered_bytes // FRAME_BYTES
+            fade.total_frames = min(fade.total_frames, avail)
         return self._mix_crossfade(fade, current)
 
     def _mix_crossfade(
@@ -174,10 +177,11 @@ def _waiting_for_fade_window(fade: CrossfadeState) -> bool:
 
 
 def _outgoing_gain(fade: CrossfadeState) -> float:
-    """Return current linear gain (0.0..1.0) of outgoing worker."""
+    """Return current equal-power gain (0.0..1.0) of outgoing worker."""
     if not fade.started or fade.total_frames <= 0:
         return 1.0
-    return max(0.0, 1.0 - fade.offset_frames / fade.total_frames)
+    ratio = min(1.0, max(0.0, fade.offset_frames / fade.total_frames))
+    return math.cos(ratio * math.pi / 2.0)
 
 
 def _read_worker_chunk(worker: InputWorker | None) -> bytes:

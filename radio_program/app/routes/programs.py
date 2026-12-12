@@ -58,9 +58,10 @@ async def delete_program(program_id: str, svc: ServicesDep) -> ActionOkResponse:
 
 @router.post("/{program_id}/activate", response_model=ProgramDetail)
 async def activate_program(program_id: str, svc: ServicesDep) -> ProgramDetail:
-    """Set active program and crossfade live stream if active."""
+    """Set active program, update live stream if running, and pre-warm."""
     program = await svc.db.run(svc.db.set_active_program_id, program_id)
     await svc.engine.on_program_changed()
+    await svc.engine.prewarm()
     return program
 
 

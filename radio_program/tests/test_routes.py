@@ -13,6 +13,7 @@ from app.cast import CastManager
 from app.config import AppConfig
 from app.db import Database
 from app.engine import EngineDeps, EngineOptions, StreamEngine
+from app.engine_state import EngineConfig, PrewarmConfig
 from app.errors import ApiError
 from app.main import create_ingress_app, create_stream_app
 from app.models_api import CastDevice, FadeSettingsPayload
@@ -109,6 +110,10 @@ def _build_test_services(
         return FakeProcess(stall=True, is_encoder=need_stdin)
 
     resolver = SourceResolver(media, BERLIN_TZ, client, probe_fn=fake_probe)
+    opts = EngineOptions(
+        config=EngineConfig(prewarm=PrewarmConfig(ready_wait_sec=0.02)),
+        subprocess_factory=fake_spawn,
+    )
     engine = StreamEngine(
         EngineDeps(
             db,
@@ -116,7 +121,7 @@ def _build_test_services(
             BERLIN_TZ,
             cfg.timezone,
             cfg.stream_url,
-            EngineOptions(subprocess_factory=fake_spawn),
+            opts,
         )
     )
     backend = _StubCastBackend()
@@ -406,7 +411,10 @@ async def _ingress_ctx(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
         ) as client:
-            yield svc, client
+            try:
+                yield svc, client
+            finally:
+                await svc.engine.shutdown()
 
 
 def _spy_on_program_changed(

@@ -134,6 +134,43 @@ async function runR3L2() {
   return "ok";
 }
 
+async function runCastPrewarm() {
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    seen.push(url);
+    return {
+      ok: true,
+      json: async () => ({ backend: "ha", stream_url: "", devices: [] }),
+    };
+  };
+  const { buildPlaybackActions } = await import(
+    base + "app_playback_actions.js"
+  );
+  const state = { castOpen: false, castData: null };
+  const noop = () => {};
+  const acts = buildPlaybackActions({
+    state,
+    previewAudio: {},
+    runAction: async (fn) => fn(),
+    refreshStatus: async () => {},
+    render: { all: noop, header: noop, main: noop, cast: noop },
+  });
+  await acts.toggleCast();
+  await acts.refreshCastQuiet();
+  await acts.castStop("d1");
+  await acts.toggleCast();
+  const expected = [
+    "./api/cast/devices?prewarm=true",
+    "./api/cast/devices",
+    "./api/cast/stop",
+    "./api/cast/devices",
+  ];
+  if (JSON.stringify(seen) !== JSON.stringify(expected)) {
+    throw new Error("seen=" + JSON.stringify(seen));
+  }
+  return "ok";
+}
+
 const wrap = async (fn) => {
   try {
     return await fn();
@@ -141,7 +178,11 @@ const wrap = async (fn) => {
     return String(err?.stack || err);
   }
 };
-const out = { r3_h3: await wrap(runR3H3), r3_l2: await wrap(runR3L2) };
+const out = {
+  r3_h3: await wrap(runR3H3),
+  r3_l2: await wrap(runR3L2),
+  cast_prewarm: await wrap(runCastPrewarm),
+};
 console.log(JSON.stringify(out));
 """
 
@@ -169,6 +210,11 @@ def test_quick_add_content_slot_awaits_editor_load() -> None:
 def test_repeat_until_1440_round_trips_as_24_00() -> None:
     """Slot & radio-window editors preserve repeat_until_minute=1440 cleanly."""
     assert _run_node_suite()["r3_l2"] == "ok"
+
+
+def test_cast_popover_open_triggers_prewarm_only_on_open() -> None:
+    """Opening Cast popover sends ?prewarm=true; quiet poll/stop do not."""
+    assert _run_node_suite()["cast_prewarm"] == "ok"
 
 
 def test_web_import_summary_includes_content_counts() -> None:

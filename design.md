@@ -16,7 +16,7 @@ This add-on will:
 3. Stitch everything into **one continuous MP3 stream** (`http://<YOUR-HA-IP>:8000/stream.mp3`) — no Home Assistant automations needed.
 4. Provide a **German-by-default Web GUI (with DE/EN toggle)** right inside your Home Assistant sidebar (via HA Ingress) with a persistent header showing the active program, currently playing song/episode/station, **👍 / 👎 song voting**, contextual **Skip Slot** / **Skip Song** buttons, and a **Cast button** for any Google Cast speaker or Speaker Group on your network.
 5. Persist programs, sources, per-program play history, language preference, and **global song votes/hotness** in a local **SQLite database** (`/data/radio.db`).
-6. Stay **completely dormant** (0% streaming CPU/bandwidth) whenever nobody is listening, waking in ~2–4 seconds when a Cast device connects.
+6. Stay **completely dormant** (0% streaming CPU/bandwidth) whenever nobody is listening, waking in ~1–2 seconds cold (or near-instantly when UI-pre-warmed on Cast open or program activation).
 
 ### Out of Scope for v1
 - Voice commands ("Hey Google")
@@ -39,7 +39,7 @@ The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radi
 .github/workflows/
 └── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml              # HAOS add-on manifest (v0.6.5, Ingress + Port 8000 + /media + HA API)
+├── config.yaml              # HAOS add-on manifest (v0.6.6, Ingress + Port 8000 + /media + HA API)
 ├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
 ├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
 ├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
@@ -60,7 +60,7 @@ radio_program/
     ├── pcm.py               # Zero-copy ctypes bridge into radio_core PCM crossfade & ramp-down
     ├── sources.py           # URL/.m3u/.pls/RSS/NAS resolvers & duration probing
     ├── cast.py              # Cast adapter (HA Core API in HAOS; optional pychromecast on dev PC)
-    ├── engine.py            # Thin asyncio orchestrator (engine_controller, engine_mixer, engine_proc, engine_encoder, engine_switch)
+    ├── engine.py            # Thin asyncio orchestrator (engine_controller, engine_mixer, engine_proc, engine_encoder, engine_switch, engine_prewarm, engine_promote)
     ├── upcoming.py          # 30-entry projection, manual Queue Now catalog & mutations
     ├── podcast_cache.py     # Local podcast episode pre-caching & auto-delete sweep
     └── static/              # Vanilla ES modules (<=250 lines/file, dom.js textContent only, i18n_de/en, modals)
@@ -85,7 +85,7 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.6.5"
+version: "0.6.6"
 # image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -371,17 +371,17 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   ```text
   ffmpeg -nostdin -loglevel error -fflags +nobuffer \
     -f s16le -ar 44100 -ac 2 -i pipe:0 \
-    -c:a libmp3lame -b:a 128k -ar 44100 -ac 2 \
+    -c:a libmp3lame -b:a 160k -reservoir 0 -ar 44100 -ac 2 \
     -write_xing 0 -id3v2_version 0 -flush_packets 1 \
     -f mp3 pipe:1
   ```
 - Single monotonic clock (`next_tick += 0.1` via `time.monotonic()`; **clamp `next_tick = now` whenever `now - next_tick > 0.5`** to prevent burst catch-up) feeding `17,640 bytes` (`100 ms` of `s16le 44.1kHz stereo`) every tick.
-- **Fast Cast Startup Pipeline:**
-  - `POST ./api/cast/play` invokes `StreamEngine.prewarm()` (waking input worker + encoder before/alongside Cast receiver launch, armed with normal idle shutdown if no listener connects).
-  - HTTP decoders add `-fflags +nobuffer -probesize 131072 -analyzeduration 1000000` before `-i`.
-  - Cold-start NAS duration lookups use SQLite/memory cache (`get_cached`) on the hot path and run `ffprobe` asynchronously in background on `on_playback_started` when uncached.
-  - Pump holds leading silence during a brief startup grace (`startup_silence_grace_sec = 2.0`, capped at `watchdog_sec * 0.25`) until `worker.ready_for_tick()` is satisfied so Cast players don't buffer 1–2 s of silence while initial PCM accumulates.
-  - `OutputEncoder` retains a ~3 s (`48 KB`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), pausing/clearing pre-roll on rebuffering, song/slot/program switches, or error states.
+- **Fast Cast Startup & Parked Pre-Warm Pipeline (`engine_prewarm.py`, `engine_promote.py`):**
+  - **UI-triggered parked pre-warming (`prewarm_mode = True`):** Opening the Cast popover (`GET ./api/cast/devices?prewarm=true`), launching Cast (`POST ./api/cast/play`, awaiting `ready_wait_sec = 0.35 s` bounded readiness), or switching the active program (`POST ./api/programs/{id}/activate`) pre-warms `StreamEngine` with frozen playback clocks, no `history` writes, and non-popping `peek` on `manual_queue`. Podcasts park immediately with 0 PCM popped; local files fill the initial burst then park; live stations keep pre-roll warm. When a real listener connects to `/stream.mp3`, `promote_controller_from_prewarm()` re-validates schedule/manual state, promotes unchanged tracks instantaneously (or cuts cleanly if stale), and consumes manual queue entries once live.
+  - **Cold-start burst & event-driven pump (`PumpCoordinator`):** On cold start (or stale promotion), `pump_and_burst` immediately flushes up to `cold_start_burst_ticks = 15` surplus PCM chunks into the MP3 encoder while preserving `BURST_RESERVE_BYTES` (`0.5 s`) / `EOF_BURST_KEEP_BYTES` (`2.5 s`) floors, and `sleep_next_tick` wakes early on worker `ready_event` or controller state transitions.
+  - **Fast probing & deferred `ffprobe`:** Both HTTP and local/NAS decoders place `-fflags +nobuffer -probesize 131072 -analyzeduration 500000` before `-i` (mirrored on `ffprobe` subprocesses). Uncached NAS duration lookups run asynchronously only after `worker.wait_ready()` observes `worker.has_pcm`.
+  - Pump holds leading silence during startup grace (`startup_silence_grace_sec = 2.0`, capped at `watchdog_sec * 0.25`) until `worker.ready_for_tick()` is satisfied, keeps encoder pre-roll alive across active crossfades (`ready or in_fade`), and retires silent/unready outgoing workers without fading in against silence.
+  - `OutputEncoder` retains a ~3 s (`48 KB`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), clearing pre-roll on song/slot/program switches or error states.
 - Fan-out encoder stdout chunks using **`queue.put_nowait(chunk)`**: if a client's queue is full, drop its oldest queued chunk (`get_nowait()` then `put_nowait()`) so one slow client never stalls other listeners or the encoder.
 - Auto-restart output encoder on `BrokenPipeError`/`ConnectionResetError` if listeners remain connected.
 
@@ -396,19 +396,20 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
       -user_agent "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)" \
       -i <url> -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
     ```
-  - For **local files (`file`)**, omit all HTTP flags:
+  - For **local files (`file`)**, include fast-probe flags before `-i` and omit all HTTP flags:
     ```text
-    ffmpeg -nostdin -loglevel error -i <file_path> \
-      -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
+    ffmpeg -nostdin -loglevel error -fflags +nobuffer \
+      -probesize 131072 -analyzeduration 500000 \
+      -i <file_path> -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
     ```
   - Always set `stdin=DEVNULL`, drain `stderr` in a background task (keeping last ~20 lines for diagnostics), and terminate processes via `kill_proc` (`terminate()` → 2 s wait → `kill()` + `wait()`).
-  - **No-PCM startup/stall watchdog:** Because `-reconnect 1` keeps FFmpeg alive while retrying a dead endpoint, if an input worker produces **0 PCM bytes for 12 seconds** (either at startup or mid-stream), terminate it via `kill_proc` and treat it as a source failure so multi-source slot retry / `fallback_source_id` triggers promptly.
-  - **Per-worker PCM buffering & jitter hysteresis (`engine_proc.py`, `engine_switch.py`):**
-    - **Live radio (`radio`):** `LIVE_MIN_READY_BYTES = 1.0 s` (`10` ticks) initial/rebuffer cushion and `LIVE_MAX_BUFFER_BYTES = 12.0 s` (`120` ticks, ~2.0 MiB) cap so 4–10 s HLS segments (e.g., Tagesschau24) and Icecast bursts are preserved intact before trimming oldest whole 4-byte frames on overflow.
-    - **HTTP podcasts (`podcast`):** `HTTP_MIN_READY_BYTES = 0.5 s` (`5` ticks) cushion with OS pipe backpressure up to `FILE_MAX_BUFFER_BYTES = 7.0 s` (`70` ticks).
-    - **Local NAS files (`file`):** `0.1 s` (`1` tick) ready threshold with OS pipe backpressure up to `7.0 s`.
+  - **No-PCM startup/stall watchdog:** Because `-reconnect 1` keeps FFmpeg alive while retrying a dead endpoint, if an input worker produces **0 PCM bytes for 12 seconds** (either at startup or mid-stream, except non-live workers paused at backpressure `FILE_MAX_BUFFER_BYTES`), terminate it via `kill_proc` and treat it as a source failure so multi-source slot retry / `fallback_source_id` triggers promptly.
+  - **Two-stage per-worker PCM buffering & EOF pre-roll (`engine_proc.py`, `engine_switch.py`):**
+    - **Live radio (`radio`):** Fast `0.3 s` (`3` ticks) `LIVE_INITIAL_READY_BYTES` startup threshold, `1.0 s` (`10` ticks) rebuffer cushion (`LIVE_MIN_READY_BYTES`), and `12.0 s` (`LIVE_MAX_BUFFER_BYTES`) burst cap preserving intact HLS segments / Icecast bursts before trimming oldest whole 4-byte frames.
+    - **HTTP podcasts (`podcast`):** Fast `0.2 s` (`2` ticks) `HTTP_INITIAL_READY_BYTES` startup threshold, `0.5 s` (`5` ticks) rebuffer cushion (`HTTP_MIN_READY_BYTES`), and `9.0 s` (`90` ticks) `FILE_MAX_BUFFER_BYTES` OS pipe backpressure cap.
+    - **Local NAS files (`file`):** `0.1 s` (`1` tick) ready threshold with `9.0 s` OS pipe backpressure cap and `EOF_PREROLL_MS = 2500 ms` early EOF pre-spawn (including manual-queue EOF fade lead).
     - **No mid-stream zero-padding (`InputWorker.pop_tick`):** On a non-EOF underrun (`buffered_bytes < CHUNK_BYTES`), partial PCM bytes stay buffered untouched and HTTP/live workers re-enter `buffering = True` until `min_ready_bytes` is rebuilt (emitting clean silence rather than rapid partial-tick clicks; EOF tails still drain and pad normally).
-  - **Native Rust PCM crossfade & ramp-down (`radio_core/src/pcm.rs`, `app/pcm.py`):** Stereo `s16le` linear crossfading and 50 ms superseded-worker ramp-down are implemented in Rust (`crossfade_pcm_s16le` / `mix_ramp_down_s16le` UniFFI exports + zero-copy `extern "C"` symbols `radio_core_crossfade_pcm_s16le` / `radio_core_mix_ramp_down_s16le` called via `ctypes` from `app/pcm.py`, `< 1 ms` per 1.0 s crossfade).
+  - **Native Rust equal-power PCM crossfade & ramp-down (`radio_core/src/pcm.rs`, `app/pcm.py`):** Stereo `s16le` equal-power (`cos`/`sin`) crossfading (matching Android's `CrossfadeMath.kt`) and 50 ms superseded-worker ramp-down are implemented in Rust (`crossfade_pcm_s16le` / `mix_ramp_down_s16le` UniFFI exports + zero-copy `extern "C"` symbols `radio_core_crossfade_pcm_s16le` / `radio_core_mix_ramp_down_s16le` called via `ctypes` from `app/pcm.py`, `< 1 ms` per 1.0 s crossfade).
 
 - **Slot Window Matching & Precedence:**
   - For regular slots (`repeat_hourly = 0`): active on matching weekday when `start_minute <= current_minute_of_day < end_minute`.
@@ -460,7 +461,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `GET ./api/programs/{id}` | Program object + `slots: [{ id, name, enabled, selection_mode, start_minute, end_minute, repeat_hourly, repeat_until_minute, weekdays, end_on_episode_conclude, sort_order, source_ids }]` |
 | `PUT ./api/programs/{id}` | Updates program & slots atomically (preserves existing `slot.id`s; generates UUIDs only when `id` omitted; validates ≥1 unique `source_ids` per slot & `repeat_hourly` / `repeat_until_minute` constraints; reloads engine if active) |
 | `DELETE ./api/programs/{id}` | Delete program (`400 { code: "cannot_delete_last_program" }` if only 1 left; if deleting active, auto-switches to another program and notifies the engine to crossfade/reload immediately) |
-| `POST ./api/programs/{id}/activate` | Set active program (immediately crossfades live stream if active) |
+| `POST ./api/programs/{id}/activate` | Set active program (immediately crossfades live stream, cuts pre-warmed track, or pre-warms dormant engine) |
 | `GET ./api/sources` | `{ sources: [...] }` (response schema allows `url: ""` for unconfigured seeded presets) |
 | `POST ./api/sources` / `PUT ./api/sources/{id}` | Create / update source (`radio`, `file`, `podcast`; validates `http(s)://` URL for `radio`/`podcast`) |
 | `DELETE ./api/sources/{id}` | Delete source (`400 { code: "source_in_use" }` if referenced by `programs` or `program_slot_sources`) |
@@ -468,9 +469,9 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `GET ./api/media-folders` | `{ folders: string[] }` — subdirectories relative to `$MEDIA_DIR` (starting with `""` for root, max depth 3, skipping hidden dirs) |
 | `POST ./api/votes` | Body `{ program_id?, file_path, source_id?, vote: -1\|0\|1 }` — records global music vote/hotness (`+1` stacks hotness up to `4.0`; `-1` marks disliked without skipping; `0` clears) and returns `{ program_id?, file_path, vote, like_count, hotness, effective_weight }` |
 | `GET ./api/programs/{id}/history` | Recent radio timeframes, top music play counts, and played podcast episodes |
-| `GET ./api/cast/devices` | `{ backend: "ha" \| "pychromecast" \| "unavailable", stream_url, devices: [{ device_id, name, state, is_casting_us }] }` |
+| `GET ./api/cast/devices` | `{ backend: "ha" \| "pychromecast" \| "unavailable", stream_url, devices: [{ device_id, name, state, is_casting_us }] }` (`?prewarm=true` warms engine on Cast popover open) |
 | `POST ./api/cast/discover` | Trigger fresh discovery (for `pychromecast` backend) |
-| `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — `play` pre-warms `StreamEngine` and starts Cast playback on selected receiver; `stop` stops Cast receiver |
+| `POST ./api/cast/play` / `POST ./api/cast/stop` | Body `{ device_id }` — `play` pre-warms `StreamEngine` with a `0.35 s` bounded readiness wait and starts Cast playback on selected receiver; `stop` stops Cast receiver |
 | `GET`/`HEAD ./stream.mp3` | In-browser preview stream over Ingress |
 | `GET`/`PUT ./api/podcast-cache/settings` | `{ auto_delete_played_episodes: bool }` — toggle automatic deletion of cached podcast files once an episode reaches the played threshold (enabling immediately sweeps already-played cached episodes) |
 | `GET ./api/podcast-cache/episodes` | `{ episodes: [...], total_bytes, auto_delete_played_episodes }` — list downloaded cached podcast episodes |

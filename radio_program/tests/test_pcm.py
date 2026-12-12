@@ -26,6 +26,7 @@ PAD_TARGET = 16
 SAMPLE_HIGH = 1000
 SAMPLE_LOW = 0
 SAMPLE_MID = 500
+SAMPLE_EQ_MID = 707
 OUT_OF_RANGE_POS = 50000
 OUT_OF_RANGE_NEG = -50000
 SAMPLE_OLD = 1000
@@ -61,14 +62,14 @@ def test_clamp_s16_bounds() -> None:
     assert clamp_s16(SAMPLE_MID) == SAMPLE_MID
 
 
-def test_crossfade_chunks_linear_blend_and_clamping() -> None:
-    """Verify s16le stereo crossfade blends smoothly and clamps cleanly."""
+def test_crossfade_chunks_equal_power_blend_and_clamping() -> None:
+    """Verify s16le stereo crossfade blends equal-power and clamps."""
     old_pcm = array("h", [SAMPLE_HIGH, SAMPLE_HIGH] * 4).tobytes()
     new_pcm = array("h", [SAMPLE_LOW, SAMPLE_LOW] * 4).tobytes()
     mixed = crossfade_chunks(old_pcm, new_pcm, CrossfadeSlice(4, 0))
     samples = array("h", mixed)
     assert samples[0] == SAMPLE_HIGH
-    assert samples[4] == SAMPLE_MID
+    assert samples[4] == SAMPLE_EQ_MID
     assert samples[6] < SAMPLE_MID
     cut = crossfade_chunks(old_pcm, new_pcm, CrossfadeSlice(0, 0))
     assert array("h", cut)[0] == SAMPLE_LOW
@@ -175,6 +176,7 @@ async def test_mixer_clamps_eof_tail_and_preserves_rapid_switch() -> None:
         chunks=[_solid_pcm(SAMPLE_OLD, CHUNK_BYTES)], exit_code=0
     )
     old_w = InputWorker(old_p, is_live=False)
+    await _wait_buffered(old_w, CHUNK_BYTES)
     mid_w, new_w = await _spawn_worker(None), await _spawn_worker(None)
     mixer.begin_crossfade(old_w, 500)
     mixer.begin_crossfade(mid_w, 500)

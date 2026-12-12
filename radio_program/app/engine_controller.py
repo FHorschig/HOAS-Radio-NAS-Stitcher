@@ -3,6 +3,12 @@ import sqlite3
 
 from app import engine_actions, engine_switch
 from app.engine_actions import ClockPair, ControllerDeps
+from app.engine_promote import (
+    enter_silent_error,
+    promote_controller_from_prewarm,
+    record_stop_history,
+    sync_live_state_and_history,
+)
 from app.engine_resolve import PlanOutcome, PlaybackPlanner
 from app.engine_state import ActivePlayback, TrackPlan, TransitionMode
 from app.engine_transitions import (
@@ -26,6 +32,16 @@ class PlaybackController:
         self.runtime = EngineRuntime()
         self.active: ActivePlayback | None = None
         self.state: StreamState = "dormant"
+
+    @property
+    def prewarm_mode(self) -> bool:
+        """Return True when controller holds a parked pre-warm track."""
+        return self.runtime.prewarm_mode
+
+    @prewarm_mode.setter
+    def prewarm_mode(self, value: bool) -> None:
+        """Set parked pre-warm mode flag on shared EngineRuntime."""
+        self.runtime.prewarm_mode = value
 
     @property
     def planner(self) -> PlaybackPlanner:
@@ -52,11 +68,7 @@ class PlaybackController:
         self, program: ProgramDetail, active: ActivePlayback, mono: float
     ) -> None:
         """Check PCM readiness, history ticks, worker health, and schedule."""
-        if active.worker.ready_for_tick() and self.state != "playing":
-            self.state = "playing"
-            if not active.plan.details.on_fallback:
-                self.runtime.clear_error()
-        await self._deps.history.on_tick(active)
+        await sync_live_state_and_history(self, self._deps, active)
         if not await self._check_worker_health(program, active):
             await self._check_schedule(program, active, mono)
 
@@ -85,7 +97,9 @@ class PlaybackController:
             self._deps, self.runtime, program, active, now
         ):
             self.runtime.failed_sources.clear()
-            await self.switch_to_planned(program, crossfade=True)
+            await self.switch_to_planned(
+                program, crossfade=not self.prewarm_mode
+            )
         elif should_retry_recovery(active, self.runtime, mono):
             await self._retry_recovery(program, mono)
 
@@ -93,7 +107,7 @@ class PlaybackController:
         self, program: ProgramDetail, mono: float
     ) -> None:
         """Probe primary source; only switch if it actually became playable."""
-        out = await engine_switch.probe_recovery(
+        out = await engine_actions.probe_recovery(
             self._deps, self.runtime, program, mono
         )
         if out is not None:
@@ -107,7 +121,7 @@ class PlaybackController:
             await self._handle_failure(program, active, "decode_failed")
             return
         self.runtime.nas_errors = 0
-        await self._deps.history.on_playback_ended(active, clean_eof=True)
+        await record_stop_history(self, self._deps, active, clean_eof=True)
         out, mode = await engine_switch.resolve_eof_next(
             self._deps, self.runtime, program, active
         )
@@ -130,7 +144,7 @@ class PlaybackController:
     ) -> None:
         """Resolve next TrackPlan (manual queue first, then planner)."""
         out = await engine_switch.resolve_planned_next(
-            self._deps, self.runtime, program
+            self._deps, self.runtime, program, peek_manual=self.prewarm_mode
         )
         mode = TransitionMode(crossfade, preserve_eof_tail)
         await self._apply_outcome(program, out, mode)
@@ -148,36 +162,13 @@ class PlaybackController:
             self._deps.cfg.retries.status_note_ttl_sec,
         )
         if outcome.plan is None:
-            await self._enter_silent_error(mono, mode.preserve_eof_tail)
+            await enter_silent_error(
+                self, self._deps, mono, mode.preserve_eof_tail
+            )
             return
         await self._start_plan(program, outcome.plan, mode)
         if outcome.plan.details.on_fallback:
             schedule_next_retry(self.runtime, self.active, mono, self._deps.cfg)
-
-    def _detach_eof_tail(self, preserve_eof_tail: bool) -> bool:
-        """Hand undrained clean-EOF worker to mixer before silent error."""
-        if (
-            not preserve_eof_tail
-            or self.active is None
-            or self.active.worker.is_drained
-        ):
-            return False
-        old, self.active = self.active, None
-        self._deps.mixer.begin_crossfade(old.worker, 0, preserve_eof_tail=True)
-        return True
-
-    async def _enter_silent_error(
-        self, mono: float, preserve_eof_tail: bool = False
-    ) -> None:
-        """Drain clean-EOF tail if present, set error state, arm retry."""
-        if (
-            not self._detach_eof_tail(preserve_eof_tail)
-            and self.active is not None
-        ):
-            await self.teardown(clean_eof=False)
-        self.state = "error"
-        self.runtime.failed_sources.clear()
-        schedule_next_retry(self.runtime, None, mono, self._deps.cfg)
 
     async def _start_plan(
         self, program: ProgramDetail, plan: TrackPlan, mode: TransitionMode
@@ -199,20 +190,25 @@ class PlaybackController:
         """Swap active worker, hand off old worker, and record history."""
         old, self.active = self.active, new_active
         engine_switch.handoff_worker(old, self._deps.mixer, fade_ms, mode)
-        await engine_switch.record_transition_history(
-            self._deps.history, old, new_active
-        )
+        if not self.prewarm_mode:
+            await engine_switch.record_transition_history(
+                self._deps.history, old, new_active
+            )
 
     async def _stop_old_playback(
         self, old: ActivePlayback, clean_eof: bool
     ) -> None:
         """Finalize play history and always stop the old worker."""
         try:
-            await self._deps.history.on_playback_ended(old, clean_eof=clean_eof)
+            await record_stop_history(self, self._deps, old, clean_eof)
         except sqlite3.Error as exc:
             LOGGER.warning("Playback end history error: %s", exc)
         finally:
             await old.worker.stop()
+
+    async def promote_from_prewarm(self) -> bool:
+        """Exit prewarm mode cleanly; return True if worker was replaced."""
+        return await promote_controller_from_prewarm(self, self._deps)
 
     async def teardown(self, clean_eof: bool) -> None:
         """Stop active worker and finalize its play history."""

@@ -1,12 +1,12 @@
 import asyncio
-import logging
-import sqlite3
 from collections.abc import AsyncIterator
 from datetime import datetime
 
 from app.engine_encoder import OutputEncoder
 from app.engine_mixer import PcmMixer
-from app.engine_state import EngineConfig, EngineDeps, EngineOptions
+from app.engine_prewarm import PumpContext, PumpCoordinator
+from app.engine_promote import teardown_engine_locked
+from app.engine_state import EngineDeps, EngineOptions
 from app.engine_status import (
     LiveStatusInput,
     active_podcast_key_for,
@@ -17,7 +17,10 @@ from app.engine_wiring import (
     build_controller,
     build_upcoming,
     ensure_bg_task,
-    prepare_pump_tick,
+    run_ctrl_step,
+    run_pump_tick,
+    sleep_next_tick,
+    switch_program_change,
 )
 from app.models_api import StatusResponse
 from app.models_cache import PodcastCacheKey
@@ -25,7 +28,6 @@ from app.proc_utils import cancel_task
 from app.vote_bridge import TrackVote
 
 __all__ = ["EngineDeps", "EngineOptions", "StreamEngine"]
-LOGGER = logging.getLogger(__name__)
 
 
 class StreamEngine:
@@ -34,11 +36,17 @@ class StreamEngine:
     def __init__(self, deps: EngineDeps) -> None:
         """Initialize dormant engine without spawning any subprocesses."""
         self._deps = deps
-        deps.resolver.metadata.attach_store(deps.db.metadata)
         self._encoder = OutputEncoder(deps.options.subprocess_factory)
         self._mixer = PcmMixer()
         self._ctrl = build_controller(deps, self._mixer, self._now)
         self._tasks = EngineTasks()
+        self._pctx = PumpContext(
+            self._ctrl,
+            self._mixer,
+            self._encoder,
+            PumpCoordinator(),
+            deps.options.config,
+        )
         self.upcoming = build_upcoming(
             deps,
             self._ctrl,
@@ -53,6 +61,11 @@ class StreamEngine:
             return self._deps.options.now_fn()
         return datetime.now(self._deps.local_tz)
 
+    @property
+    def cast_prewarm_wait_sec(self) -> float:
+        """Return bounded wait budget for Cast pre-warm buffer readiness."""
+        return self._deps.options.config.prewarm.ready_wait_sec
+
     async def subscribe(self) -> AsyncIterator[bytes]:
         """Yield continuous MP3 bytes managing 0<->1 listener lifecycle."""
         queue = await self._acquire_client()
@@ -62,10 +75,12 @@ class StreamEngine:
         finally:
             self._release_client(queue)
 
-    async def prewarm(self) -> None:
-        """Wake input worker and encoder ahead of Cast connection."""
-        await self._on_listener_added()
+    async def prewarm(self, wait_ready_sec: float = 0.0) -> None:
+        """Wake input worker and encoder ahead of Cast or UI playback."""
+        await self._on_listener_added(prewarm=True)
         self._arm_idle_if_empty()
+        if wait_ready_sec > 0.0:
+            await self._pctx.coord.wait_ready(wait_ready_sec)
 
     def _arm_idle_if_empty(self) -> None:
         """Arm idle shutdown timer when no HTTP listener is attached."""
@@ -73,9 +88,14 @@ class StreamEngine:
             self._tasks.idle = asyncio.create_task(self._idle_shutdown())
 
     async def _acquire_client(self) -> asyncio.Queue[bytes]:
-        """Register listener queue and start engine on 0 -> 1 transition."""
+        """Promote parked prewarm, register listener queue, start engine."""
+        try:
+            await self._on_listener_added(prewarm=False)
+        except BaseException:
+            self._arm_idle_if_empty()
+            raise
         queue = self._encoder.register_client()
-        await self._on_listener_added()
+        self._pctx.coord.wake()
         return queue
 
     def _release_client(self, queue: asyncio.Queue[bytes]) -> None:
@@ -83,13 +103,31 @@ class StreamEngine:
         self._encoder.unregister_client(queue)
         self._arm_idle_if_empty()
 
-    async def _on_listener_added(self) -> None:
-        """Cancel idle shutdown and start the PCM pump on 0 -> 1 listeners."""
+    async def _on_listener_added(self, prewarm: bool = False) -> None:
+        """Cancel idle shutdown and start or promote pump under lock."""
         if self._tasks.idle is not None:
             self._tasks.idle.cancel()
             self._tasks.idle = None
         async with self._tasks.lock:
-            await self._ensure_pump_started()
+            await self._enter_streaming_locked(prewarm)
+
+    async def _enter_streaming_locked(self, prewarm: bool) -> None:
+        """Enter parked prewarm or promote parked engine to live playback."""
+        if prewarm and self._encoder.listener_count > 0:
+            return
+        if prewarm and self._ctrl.state == "dormant":
+            self._ctrl.prewarm_mode = True
+        elif not prewarm and self._ctrl.prewarm_mode:
+            await self._promote_prewarm_locked()
+        await self._ensure_pump_started()
+
+    async def _promote_prewarm_locked(self) -> None:
+        """Promote parked track, clearing stale pre-roll if switched."""
+        if await self._ctrl.promote_from_prewarm():
+            self._encoder.clear_preroll()
+            self._pctx.coord.reset_for_start(
+                self._deps.options.config.prewarm.cold_start_burst_ticks
+            )
 
     async def _ensure_pump_started(self) -> None:
         """Start MP3 encoder, controller loop, and lock-free PCM pump."""
@@ -102,6 +140,9 @@ class StreamEngine:
         )
         if c_new or p_new:
             self._ctrl.state = "starting"
+            self._pctx.coord.reset_for_start(
+                self._deps.options.config.prewarm.cold_start_burst_ticks
+            )
 
     async def _idle_shutdown(self) -> None:
         """Wait idle_shutdown_sec and stop all FFmpeg processes if still 0."""
@@ -122,14 +163,7 @@ class StreamEngine:
         async with self._tasks.lock:
             if require_idle and self._encoder.listener_count:
                 return
-            await self._teardown_locked()
-
-    async def _teardown_locked(self) -> None:
-        """Stop controller, mixer, and encoder under engine lock."""
-        await self._ctrl.teardown(clean_eof=False)
-        await self._mixer.clear()
-        await self._encoder.stop()
-        self._ctrl.state = "dormant"
+            await teardown_engine_locked(self._pctx)
 
     async def shutdown(self) -> None:
         """Cleanly shut down idle timer, workers, encoder, and flush history."""
@@ -139,50 +173,22 @@ class StreamEngine:
 
     async def _ctrl_loop(self) -> None:
         """Periodically evaluate playback health, history, and schedule."""
-        next_tick = self._deps.options.mono_fn()
+        mono = self._deps.options.mono_fn
+        next_tick = mono()
         while True:
-            await self._run_ctrl_step()
-            next_tick = await self._sleep_next_tick(next_tick)
-
-    async def _run_ctrl_step(self) -> None:
-        """Execute one controller step, logging transient SQLite errors."""
-        try:
-            async with self._tasks.lock:
-                await self._ctrl.step()
-        except sqlite3.Error as exc:
-            LOGGER.warning("Controller step SQLite error: %s", exc)
+            await run_ctrl_step(self._pctx, self._tasks.lock)
+            next_tick = await sleep_next_tick(self._pctx, mono, next_tick)
 
     async def _pump_loop(self) -> None:
-        """Master lock-free 100 ms PCM clock with >0.5 s drift clamp."""
-        cfg = self._deps.options.config
-        started_at = self._deps.options.mono_fn()
-        next_tick = started_at
+        """Master 100 ms PCM clock with event wakeup and cold-start burst."""
+        mono = self._deps.options.mono_fn
+        started_at = next_tick = mono()
         while True:
-            await self._write_pump_tick(started_at, cfg)
-            next_tick = await self._sleep_next_tick(next_tick)
-
-    async def _write_pump_tick(
-        self, started_at: float, cfg: EngineConfig
-    ) -> None:
-        """Mix one PCM chunk or hold silence during cold-start grace."""
-        elapsed = self._deps.options.mono_fn() - started_at
-        hold, worker = prepare_pump_tick(
-            self._ctrl, self._mixer, self._encoder, elapsed, cfg
-        )
-        if not hold:
-            await self._encoder.write_pcm(self._mixer.next_tick(worker))
-
-    async def _sleep_next_tick(self, next_tick: float) -> float:
-        """Advance monotonic clock by tick_sec, clamping drift > 0.5 s."""
-        cfg = self._deps.options.config
-        next_tick += cfg.tick_sec
-        now = self._deps.options.mono_fn()
-        if now - next_tick > cfg.drift_clamp_sec:
-            return now
-        delay = next_tick - now
-        if delay > 0:
-            await asyncio.sleep(delay)
-        return next_tick
+            if await run_pump_tick(self._pctx, mono() - started_at):
+                next_tick = mono()
+            next_tick = await sleep_next_tick(
+                self._pctx, mono, next_tick, wait_ctrl=True
+            )
 
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""
@@ -197,13 +203,15 @@ class StreamEngine:
             self._encoder.clear_preroll()
 
     async def on_program_changed(self) -> None:
-        """Immediately crossfade live stream when active program changes."""
+        """Immediately crossfade or switch prewarmed stream on program swap."""
         async with self._tasks.lock:
             self._ctrl.runtime.reset_for_program_switch()
             self._ctrl.planner.picker.clear_all_slot_choices()
-            if self._encoder.listener_count and self._ctrl.state != "dormant":
-                prog = await self._deps.db.run(self._deps.db.get_active_program)
-                await self._ctrl.switch_to_planned(prog, crossfade=True)
+            await switch_program_change(
+                self._pctx,
+                self._deps.db,
+                bool(self._encoder.listener_count),
+            )
             self._encoder.clear_preroll()
 
     async def forget_program(self, program_id: str) -> None:
@@ -230,10 +238,11 @@ class StreamEngine:
 
     async def get_status(self) -> StatusResponse:
         """Return complete live StatusResponse for GET /api/status."""
+        active = None if self._ctrl.prewarm_mode else self._ctrl.active
         snap = LiveStatusInput(
             self._ctrl.state,
             self._encoder.listener_count,
-            self._ctrl.active,
+            active,
             self._ctrl.runtime.feedback,
             self._now(),
         )

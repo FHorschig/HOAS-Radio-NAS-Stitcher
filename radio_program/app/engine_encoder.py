@@ -140,6 +140,11 @@ class OutputEncoder:
         """Return number of connected HTTP stream listeners."""
         return len(self._clients)
 
+    @property
+    def preroll_bytes(self) -> int:
+        """Return currently buffered MP3 pre-roll byte count."""
+        return len(self._preroll)
+
     def set_preroll_enabled(self, enabled: bool) -> None:
         """Enable or disable recording real-audio pre-roll chunks."""
         if not enabled and self._preroll_enabled:

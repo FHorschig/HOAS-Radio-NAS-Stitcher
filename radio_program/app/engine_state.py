@@ -30,6 +30,14 @@ class RetryConfig:
 
 
 @dataclass(frozen=True)
+class PrewarmConfig:
+    """Fast cold-start burst and pre-warm wait configuration."""
+
+    cold_start_burst_ticks: int = 15
+    ready_wait_sec: float = 0.35
+
+
+@dataclass(frozen=True)
 class EngineConfig:
     """Configurable timing constants for StreamEngine."""
 
@@ -39,6 +47,7 @@ class EngineConfig:
     drift_clamp_sec: float = 0.5
     startup_silence_grace_sec: float = 2.0
     retries: RetryConfig = RetryConfig()
+    prewarm: PrewarmConfig = PrewarmConfig()
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,7 @@ class TrackPlan:
     is_http: bool
     title: str
     details: TrackDetails = TrackDetails()
+    manual_entry_id: str | None = None
 
 
 @dataclass(frozen=True)

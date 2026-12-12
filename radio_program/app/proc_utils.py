@@ -8,6 +8,21 @@ LOGGER = logging.getLogger(__name__)
 USER_AGENT = "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)"
 DRAIN_CHUNK_BYTES = 65536
 KILL_WAIT_SEC = 2.0
+FAST_PROBE_ARGS = ("-fflags", "+nobuffer", "-probesize", "131072")
+PCM_OUT_ARGS = (
+    "-vn",
+    "-sn",
+    "-dn",
+    "-map",
+    "0:a:0?",
+    "-f",
+    "s16le",
+    "-ar",
+    "44100",
+    "-ac",
+    "2",
+    "pipe:1",
+)
 
 
 class AsyncProcess(Protocol):
@@ -153,11 +168,13 @@ def build_output_cmd() -> list[str]:
         "-c:a",
         "libmp3lame",
         "-b:a",
-        "128k",
+        "160k",
         "-ar",
         "44100",
         "-ac",
         "2",
+        "-reservoir",
+        "0",
         "-write_xing",
         "0",
         "-id3v2_version",
@@ -178,10 +195,7 @@ def build_http_input_cmd(url: str, seek_sec: float = 0.0) -> list[str]:
         "-nostdin",
         "-loglevel",
         "error",
-        "-fflags",
-        "+nobuffer",
-        "-probesize",
-        "131072",
+        *FAST_PROBE_ARGS,
         "-analyzeduration",
         "1000000",
         "-rw_timeout",
@@ -199,18 +213,7 @@ def build_http_input_cmd(url: str, seek_sec: float = 0.0) -> list[str]:
         *seek_args,
         "-i",
         url,
-        "-vn",
-        "-sn",
-        "-dn",
-        "-map",
-        "0:a:0?",
-        "-f",
-        "s16le",
-        "-ar",
-        "44100",
-        "-ac",
-        "2",
-        "pipe:1",
+        *PCM_OUT_ARGS,
     ]
 
 
@@ -222,19 +225,11 @@ def build_file_input_cmd(file_path: str, seek_sec: float = 0.0) -> list[str]:
         "-nostdin",
         "-loglevel",
         "error",
+        *FAST_PROBE_ARGS,
+        "-analyzeduration",
+        "500000",
         *seek_args,
         "-i",
         file_path,
-        "-vn",
-        "-sn",
-        "-dn",
-        "-map",
-        "0:a:0?",
-        "-f",
-        "s16le",
-        "-ar",
-        "44100",
-        "-ac",
-        "2",
-        "pipe:1",
+        *PCM_OUT_ARGS,
     ]

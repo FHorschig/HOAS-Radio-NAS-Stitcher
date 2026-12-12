@@ -37,7 +37,7 @@ export function buildPlaybackActions(ctx) {
       state.castOpen = !state.castOpen;
       if (state.castOpen) {
         await runAction(async () => {
-          state.castData = await api.listCastDevices();
+          state.castData = await api.listCastDevices(true);
         });
       }
       render.header();

@@ -28,6 +28,7 @@ class EngineRuntime:
     nas_errors: int = 0
     next_retry_mono: float = 0.0
     feedback: RuntimeFeedback = field(default_factory=RuntimeFeedback)
+    prewarm_mode: bool = False
 
     def skipped_for(self, program_id: str) -> set[tuple[str, str]]:
         """Return mutable set of skipped/completed slot keys for program."""
