@@ -89,7 +89,7 @@ class PlaybackController:
     ) -> None:
         """Switch tracks if schedule window changed or fallback retry is due."""
         now = self._deps.clocks.now_fn()
-        if is_overrunning_podcast(
+        if not self.prewarm_mode and is_overrunning_podcast(
             active, now, mono, self._deps.cfg.retries.overrun_cap_sec
         ):
             return
@@ -111,7 +111,8 @@ class PlaybackController:
             self._deps, self.runtime, program, mono
         )
         if out is not None:
-            await self._apply_outcome(program, out, TransitionMode(True))
+            mode = TransitionMode(not self.prewarm_mode)
+            await self._apply_outcome(program, out, mode)
 
     async def _handle_eof(
         self, program: ProgramDetail, active: ActivePlayback
@@ -187,13 +188,23 @@ class PlaybackController:
     async def _activate_new_worker(
         self, new_active: ActivePlayback, fade_ms: int, mode: TransitionMode
     ) -> None:
-        """Swap active worker, hand off old worker, and record history."""
+        """Swap active worker, hand off old worker, and finish activation."""
         old, self.active = self.active, new_active
         engine_switch.handoff_worker(old, self._deps.mixer, fade_ms, mode)
-        if not self.prewarm_mode:
-            await engine_switch.record_transition_history(
-                self._deps.history, old, new_active
-            )
+        await self._finish_activation(old, new_active)
+
+    async def _finish_activation(
+        self, old: ActivePlayback | None, new_active: ActivePlayback
+    ) -> None:
+        """Reset error state, track prewarm deck gen, or record history."""
+        if self.state == "error":
+            self.state = "starting"
+        if self.prewarm_mode:
+            self.runtime.parked_deck_gen = self.runtime.deck_gen
+            return
+        await engine_switch.record_transition_history(
+            self._deps.history, old, new_active
+        )
 
     async def _stop_old_playback(
         self, old: ActivePlayback, clean_eof: bool
@@ -221,14 +232,16 @@ class PlaybackController:
 
     async def skip_slot(self) -> None:
         """Skip active slot and any overlapping lower-priority slots."""
+        active = None if self.prewarm_mode else self.active
         prog, out = await engine_actions.prepare_slot_skip(
-            self._deps, self.runtime, self.active
+            self._deps, self.runtime, active
         )
         await self._apply_outcome(prog, out, TransitionMode(True))
 
     async def skip_song(self) -> None:
         """Skip currently playing NAS song or manual item to next track."""
+        active = None if self.prewarm_mode else self.active
         prog, out = await engine_actions.prepare_song_skip(
-            self._deps, self.runtime, self.active
+            self._deps, self.runtime, active
         )
         await self._apply_outcome(prog, out, TransitionMode(True))

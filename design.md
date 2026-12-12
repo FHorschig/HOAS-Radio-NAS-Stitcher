@@ -85,8 +85,8 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.6.6"
-# image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
+version: "0.6.7"
+image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
 arch:
@@ -379,9 +379,9 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 - **Fast Cast Startup & Parked Pre-Warm Pipeline (`engine_prewarm.py`, `engine_promote.py`):**
   - **UI-triggered parked pre-warming (`prewarm_mode = True`):** Opening the Cast popover (`GET ./api/cast/devices?prewarm=true`), launching Cast (`POST ./api/cast/play`, awaiting `ready_wait_sec = 0.35 s` bounded readiness), or switching the active program (`POST ./api/programs/{id}/activate`) pre-warms `StreamEngine` with frozen playback clocks, no `history` writes, and non-popping `peek` on `manual_queue`. Podcasts park immediately with 0 PCM popped; local files fill the initial burst then park; live stations keep pre-roll warm. When a real listener connects to `/stream.mp3`, `promote_controller_from_prewarm()` re-validates schedule/manual state, promotes unchanged tracks instantaneously (or cuts cleanly if stale), and consumes manual queue entries once live.
   - **Cold-start burst & event-driven pump (`PumpCoordinator`):** On cold start (or stale promotion), `pump_and_burst` immediately flushes up to `cold_start_burst_ticks = 15` surplus PCM chunks into the MP3 encoder while preserving `BURST_RESERVE_BYTES` (`0.5 s`) / `EOF_BURST_KEEP_BYTES` (`2.5 s`) floors, and `sleep_next_tick` wakes early on worker `ready_event` or controller state transitions.
-  - **Fast probing & deferred `ffprobe`:** Both HTTP and local/NAS decoders place `-fflags +nobuffer -probesize 131072 -analyzeduration 500000` before `-i` (mirrored on `ffprobe` subprocesses). Uncached NAS duration lookups run asynchronously only after `worker.wait_ready()` observes `worker.has_pcm`.
+  - **Fast probing & deferred `ffprobe`:** HTTP decoders place `-fflags +nobuffer -probesize 131072 -analyzeduration 1000000` before `-i`; local files and `ffprobe` keep default probing (omitting `+nobuffer` and `-probesize 131072` so initial audio samples are never truncated and large cover art probes cleanly). Uncached NAS duration lookups run asynchronously only after `worker.wait_ready()` observes `worker.has_pcm`.
   - Pump holds leading silence during startup grace (`startup_silence_grace_sec = 2.0`, capped at `watchdog_sec * 0.25`) until `worker.ready_for_tick()` is satisfied, keeps encoder pre-roll alive across active crossfades (`ready or in_fade`), and retires silent/unready outgoing workers without fading in against silence.
-  - `OutputEncoder` retains a ~3 s (`48 KB`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), clearing pre-roll on song/slot/program switches or error states.
+  - `OutputEncoder` retains a ~2.5 s (`48 KB` at `160 kbps`) MPEG-frame-aligned pre-roll ring buffer and bursts it to newly connecting `/stream.mp3` listeners (`extract_mp3_preroll` synced on `0xFF 0xE0`), clearing pre-roll on song/slot/program switches or error states.
 - Fan-out encoder stdout chunks using **`queue.put_nowait(chunk)`**: if a client's queue is full, drop its oldest queued chunk (`get_nowait()` then `put_nowait()`) so one slow client never stalls other listeners or the encoder.
 - Auto-restart output encoder on `BrokenPipeError`/`ConnectionResetError` if listeners remain connected.
 
@@ -396,10 +396,9 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
       -user_agent "Mozilla/5.0 (compatible; RadioProgramStitcher/0.1)" \
       -i <url> -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
     ```
-  - For **local files (`file`)**, include fast-probe flags before `-i` and omit all HTTP flags:
+  - For **local files (`file`)**, use default probing before `-i` (omitting `+nobuffer` and all HTTP flags) so initial audio samples and large embedded artwork decode completely:
     ```text
-    ffmpeg -nostdin -loglevel error -fflags +nobuffer \
-      -probesize 131072 -analyzeduration 500000 \
+    ffmpeg -nostdin -loglevel error \
       -i <file_path> -vn -sn -dn -map 0:a:0? -f s16le -ar 44100 -ac 2 pipe:1
     ```
   - Always set `stdin=DEVNULL`, drain `stderr` in a background task (keeping last ~20 lines for diagnostics), and terminate processes via `kill_proc` (`terminate()` → 2 s wait → `kill()` + `wait()`).

@@ -66,7 +66,8 @@ def _init_worker_state(
         min_ready_bytes=rebuf_b,
         buffering=init_b > CHUNK_BYTES,
     )
-    return status, WorkerSync(space, asyncio.Event(), init_b)
+    started = init_b <= CHUNK_BYTES
+    return status, WorkerSync(space, asyncio.Event(), init_b, started)
 
 
 class InputWorker:

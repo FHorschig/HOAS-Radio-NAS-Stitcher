@@ -1,0 +1,14 @@
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.venv
+venv
+tests
+scripts
+radio_core/target
+radio_core_py
+*.db
+*.db-wal
+*.db-shm

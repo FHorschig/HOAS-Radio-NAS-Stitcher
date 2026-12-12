@@ -60,12 +60,9 @@ class UpcomingService:
             self._ctx.db, self._ctx.resolver, program.id, sources
         )
         paths = await self._gather_paths(program.id, inputs.files_by_src, limit)
-        (
-            durations,
-            probing,
-        ) = await self._ctx.resolver.metadata.resolve_durations(paths)
+        durs, prob = await self._ctx.resolver.metadata.resolve_durations(paths)
         return await self._project_response(
-            program, inputs, durations, (limit, probing)
+            program, inputs, durs, (limit, prob)
         )
 
     async def _gather_paths(
@@ -162,47 +159,52 @@ class UpcomingService:
             items=items,
         )
 
+    def _finish_deck_edit(self, ok: bool) -> None:
+        """Bump deck generation on success or raise 409 queue_item_changed."""
+        if not ok:
+            raise ApiError(409, "queue_item_changed")
+        self._ctx.runtime.bump_deck_gen()
+
     async def move_item(self, req: QueueMoveRequest) -> UpcomingResponse:
         """Move one queued NAS item inside active program's shuffled deck."""
-        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        prog = await self._ctx.db.run(self._ctx.db.get_active_program)
         files = await require_file_source(self._ctx, req.source_id)
         async with self._ctx.lock:
             ok = await asyncio.to_thread(
                 self._ctx.planner.picker.move,
-                (program.id, req.source_id),
+                (prog.id, req.source_id),
                 files,
                 req.file_path,
                 (req.from_index, req.to_index),
             )
-        if not ok:
-            raise ApiError(409, "queue_item_changed")
+            self._finish_deck_edit(ok)
         return await self.get_upcoming(req.limit)
 
     async def remove_item(self, req: QueueRemoveRequest) -> UpcomingResponse:
         """Remove one queued NAS occurrence from active program's deck."""
-        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        prog = await self._ctx.db.run(self._ctx.db.get_active_program)
         files = await require_file_source(self._ctx, req.source_id)
         async with self._ctx.lock:
             ok = await asyncio.to_thread(
                 self._ctx.planner.picker.remove,
-                (program.id, req.source_id),
+                (prog.id, req.source_id),
                 files,
                 req.file_path,
                 req.deck_index,
             )
-        if not ok:
-            raise ApiError(409, "queue_item_changed")
+            self._finish_deck_edit(ok)
         return await self.get_upcoming(req.limit)
 
     async def reshuffle(self, req: QueueReshuffleRequest) -> UpcomingResponse:
         """Reshuffle upcoming queue(s) for active program and refresh view."""
-        program = await self._ctx.db.run(self._ctx.db.get_active_program)
+        prog = await self._ctx.db.run(self._ctx.db.get_active_program)
         await require_source_exists(self._ctx, req.source_id)
         async with self._ctx.lock:
-            keep = active_slot_key(self._ctx.hooks.active_fn(), program.id)
+            keep = active_slot_key(self._ctx.hooks.active_fn(), prog.id)
             self._ctx.planner.picker.reshuffle(
-                program.id, req.source_id, keep_slot=keep
+                prog.id, req.source_id, keep_slot=keep
             )
+            self._ctx.runtime.bump_deck_gen()
         return await self.get_upcoming(req.limit)
 
     async def skip_slot_occurrence(

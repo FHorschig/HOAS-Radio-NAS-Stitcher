@@ -109,7 +109,7 @@ def _fast_cfg(
     return EngineConfig(
         tick_sec=0.01,
         watchdog_sec=0.3,
-        idle_shutdown_sec=0.1,
+        idle_shutdown_sec=1.0,
         prewarm=PrewarmConfig(
             cold_start_burst_ticks=burst,
             ready_wait_sec=wait_sec,
@@ -430,21 +430,20 @@ async def _stop_all(*objs: object) -> None:
 
 
 def test_ffmpeg_fast_probe_and_output_cbr_flags() -> None:
-    """File input adds fast probe args before -i; output enforces 160k CBR."""
+    """Local file input omits +nobuffer/131072; output enforces 160k CBR."""
     in_cmd = build_file_input_cmd("/media/song.mp3", seek_sec=12.5)
     in_idx = in_cmd.index("-i")
-    for flag in ("-fflags", "+nobuffer", "-probesize", "131072"):
-        assert in_cmd.index(flag) < in_idx
-    assert in_cmd[in_cmd.index("-analyzeduration") + 1] == "500000"
+    assert "+nobuffer" not in in_cmd and "131072" not in in_cmd
+    assert in_cmd.index("-ss") < in_idx
     out_cmd = build_output_cmd()
     assert "160k" in out_cmd and "128k" not in out_cmd
     assert out_cmd[out_cmd.index("-reservoir") + 1] == "0"
 
 
-async def test_ffprobe_cmd_uses_fast_probe_caps(
+async def test_ffprobe_cmd_avoids_tight_probe_caps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """ffprobe_media supplies fast probesize/analyzeduration caps."""
+    """ffprobe_media omits tiny probe caps and sets UA on HTTP only."""
     seen: list[tuple[str, ...]] = []
 
     async def _fake_exec(*cmd: str, **_kw: object) -> FakeProcess:
@@ -457,9 +456,9 @@ async def test_ffprobe_cmd_uses_fast_probe_caps(
     res_local = await ffprobe_media("/media/a.mp3", is_http=False)
     res_http = await ffprobe_media("https://example.com/ep.mp3", is_http=True)
     assert res_local.ok and res_http.ok and len(seen) == _EXP_TWO
+    assert "-user_agent" not in seen[0] and "-user_agent" in seen[1]
     for cmd in seen:
-        assert "-probesize" in cmd and "131072" in cmd
-        assert "-analyzeduration" in cmd and "500000" in cmd
+        assert "-probesize" not in cmd and "-analyzeduration" not in cmd
 
 
 async def test_deferred_probe_waits_for_pcm(tmp_path: Path) -> None:
@@ -645,6 +644,16 @@ async def test_podcast_clean_eof_blocked_in_prewarm(tmp_path: Path) -> None:
         await worker.stop()
 
 
+async def _wait_pod_playing(engine: StreamEngine, pod_id: str) -> None:
+    """Wait until promoted podcast stream reports active_source_id."""
+
+    async def _pred() -> bool:
+        st = await engine.get_status()
+        return st.active_source_id == pod_id
+
+    await _wait_async(_pred)
+
+
 async def test_podcast_prewarm_parks_and_promotes_cleanly(
     tmp_path: Path,
 ) -> None:
@@ -665,11 +674,8 @@ async def test_podcast_prewarm_parks_and_promotes_cleanly(
         assert not env.db.history.get_program_history(_DEF_ID).podcasts
         sub = env.engine.subscribe()
         first = await anext(sub)
-        await asyncio.sleep(0.03)
-        st = await env.engine.get_status()
-        assert (
-            first and st.active_source_id == pod_id and len(env.decoders) == 1
-        )
+        await _wait_pod_playing(env.engine, pod_id)
+        assert first and len(env.decoders) == 1
         await sub.aclose()
 
 
@@ -725,7 +731,8 @@ async def test_manual_queue_mutation_triggers_stale_prewarm_replace(
         await env.engine.prewarm(wait_ready_sec=0.05)
         await _wait_until(lambda: bool(env.decoders) and bool(env.encoders))
         env.encoders[0].push_pcm(_MP3_SYNC_FRAME * _EXP_TWO)
-        await asyncio.sleep(0.02)
+        # pylint: disable-next=protected-access
+        await _wait_until(lambda: env.engine._encoder.preroll_bytes > 0)
         await _replace_manual_item(env, mid, "b.mp3")
         sub = env.engine.subscribe()
         await anext(sub)

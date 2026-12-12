@@ -13,7 +13,7 @@ from app.engine_proc import (
     default_subprocess_factory,
 )
 from app.models import Source
-from app.scheduler import EpisodeInfo, SlotMatch
+from app.scheduler import EpisodeInfo, SlotCandidate, SlotMatch
 from app.sources import SourceResolver
 
 
@@ -142,6 +142,24 @@ def to_plan_outcome(result: PlanResult) -> PlanOutcome:
     """Convert TrackPlanBuilder result tuple to PlanOutcome."""
     plan, err = result
     return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])
+
+
+@dataclass
+class SlotEvalState:
+    """Internal accumulator while evaluating sources in a slot."""
+
+    candidates: list[SlotCandidate] = field(default_factory=list)
+    had_error: bool = False
+    has_deferred_radio_window: bool = False
+    error_code: str | None = None
+    error_detail: str | None = None
+    allow_fallback: bool = True
+
+    def record_error(self, code: str | None, detail: str | None) -> None:
+        """Record a source evaluation or startup error."""
+        self.had_error = True
+        self.error_code = code
+        self.error_detail = detail
 
 
 @dataclass

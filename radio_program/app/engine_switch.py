@@ -235,8 +235,8 @@ async def resolve_failure_next(
     """Record failure and resolve NAS retry or fallback outcome."""
     engine_actions.record_worker_failure(runtime, active, error_code)
     if active.plan.details.is_manual:
-        return await resolve_planned_next(
-            deps, runtime, program, runtime.prewarm_mode
+        return await engine_actions.resolve_manual_failure(
+            deps, runtime, program, error_code
         )
     if engine_actions.should_retry_nas(
         runtime, active, deps.cfg.retries.max_nas_errors

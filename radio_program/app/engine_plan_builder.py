@@ -1,12 +1,16 @@
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from app.content_helpers import history_source_id
 from app.core_bridge import is_radio_content_playable, radio_opens_before
 from app.db import Database
-from app.engine_state import PlanResult, TrackDetails, TrackPlan
+from app.engine_state import (
+    PlanResult,
+    SlotEvalState,
+    TrackDetails,
+    TrackPlan,
+)
 from app.models import Source
 from app.scheduler import SlotCandidate, SlotMatch
 from app.selector import TrackQueueManager
@@ -14,24 +18,6 @@ from app.sources import SourceResolver
 from app.sources_media import SourceResolveError
 from app.sources_rss import RssFetchError
 from app.vote_bridge import VoteDeckSync
-
-
-@dataclass
-class SlotEvalState:
-    """Internal accumulator while evaluating sources in a slot."""
-
-    candidates: list[SlotCandidate] = field(default_factory=list)
-    had_error: bool = False
-    has_deferred_radio_window: bool = False
-    error_code: str | None = None
-    error_detail: str | None = None
-    allow_fallback: bool = True
-
-    def record_error(self, code: str | None, detail: str | None) -> None:
-        """Record a source evaluation or startup error."""
-        self.had_error = True
-        self.error_code = code
-        self.error_detail = detail
 
 
 class TrackPlanBuilder:
@@ -205,10 +191,26 @@ class SlotSourceEvaluator:
         if source.type == "podcast":
             await self._eval_podcast(program_id, source, now, state)
         elif source.type == "file":
-            files = await self._builder.list_files_safe(source)
-            state.candidates.append(SlotCandidate(source, bool(files)))
+            await self._eval_file(source, state)
         else:
             self._eval_radio(source, now, match, state)
+
+    async def _fetch_files_or_err(
+        self, source: Source, st: SlotEvalState
+    ) -> list[str] | None:
+        """List files for a file source or record SourceResolveError."""
+        try:
+            return await self._resolver.list_source_files(source)
+        except SourceResolveError as exc:
+            st.record_error(exc.code, exc.detail)
+            return None
+
+    async def _eval_file(self, source: Source, st: SlotEvalState) -> None:
+        """Evaluate a local folder or Music Content without blacklisting."""
+        files = await self._fetch_files_or_err(source, st)
+        if files is not None and not files:
+            st.record_error("folder_empty", source.path or source.name)
+        st.candidates.append(SlotCandidate(source, bool(files)))
 
     def _eval_radio(
         self, source: Source, now: datetime, match: SlotMatch, st: SlotEvalState

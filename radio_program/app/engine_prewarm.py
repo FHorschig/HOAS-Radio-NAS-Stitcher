@@ -123,6 +123,15 @@ def _collect_wait_tasks(
     return tasks
 
 
+async def _cancel_unfinished(tasks: list[asyncio.Task[bool]]) -> None:
+    """Cancel any unfinished waiter tasks and await their completion."""
+    pending = [t for t in tasks if not t.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 class PumpCoordinator:
     """Coordinates cold-start burst credits and event-driven pump wakeups."""
 
@@ -171,20 +180,33 @@ class PumpCoordinator:
     ) -> bool:
         """Sleep delay_sec or return True early on wake/worker readiness."""
         tasks = _collect_wait_tasks(delay_sec, self.wake_event, worker)
-        done, pending = await asyncio.wait(
-            tasks, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        try:
+            done, _ = await asyncio.wait(
+                tasks, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            await _cancel_unfinished(tasks)
         self.wake_event.clear()
         return any(t.result() for t in done if not t.cancelled())
+
+
+def _can_continue_burst(pctx: PumpContext, worker: InputWorker | None) -> bool:
+    """Return True while worker stays active, unparked, and burst-ready."""
+    cur = pctx.ctrl.active.worker if pctx.ctrl.active else None
+    if worker is None or cur is not worker:
+        return False
+    if is_prewarm_parked(
+        pctx.ctrl.prewarm_mode, pctx.ctrl.active, pctx.coord.burst_remaining
+    ):
+        return False
+    return can_burst_chunk(worker, pctx.mixer, pctx.coord.burst_remaining)
 
 
 async def flush_burst(pctx: PumpContext, worker: InputWorker | None) -> int:
     """Flush available buffered PCM chunks into encoder on cold start."""
     count = 0
-    while can_burst_chunk(worker, pctx.mixer, pctx.coord.burst_remaining):
+    while _can_continue_burst(pctx, worker):
+        assert worker is not None
         await pctx.encoder.write_pcm(pctx.mixer.next_tick(worker))
         pctx.coord.burst_remaining -= 1
         count += 1

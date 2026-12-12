@@ -91,9 +91,8 @@ def record_recovery_miss(
     cfg: EngineConfig,
 ) -> None:
     """Record failed/empty recovery probe metadata and arm next retry."""
-    record_outcome_meta(
-        runtime, program_id, outcome, mono, cfg.retries.status_note_ttl_sec
-    )
+    ttl = cfg.retries.status_note_ttl_sec
+    record_outcome_meta(runtime, program_id, outcome, mono, ttl)
     runtime.next_retry_mono = mono + cfg.retries.fallback_retry_sec
 
 
@@ -135,17 +134,30 @@ async def prepare_slot_skip(
     """Finalize skipped slot history and resolve manual or default outcome."""
     cur = require_skippable_slot(active)
     await deps.history.on_slot_skipped(cur)
-    program = await deps.db.run(deps.db.get_active_program)
-    now = deps.clocks.now_fn()
-    mark_overlapping_skipped(runtime, program, cur, now)
-    manual = await pop_manual_outcome(
-        deps.db, deps.planner.resolver, runtime, program.id
-    )
+    prog = await deps.db.run(deps.db.get_active_program)
+    now, res = deps.clocks.now_fn(), deps.planner.resolver
+    mark_overlapping_skipped(runtime, prog, cur, now)
+    manual = await pop_manual_outcome(deps.db, res, runtime, prog.id)
     if manual is not None:
-        return program, manual
-    return program, await deps.planner.resolve_default_or_fallback(
-        program, set(), now
+        return prog, manual
+    return prog, await deps.planner.resolve_default_or_fallback(
+        prog, set(), now
     )
+
+
+async def resolve_manual_failure(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program: ProgramDetail,
+    error_code: str,
+) -> PlanOutcome:
+    """Back off silently on prewarm manual error; skip to next when live."""
+    if runtime.prewarm_mode:
+        return PlanOutcome(
+            error_code=error_code,
+            error_detail=runtime.feedback.last_error_detail,
+        )
+    return await resolve_planned_next(deps, runtime, program, False)
 
 
 async def resolve_planned_next(
@@ -159,11 +171,9 @@ async def resolve_planned_next(
     manual = await getter(deps.db, deps.planner.resolver, runtime, program.id)
     if manual is not None:
         return manual
+    now, skipped = deps.clocks.now_fn(), runtime.skipped_for(program.id)
     return await deps.planner.resolve_next(
-        program,
-        deps.clocks.now_fn(),
-        runtime.skipped_for(program.id),
-        runtime.failed_sources,
+        program, now, skipped, runtime.failed_sources
     )
 
 
@@ -224,14 +234,15 @@ def record_worker_failure(
     error_code: str,
 ) -> None:
     """Log FFmpeg stderr lines and expose concise detail in status."""
+    plan = active.plan
     tail = " | ".join(list(active.worker.status.stderr_lines)[-2:])
     LOGGER.warning(
-        "Playback failure %s for source=%s target=%s rc=%s stderr=%s",
+        "Failure %s src=%s target=%s rc=%s stderr=%s",
         error_code,
-        active.plan.source.id,
-        active.plan.media_target,
+        plan.source.id,
+        plan.media_target,
         active.worker.proc.returncode,
         tail,
     )
-    detail = f"{active.plan.title}: {tail}" if tail else active.plan.title
+    detail = f"{plan.title}: {tail}" if tail else plan.title
     runtime.set_error(error_code, detail[:MAX_ERR_DETAIL_LEN])

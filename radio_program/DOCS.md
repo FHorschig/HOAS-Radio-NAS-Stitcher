@@ -24,7 +24,7 @@ Multi-program radio, router NAS music, and RSS podcast stitcher producing one co
 ## Key Features & Reverse Proxy Notes
 
 - **Queue Now:** Queue up to 5 specific songs or podcast episodes from the Programs header or the **Next 30** drawer; manual items play immediately next (preempting live radio) without clearing earlier queued items.
-- **Live Radio Stability:** Live streams use a `1.0 s` pre-buffer with rebuffering hysteresis and a `12.0 s` burst buffer (smoothly absorbing network jitter and 4–10 s HLS segments), paired with native Rust PCM crossfading.
+- **Live Radio Stability:** Live streams use a `0.3 s` fast startup buffer with `1.0 s` rebuffer cushion and a `12.0 s` burst buffer (smoothly absorbing network jitter and 4–10 s HLS segments), paired with native Rust PCM crossfading.
 - **Reverse Proxy (`stream_url`):** If exposing `/stream.mp3` over HTTPS (for example via Nginx with a wildcard certificate), disable proxy buffering (`proxy_buffering off;`) and compression on `/stream.mp3` so Cast receivers stream smoothly. The add-on already emits `X-Accel-Buffering: no` and bypasses GZip on `/stream.mp3`.
 
 ## Optional: 1-Tap Dashboard Button
