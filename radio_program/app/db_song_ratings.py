@@ -110,24 +110,52 @@ def _apply_bulk_in_tx(
     return updated
 
 
+@dataclass(frozen=True)
+class BulkRateSpec:
+    """Parameters for bulk folder rating with optional overwrite mode."""
+
+    paths: list[str]
+    source_id: str | None
+    level: int
+    now_iso: str
+    overwrite_rated: bool = False
+
+
+def _select_bulk_targets(
+    conn: sqlite3.Connection, unique: list[str], overwrite_rated: bool
+) -> tuple[list[str], int]:
+    """Return paths to update and skip count according to overwrite mode."""
+    if overwrite_rated:
+        return unique, 0
+    return _partition_unrated(unique, _fetch_rated_paths(conn, unique))
+
+
 def _run_bulk_rate_tx(
-    db: Database,
-    unique: list[str],
-    source_id: str | None,
-    meta: tuple[int, str],
+    db: Database, unique: list[str], spec: BulkRateSpec
 ) -> BulkRateOutcome:
-    """Execute unrated-only bulk rating inside one SQLite transaction."""
+    """Execute bulk folder rating inside one SQLite transaction."""
     conn = db.pool.get()
     with conn:
-        targets, skipped = _partition_unrated(
-            unique, _fetch_rated_paths(conn, unique)
+        targets, skipped = _select_bulk_targets(
+            conn, unique, spec.overwrite_rated
         )
-        updated = _apply_bulk_in_tx(conn, targets, source_id, meta)
+        updated = _apply_bulk_in_tx(
+            conn, targets, spec.source_id, (spec.level, spec.now_iso)
+        )
         if updated:
             db.history.votes_gen += 1
         return BulkRateOutcome(
             len(updated), skipped, updated, db.history.votes_gen
         )
+
+
+def rate_folder_songs(db: Database, spec: BulkRateSpec) -> BulkRateOutcome:
+    """Rate unrated or all paths in one SQLite transaction and bump gen."""
+    unique = _dedup_paths(spec.paths)
+    if not unique:
+        return BulkRateOutcome(0, 0, [], db.history.votes_gen)
+    with db.pool.lock, db.io_gate.shared():
+        return _run_bulk_rate_tx(db, unique, spec)
 
 
 def rate_unrated_songs(
@@ -138,11 +166,9 @@ def rate_unrated_songs(
     now_iso: str,
 ) -> BulkRateOutcome:
     """Rate only unrated paths in one SQLite transaction and bump gen."""
-    unique = _dedup_paths(paths)
-    if not unique:
-        return BulkRateOutcome(0, 0, [], db.history.votes_gen)
-    with db.pool.lock, db.io_gate.shared():
-        return _run_bulk_rate_tx(db, unique, source_id, (level, now_iso))
+    return rate_folder_songs(
+        db, BulkRateSpec(paths, source_id, level, now_iso, False)
+    )
 
 
 def list_music_play_stats(db: Database) -> dict[str, SongPlayStats]:

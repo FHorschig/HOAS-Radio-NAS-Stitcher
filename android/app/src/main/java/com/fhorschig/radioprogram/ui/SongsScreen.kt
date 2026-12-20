@@ -99,7 +99,7 @@ fun SongsScreen(
     onLoadPlayStats: suspend () -> List<MusicPlayStats>,
     onLoadDetails: suspend (Source, LocalAudioFile) -> SongRichDetails,
     onRateSong: suspend (Source, String, Int) -> Result<TrackVoteState>,
-    onRateFolder: suspend (Source, List<String>, Int) -> Result<BulkRatingResult>,
+    onRateFolder: suspend (Source, List<String>, Int, Boolean) -> Result<BulkRatingResult>,
     onTogglePreview: (Source, LocalAudioFile, String) -> Unit,
     onSeekPreview: (Long) -> Unit,
     onStopPreview: () -> Unit,
@@ -373,7 +373,7 @@ fun SongsScreen(
                 onClick = {
                     folderTarget = FolderRateTarget("", activeSource.name, fullTree.stats)
                 },
-                enabled = fullTree.stats.unrated > 0,
+                enabled = fullTree.stats.total > 0,
             ) {
                 Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(16.dp))
                 Text(
@@ -621,22 +621,29 @@ fun SongsScreen(
                 unratedCount = target.stats.unrated,
                 totalCount = target.stats.total,
                 busy = dialogBusy,
-                onPick = { lvl ->
+                onPick = { lvl, overwriteRated ->
                     scope.launch {
                         dialogBusy = true
                         val paths = collectFolderSongPaths(entries, target.path)
-                        onRateFolder(activeSource, paths, lvl)
+                        onRateFolder(activeSource, paths, lvl, overwriteRated)
                             .onSuccess { res ->
                                 entries = applyVotesToEntries(entries, res.updatedVotes)
                                 folderTarget = null
-                                onMessage(
+                                val msg = if (overwriteRated) {
+                                    String.format(
+                                        Locale.ROOT,
+                                        strings.songs.songsRateFolderDoneAllFmt,
+                                        res.ratedCount.toInt(),
+                                    )
+                                } else {
                                     String.format(
                                         Locale.ROOT,
                                         strings.songs.songsRateFolderDoneFmt,
                                         res.ratedCount.toInt(),
                                         res.skippedCount.toInt(),
                                     )
-                                )
+                                }
+                                onMessage(msg)
                             }
                             .onFailure { err -> onMessage(err.message ?: strings.statusError) }
                         dialogBusy = false
@@ -764,14 +771,14 @@ private fun SongFolderListRow(
             }
             IconButton(
                 onClick = onRateFolder,
-                enabled = row.stats.unrated > 0,
+                enabled = row.stats.total > 0,
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(
                     Icons.Default.Star,
-                    contentDescription = if (row.stats.unrated > 0) strings.songs.songsRateFolder else strings.songs.songsAllRated,
+                    contentDescription = strings.songs.songsRateFolder,
                     modifier = Modifier.size(18.dp),
-                    tint = if (row.stats.unrated > 0) AmberWarn else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    tint = if (row.stats.unrated > 0) AmberWarn else SkyAccent,
                 )
             }
         }

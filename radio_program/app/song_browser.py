@@ -179,17 +179,16 @@ async def apply_single_rating(
 
 
 async def _rate_targets_and_sync(
-    svc: "AppServices", source: Source, targets: list[str], level: int
+    svc: "AppServices",
+    source: Source,
+    targets: list[str],
+    req: FolderRateRequest,
 ) -> db_song_ratings.BulkRateOutcome:
-    """Persist bulk unrated ratings and notify engine if any changed."""
-    outcome = await svc.db.run(
-        db_song_ratings.rate_unrated_songs,
-        svc.db,
-        targets,
-        source.id,
-        level,
-        svc.engine.now_iso(),
+    """Persist bulk folder ratings and notify engine if any changed."""
+    spec = db_song_ratings.BulkRateSpec(
+        targets, source.id, req.level, svc.engine.now_iso(), req.overwrite_rated
     )
+    outcome = await svc.db.run(db_song_ratings.rate_folder_songs, svc.db, spec)
     if outcome.updated:
         await svc.engine.apply_votes_bulk(outcome.updated, outcome.votes_gen)
     return outcome
@@ -198,16 +197,17 @@ async def _rate_targets_and_sync(
 async def apply_folder_rating(
     svc: "AppServices", req: FolderRateRequest
 ) -> FolderRateResponse:
-    """Rate all unrated files inside req.folder_path recursively."""
+    """Rate unrated or all files inside req.folder_path recursively."""
     source = await _require_file_source(svc, req.source_id)
     norm = check_folder_path(svc.resolver, source, req.folder_path)
     files = await _scan_source(svc.resolver, source, refresh=False)
     targets = match_folder_files(files, norm)
-    outcome = await _rate_targets_and_sync(svc, source, targets, req.level)
+    outcome = await _rate_targets_and_sync(svc, source, targets, req)
     return FolderRateResponse(
         source_id=source.id,
         folder_path=norm,
         level=req.level,
+        overwrite_rated=req.overwrite_rated,
         rated_count=outcome.rated_count,
         skipped_count=outcome.skipped_count,
         updated_votes=[to_vote_response(st) for st in outcome.updated],

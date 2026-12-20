@@ -407,31 +407,66 @@ fun RadioApp(container: AppContainer) {
                         selected = selectedTab == 0,
                         onClick = { requestTabChange(0) },
                         icon = { Icon(Icons.Default.Radio, contentDescription = null) },
-                        label = { Text(strings.tabPrograms) },
+                        label = {
+                            Text(
+                                strings.tabPrograms,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 5,
                         onClick = { requestTabChange(5) },
                         icon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
-                        label = { Text(strings.tabSongs) },
+                        label = {
+                            Text(
+                                strings.tabSongs,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { requestTabChange(2) },
                         icon = { Icon(Icons.Default.Tune, contentDescription = null) },
-                        label = { Text(strings.tabContent) },
+                        label = {
+                            Text(
+                                strings.tabContent,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { requestTabChange(3) },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
-                        label = { Text(strings.tabSources) },
+                        label = {
+                            Text(
+                                strings.tabSources,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 4,
                         onClick = { requestTabChange(4) },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text(strings.settingsHeading) },
+                        label = {
+                            Text(
+                                strings.tabSettings,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                     )
                 }
             }
@@ -604,9 +639,9 @@ fun RadioApp(container: AppContainer) {
                             runCatching { core.setVoteLevel(fp, src.id, lvl) }
                         }.also { if (it.isSuccess) engine.syncCurrentVoteFromCore() }
                     },
-                    onRateFolder = { src, paths, lvl ->
+                    onRateFolder = { src, paths, lvl, overwriteRated ->
                         withContext(Dispatchers.IO) {
-                            runCatching { core.rateUnratedFiles(paths, src.id, lvl) }
+                            runCatching { core.rateFolderFiles(paths, src.id, lvl, overwriteRated) }
                         }.also { if (it.isSuccess) engine.syncCurrentVoteFromCore() }
                     },
                     onTogglePreview = { src, file, title ->

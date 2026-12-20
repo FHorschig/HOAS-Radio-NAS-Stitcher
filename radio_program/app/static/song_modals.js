@@ -194,22 +194,42 @@ export function renderSongRateModal(root, state, actions) {
   );
 }
 
+function folderScopeToggle(m, actions) {
+  const mk = (active, txt, ov) =>
+    el("button", {
+      type: "button",
+      className: active ? "btn-active" : "",
+      "aria-pressed": active ? "true" : "false",
+      disabled: Boolean(m.busy),
+      onClick: () => actions.setFolderRateScope(ov),
+      text: txt,
+    });
+  return el("div", { className: "folder-scope-toggle", role: "group" }, [
+    mk(!m.overwriteRated, `${t("songs_scope_unrated")} (${m.unrated})`, false),
+    mk(Boolean(m.overwriteRated), `${t("songs_scope_all")} (${m.total})`, true),
+  ]);
+}
+
 export function renderFolderRateModal(root, state, actions) {
   const m = state.modal;
   if (!m || m.kind !== "folder_rate") return;
   clearEl(root);
+  const ov = Boolean(m.overwriteRated);
   const name = m.folderName || t("folder_root");
+  const hint = ov
+    ? t("songs_rate_folder_hint_all", { total: m.total })
+    : m.unrated === 0
+      ? t("songs_all_rated")
+      : t("songs_rate_folder_hint", { unrated: m.unrated, total: m.total });
+  const off = Boolean(m.busy) || (!ov && m.unrated === 0);
   const title = t("songs_rate_folder_title", { name });
-  const hint = t("songs_rate_folder_hint", {
-    unrated: m.unrated,
-    total: m.total,
-  });
   root.appendChild(
     el("div", { className: "modal-box confirm-box" }, [
       modalHeader(title, actions.closeSongModal),
+      folderScopeToggle(m, actions),
       el("p", { className: "info-callout", text: hint }),
-      buildLevelGrid(null, false, m.busy, (lvl) =>
-        actions.rateFolderLevel(m.sourceId, m.folderPath, lvl)
+      buildLevelGrid(null, ov, off, (lvl) =>
+        actions.rateFolderLevel(m.sourceId, m.folderPath, lvl, ov)
       ),
     ])
   );

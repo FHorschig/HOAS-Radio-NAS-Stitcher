@@ -216,6 +216,7 @@ export const DE = {
   scope_all: "Alle (Quellen + Inhalte)",
   scope_content: "Nur Inhalte",
   scope_sources: "Nur Quellen",
+  settings_tab: "Optionen",
   settings_heading: "Einstellungen",
   fading_section: "Audio-Überblendung",
   fade_global_label: "Globale Überblendung (Quellenwechsel)",

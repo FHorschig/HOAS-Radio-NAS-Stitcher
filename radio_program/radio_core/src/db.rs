@@ -801,6 +801,43 @@ impl RadioDb {
         )
     }
 
+    pub fn rate_folder_files(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+        overwrite_rated: bool,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let mut conn = self.lock_conn();
+        db_history::rate_folder_files(
+            &mut conn,
+            &file_paths,
+            source_id.as_deref(),
+            level,
+            overwrite_rated,
+            None,
+        )
+    }
+
+    pub fn rate_folder_files_at(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+        overwrite_rated: bool,
+        now_iso: String,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let mut conn = self.lock_conn();
+        db_history::rate_folder_files(
+            &mut conn,
+            &file_paths,
+            source_id.as_deref(),
+            level,
+            overwrite_rated,
+            Some(&now_iso),
+        )
+    }
+
     pub fn list_music_play_stats(&self) -> Result<Vec<MusicPlayStats>, CoreError> {
         let conn = self.lock_conn();
         db_history::list_music_play_stats(&conn)

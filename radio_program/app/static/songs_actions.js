@@ -78,7 +78,13 @@ export function buildSongActions(ctx) {
     render.modal();
   };
 
-  const rateFolderLevel = async (sourceId, folderPath, level) => {
+  const rateFolderLevel = async (
+    sourceId,
+    folderPath,
+    level,
+    overwriteRated
+  ) => {
+    const overwrite = Boolean(overwriteRated);
     if (state.modal) {
       state.modal.busy = true;
       render.modal();
@@ -89,12 +95,15 @@ export function buildSongActions(ctx) {
         source_id: sourceId,
         folder_path: folderPath,
         level,
+        overwrite_rated: overwrite,
       });
       for (const vr of res.updated_votes || []) patchSongInState(state, vr);
-      summary = t("songs_rate_folder_done", {
-        rated: res.rated_count,
-        skipped: res.skipped_count,
-      });
+      summary = overwrite
+        ? t("songs_rate_folder_done_all", { rated: res.rated_count })
+        : t("songs_rate_folder_done", {
+            rated: res.rated_count,
+            skipped: res.skipped_count,
+          });
       state.modal = null;
       await refreshStatus();
       render.main();
@@ -149,8 +158,14 @@ export function buildSongActions(ctx) {
         folderName: node.name,
         unrated: node.stats.unrated,
         total: node.stats.total,
+        overwriteRated: node.stats.unrated === 0,
         busy: false,
       };
+      render.modal();
+    },
+    setFolderRateScope: (overwriteRated) => {
+      if (state.modal?.kind !== "folder_rate") return;
+      state.modal.overwriteRated = Boolean(overwriteRated);
       render.modal();
     },
     closeSongModal: () => {

@@ -213,6 +213,7 @@ export const EN = {
   scope_all: "All (Sources + Content)",
   scope_content: "Content only",
   scope_sources: "Sources only",
+  settings_tab: "Settings",
   settings_heading: "Settings",
   fading_section: "Audio Fading",
   fade_global_label: "Global fading (between sources)",

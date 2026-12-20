@@ -72,5 +72,5 @@ async def rate_song(payload: SongRateRequest, svc: ServicesDep) -> VoteResponse:
 async def rate_folder(
     payload: FolderRateRequest, svc: ServicesDep
 ) -> FolderRateResponse:
-    """Apply rating level (-1, 1..4) to all unrated songs in a folder."""
+    """Apply rating to unrated (or all if overwrite_rated) folder songs."""
     return await apply_folder_rating(svc, payload)

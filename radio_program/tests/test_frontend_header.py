@@ -163,7 +163,8 @@ def test_android_nav_tabs_and_scoped_exports() -> None:
     )[0]
     assert "EditNote" not in radio_app
     assert "tabEditor" not in radio_app
-    assert "strings.settingsHeading" in nav_section
+    assert "strings.tabSettings" in nav_section
+    assert "TextOverflow.Ellipsis" in nav_section
     assert "Icons.Default.Settings" not in radio_app.split("bottomBar =", 1)[0]
     assert "onExportAll" not in prog_kt
     assert "strings.exportJson" not in prog_kt
@@ -405,6 +406,10 @@ def test_songs_browser_web_and_android_parity() -> None:
     de_keys = set(re.findall(r"^\s+([a-z0-9_]+):", de_songs, re.MULTILINE))
     en_keys = set(re.findall(r"^\s+([a-z0-9_]+):", en_songs, re.MULTILINE))
     assert de_keys and de_keys == en_keys
+    assert "songs_scope_unrated" in de_keys and "songs_scope_all" in de_keys
+    assert "settings_tab:" in (STATIC / "i18n_de.js").read_text("utf-8") and (
+        "settings_tab:" in (STATIC / "i18n_en.js").read_text("utf-8")
+    )
     assert "repeat(5, minmax(0, 1fr))" in (STATIC / "styles.css").read_text(
         encoding="utf-8"
     )
@@ -414,7 +419,14 @@ def test_songs_browser_web_and_android_parity() -> None:
     assert (root / "ui" / "SongsScreen.kt").is_file() and (
         root / "ui" / "SongBrowserModel.kt"
     ).is_file()
-    assert "Icons.Default.MusicNote" in app_kt and "SongsScreen(" in app_kt
-    assert "SongPreviewPlayer(" in app_kt and "strings.tabSongs" in app_kt
-    assert strings_kt.count("tabSongs =") == EXPECTED_LANG_COUNT
-    assert strings_kt.count("songsRateFolder =") == EXPECTED_LANG_COUNT
+    assert (
+        "Icons.Default.MusicNote" in app_kt
+        and "SongsScreen(" in app_kt
+        and "SongPreviewPlayer(" in app_kt
+        and "strings.tabSongs" in app_kt
+    )
+    assert (
+        strings_kt.count("tabSongs =") == EXPECTED_LANG_COUNT
+        and strings_kt.count("tabSettings =") == EXPECTED_LANG_COUNT
+        and strings_kt.count("songsRateFolder =") == EXPECTED_LANG_COUNT
+    )

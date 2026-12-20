@@ -194,7 +194,7 @@ export function renderSongsView(root, state, actions) {
         {
           type: "button",
           className: "row",
-          disabled: st.unrated === 0,
+          disabled: st.total === 0,
           onClick: () =>
             actions.openFolderRate({
               path: "",

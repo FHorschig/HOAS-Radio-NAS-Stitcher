@@ -21,11 +21,17 @@ export const DE_SONGS = {
   songs_rate_folder: "Ordner bewerten",
   songs_rate_root_folder: "Stammordner bewerten",
   songs_rate_folder_title: "Ordner „{name}“ bewerten",
+  songs_scope_unrated: "Unbewertet",
+  songs_scope_all: "Alle",
   songs_rate_folder_hint:
     "{unrated} unbewertete von {total} Songs werden auf diese Stufe " +
     "gesetzt. Bereits bewertete Songs bleiben unverändert.",
+  songs_rate_folder_hint_all:
+    "Alle {total} Songs in diesem Ordner werden auf diese Stufe gesetzt " +
+    "(bestehende Bewertungen werden überschrieben).",
   songs_rate_folder_done:
     "{rated} bewertet · {skipped} bereits bewertet übersprungen",
+  songs_rate_folder_done_all: "{rated} Songs aktualisiert",
   songs_all_rated: "Alle Songs sind bereits bewertet.",
   songs_rate_song_title: "Song bewerten",
   songs_rating_unrated: "Unbewertet",

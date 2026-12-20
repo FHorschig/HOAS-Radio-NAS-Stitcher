@@ -36,8 +36,7 @@ function renderDirRow(ctx, node, depth, open) {
           text: t("songs_unrated_badge", { count: st.unrated }),
         })
       : null;
-  const rateLbl =
-    st.unrated > 0 ? t("songs_rate_folder") : t("songs_all_rated");
+  const rateLbl = t("songs_rate_folder");
   const rateBtn = el(
     "button",
     {
@@ -45,7 +44,7 @@ function renderDirRow(ctx, node, depth, open) {
       className: "header-icon-btn",
       title: rateLbl,
       "aria-label": rateLbl,
-      disabled: st.unrated === 0,
+      disabled: st.total === 0,
       onClick: () => actions.openFolderRate(node),
     },
     [starRateIcon()]

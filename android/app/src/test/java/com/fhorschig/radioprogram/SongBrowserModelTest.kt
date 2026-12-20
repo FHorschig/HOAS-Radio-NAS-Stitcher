@@ -122,4 +122,28 @@ class SongBrowserModelTest {
             dbFile.delete()
         }
     }
+
+    @Test
+    fun coreOverwriteFolderRatingAndClearOverJna() {
+        val dbFile = File.createTempFile("song_browser_overwrite_", ".db")
+        dbFile.delete()
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 7uL)
+            core.setVoteLevel("rock/a.mp3", "nas_default", 3)
+            core.setVoteLevel("rock/b.mp3", "nas_default", -1)
+            val paths = listOf("rock/a.mp3", "rock/b.mp3", "rock/live/c.mp3")
+
+            val rerated = core.rateFolderFiles(paths, "nas_default", 4, overwriteRated = true)
+            assertEquals(3u, rerated.ratedCount)
+            assertEquals(0u, rerated.skippedCount)
+            assertTrue(rerated.updatedVotes.all { it.vote == 1 && it.likeCount == 4 })
+
+            val cleared = core.rateFolderFiles(paths, "nas_default", 0, overwriteRated = true)
+            assertEquals(3u, cleared.ratedCount)
+            assertEquals(0u, cleared.skippedCount)
+            assertTrue(cleared.updatedVotes.all { it.vote == 0 && it.likeCount == 0 })
+        } finally {
+            dbFile.delete()
+        }
+    }
 }

@@ -384,6 +384,41 @@ impl RadioCore {
         Ok(res)
     }
 
+    pub fn rate_folder_files(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+        overwrite_rated: bool,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let res = self
+            .db
+            .rate_folder_files(file_paths, source_id, level, overwrite_rated)?;
+        self.picker
+            .apply_votes_bulk(res.updated_votes.clone(), None);
+        Ok(res)
+    }
+
+    pub fn rate_folder_files_at(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+        overwrite_rated: bool,
+        now_iso: String,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let res = self.db.rate_folder_files_at(
+            file_paths,
+            source_id,
+            level,
+            overwrite_rated,
+            now_iso.clone(),
+        )?;
+        self.picker
+            .apply_votes_bulk(res.updated_votes.clone(), Some(now_iso));
+        Ok(res)
+    }
+
     pub fn list_music_play_stats(&self) -> Result<Vec<MusicPlayStats>, CoreError> {
         self.db.list_music_play_stats()
     }
@@ -2271,6 +2306,86 @@ mod tests {
         let empty = core.get_music_play_stats("missing.mp3".into()).unwrap();
         assert_eq!(empty.total_play_count, 0);
         assert!(empty.last_played_at.is_none());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rate_folder_files_overwrite_rerates_and_clears() {
+        let (path, core) = temp_core("rate_folder_overwrite");
+        let now = "2026-12-20T10:00:00+00:00".to_string();
+
+        core.set_vote_level_at(
+            "a/liked.mp3".into(),
+            Some("nas_default".into()),
+            3,
+            now.clone(),
+        )
+        .unwrap();
+        core.set_vote_level_at(
+            "a/disliked.mp3".into(),
+            Some("nas_default".into()),
+            -1,
+            now.clone(),
+        )
+        .unwrap();
+
+        let paths = vec![
+            "a/liked.mp3".to_string(),
+            "a/disliked.mp3".to_string(),
+            "a/new.mp3".to_string(),
+        ];
+
+        assert!(core
+            .rate_folder_files_at(
+                paths.clone(),
+                Some("nas_default".into()),
+                0,
+                false,
+                now.clone()
+            )
+            .is_err());
+
+        let unrated = core
+            .rate_folder_files_at(
+                paths.clone(),
+                Some("nas_default".into()),
+                2,
+                false,
+                now.clone(),
+            )
+            .unwrap();
+        assert_eq!(unrated.rated_count, 1);
+        assert_eq!(unrated.skipped_count, 2);
+
+        let overwrite = core
+            .rate_folder_files_at(
+                paths.clone(),
+                Some("nas_default".into()),
+                4,
+                true,
+                now.clone(),
+            )
+            .unwrap();
+        assert_eq!(overwrite.rated_count, 3);
+        assert_eq!(overwrite.skipped_count, 0);
+        for p in &paths {
+            let st = core.get_vote_state(p.clone()).unwrap();
+            assert_eq!(st.vote, 1);
+            assert_eq!(st.like_count, 4);
+        }
+
+        let cleared = core
+            .rate_folder_files_at(paths.clone(), Some("nas_default".into()), 0, true, now)
+            .unwrap();
+        assert_eq!(cleared.rated_count, 3);
+        assert_eq!(cleared.skipped_count, 0);
+        for p in &paths {
+            let st = core.get_vote_state(p.clone()).unwrap();
+            assert_eq!(st.vote, 0);
+            assert_eq!(st.like_count, 0);
+            assert!((st.effective_weight - 1.0).abs() < 1e-6);
+        }
 
         let _ = std::fs::remove_file(path);
     }

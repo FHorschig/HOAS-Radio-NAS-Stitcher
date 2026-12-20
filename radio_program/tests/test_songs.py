@@ -259,3 +259,65 @@ async def test_songs_out_of_scope_source_and_folder_rating(
     assert denied.status_code == _HTTP_BAD and bad_sub.status_code == _HTTP_BAD
     assert ok_sub.status_code == _HTTP_OK and ok_sub.json()["rated_count"] == 1
     assert isinstance(svc.db.get_active_program(), ProgramDetail)
+
+
+async def _rate_folder_opt(
+    client: httpx.AsyncClient, folder: str, level: int, overwrite: bool
+) -> httpx.Response:
+    return await client.post(
+        "/api/songs/rate-folder",
+        json={
+            "source_id": "nas_default",
+            "folder_path": folder,
+            "level": level,
+            "overwrite_rated": overwrite,
+        },
+    )
+
+
+def _vote_map(resp: httpx.Response) -> dict[str, tuple[int, int]]:
+    keys = ("rock/a.mp3", "rock/b.mp3", "rock/live/c.mp3", "pop/d.mp3")
+    by_path = {s["file_path"]: s for s in resp.json()["songs"]}
+    return {k: (by_path[k]["vote"], by_path[k]["like_count"]) for k in keys}
+
+
+async def _seed_votes(client: httpx.AsyncClient) -> None:
+    await _rate(client, "rock/a.mp3", _LEVEL_FOUR)
+    await _rate(client, "rock/b.mp3", -1)
+    await _rate(client, "pop/d.mp3", _LEVEL_TWO)
+
+
+async def test_songs_rate_folder_overwrite_all_and_clear(
+    tmp_path: Path,
+) -> None:
+    """overwrite_rated=True rerates all tracks and allows level=0 clear."""
+    svc = _make_services(tmp_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_ingress_app(svc)),
+        base_url="http://test",
+    ) as client:
+        await _seed_votes(client)
+        bad_zero = await _rate_folder_opt(client, "rock", 0, False)
+        rerated = await _rate_folder_opt(client, "rock", _LEVEL_THREE, True)
+        tree1 = await client.get("/api/songs/tree")
+        cleared = await _rate_folder_opt(client, "rock", 0, True)
+        tree2 = await client.get("/api/songs/tree")
+    assert bad_zero.status_code == _HTTP_UNPROC
+    assert rerated.status_code == _HTTP_OK and cleared.status_code == _HTTP_OK
+    assert (
+        rerated.json()["rated_count"] == _LEVEL_THREE
+        and rerated.json()["skipped_count"] == 0
+        and cleared.json()["rated_count"] == _LEVEL_THREE
+    )
+    assert _vote_map(tree1) == {
+        "rock/a.mp3": (1, _LEVEL_THREE),
+        "rock/b.mp3": (1, _LEVEL_THREE),
+        "rock/live/c.mp3": (1, _LEVEL_THREE),
+        "pop/d.mp3": (1, _LEVEL_TWO),
+    }
+    assert _vote_map(tree2) == {
+        "rock/a.mp3": (0, 0),
+        "rock/b.mp3": (0, 0),
+        "rock/live/c.mp3": (0, 0),
+        "pop/d.mp3": (1, _LEVEL_TWO),
+    }

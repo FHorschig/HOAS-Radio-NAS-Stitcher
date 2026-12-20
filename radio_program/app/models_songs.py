@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.models_api import VoteResponse
 
@@ -68,7 +68,15 @@ class FolderRateRequest(BaseModel):
 
     source_id: str
     folder_path: str = ""
-    level: Literal[-1, 1, 2, 3, 4]
+    level: Literal[-1, 0, 1, 2, 3, 4]
+    overwrite_rated: bool = False
+
+    @model_validator(mode="after")
+    def check_level_for_scope(self) -> "FolderRateRequest":
+        """Reject level 0 unless overwrite_rated is explicitly enabled."""
+        if self.level == 0 and not self.overwrite_rated:
+            raise ValueError("level 0 requires overwrite_rated=true")
+        return self
 
 
 class FolderRateResponse(BaseModel):
@@ -76,7 +84,8 @@ class FolderRateResponse(BaseModel):
 
     source_id: str
     folder_path: str
-    level: Literal[-1, 1, 2, 3, 4]
+    level: Literal[-1, 0, 1, 2, 3, 4]
+    overwrite_rated: bool = False
     rated_count: int
     skipped_count: int
     updated_votes: list[VoteResponse]

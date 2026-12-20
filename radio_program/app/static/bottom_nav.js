@@ -12,7 +12,7 @@ export function renderBottomNav(root, state, actions) {
     ["songs", t("songs_tab"), musicNoteIcon, actions.goSongs],
     ["content", t("content_tab"), contentIcon, actions.goContent],
     ["sources", t("sources_tab"), sourcesIcon, actions.goSources],
-    ["settings", t("settings_heading"), settingsIcon, actions.goSettings],
+    ["settings", t("settings_tab"), settingsIcon, actions.goSettings],
   ];
   for (const [key, label, makeIcon, onTap] of tabs) {
     const active = state.view === key;

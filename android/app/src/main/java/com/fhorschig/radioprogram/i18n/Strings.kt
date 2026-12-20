@@ -6,6 +6,7 @@ data class AppStrings(
     val tabEditor: String,
     val tabContent: String,
     val tabSources: String,
+    val tabSettings: String,
     val upcomingBtn: String,
     val upcomingTitle: String,
     val upcomingNowPlaying: String,
@@ -264,6 +265,10 @@ data class SongBrowserStrings(
     val songsFieldWeight: String,
     val songsNeverPlayed: String,
     val songsUnratedBadgeFmt: String,
+    val songsScopeUnrated: String,
+    val songsScopeAll: String,
+    val songsRateFolderHintAllFmt: String,
+    val songsRateFolderDoneAllFmt: String,
 )
 
 object Strings {
@@ -273,6 +278,7 @@ object Strings {
         tabEditor = "Editor",
         tabContent = "Inhalte",
         tabSources = "Quellen",
+        tabSettings = "Optionen",
         upcomingBtn = "Nächste 30",
         upcomingTitle = "Nächste 30 Einträge",
         upcomingNowPlaying = "Läuft gerade",
@@ -528,6 +534,10 @@ object Strings {
             songsFieldWeight = "Mischgewicht",
             songsNeverPlayed = "Noch nie",
             songsUnratedBadgeFmt = "%1\$d unbew.",
+            songsScopeUnrated = "Unbewertet",
+            songsScopeAll = "Alle",
+            songsRateFolderHintAllFmt = "Alle %1\$d Songs in diesem Ordner werden auf diese Stufe gesetzt (bestehende Bewertungen werden überschrieben).",
+            songsRateFolderDoneAllFmt = "%1\$d Songs aktualisiert",
         ),
     )
 
@@ -537,6 +547,7 @@ object Strings {
         tabEditor = "Editor",
         tabContent = "Content",
         tabSources = "Sources",
+        tabSettings = "Settings",
         upcomingBtn = "Up Next (30)",
         upcomingTitle = "Up Next (30 Entries)",
         upcomingNowPlaying = "Now Playing",
@@ -792,6 +803,10 @@ object Strings {
             songsFieldWeight = "Shuffle weight",
             songsNeverPlayed = "Never",
             songsUnratedBadgeFmt = "%1\$d unrated",
+            songsScopeUnrated = "Unrated",
+            songsScopeAll = "All",
+            songsRateFolderHintAllFmt = "All %1\$d songs in this folder will be set to this level (existing ratings will be overwritten).",
+            songsRateFolderDoneAllFmt = "%1\$d songs updated",
         ),
     )
 

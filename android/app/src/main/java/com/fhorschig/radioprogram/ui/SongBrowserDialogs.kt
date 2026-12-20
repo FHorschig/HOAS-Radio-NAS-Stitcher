@@ -33,6 +33,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.media.SongRichDetails
+import com.fhorschig.radioprogram.ui.theme.AmberWarn
 import com.fhorschig.radioprogram.ui.theme.EmeraldOk
 import com.fhorschig.radioprogram.ui.theme.RoseErr
 import com.fhorschig.radioprogram.ui.theme.SkyAccent
@@ -319,9 +324,30 @@ fun FolderRatingDialog(
     unratedCount: Int,
     totalCount: Int,
     busy: Boolean,
-    onPick: (Int) -> Unit,
+    onPick: (Int, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var overwriteRated by remember(folderName, unratedCount, totalCount) {
+        mutableStateOf(unratedCount == 0)
+    }
+    val accentColor = if (overwriteRated) AmberWarn else SkyAccent
+    val hintText = when {
+        overwriteRated -> String.format(
+            Locale.ROOT,
+            strings.songs.songsRateFolderHintAllFmt,
+            totalCount,
+        )
+
+        unratedCount == 0 -> strings.songs.songsAllRated
+        else -> String.format(
+            Locale.ROOT,
+            strings.songs.songsRateFolderHintFmt,
+            unratedCount,
+            totalCount,
+        )
+    }
+    val gridDisabled = busy || (!overwriteRated && unratedCount == 0)
+
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = {
@@ -329,18 +355,55 @@ fun FolderRatingDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val unratedLbl = "${strings.songs.songsScopeUnrated} ($unratedCount)"
+                    val allLbl = "${strings.songs.songsScopeAll} ($totalCount)"
+                    if (!overwriteRated) {
+                        Button(
+                            onClick = { overwriteRated = false },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = SkyAccent),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(unratedLbl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { overwriteRated = true },
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, SlateBorder),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(allLbl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { overwriteRated = false },
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, SlateBorder),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(unratedLbl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = { overwriteRated = true },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberWarn),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(allLbl, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = SkyAccent.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, SkyAccent.copy(alpha = 0.4f)),
+                    color = accentColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f)),
                 ) {
                     Text(
-                        text = String.format(
-                            Locale.ROOT,
-                            strings.songs.songsRateFolderHintFmt,
-                            unratedCount,
-                            totalCount,
-                        ),
+                        text = hintText,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp),
                     )
@@ -357,9 +420,9 @@ fun FolderRatingDialog(
                 RatingLevelPickerGrid(
                     strings = strings,
                     currentLevel = null,
-                    includeZero = false,
-                    busy = busy,
-                    onPick = onPick,
+                    includeZero = overwriteRated,
+                    busy = gridDisabled,
+                    onPick = { lvl -> onPick(lvl, overwriteRated) },
                 )
                 Spacer(Modifier.height(2.dp))
             }

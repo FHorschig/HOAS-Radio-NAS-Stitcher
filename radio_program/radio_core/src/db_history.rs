@@ -665,14 +665,15 @@ fn dedup_non_blank_paths(file_paths: &[String]) -> Vec<String> {
     unique
 }
 
-pub fn rate_unrated_files(
+pub fn rate_folder_files(
     conn: &mut Connection,
     file_paths: &[String],
     source_id: Option<&str>,
     level: i32,
+    overwrite_rated: bool,
     now_iso: Option<&str>,
 ) -> Result<BulkRatingResult, CoreError> {
-    validate_rating_level(level, false)?;
+    validate_rating_level(level, overwrite_rated)?;
     let unique = dedup_non_blank_paths(file_paths);
     if unique.is_empty() {
         return Ok(BulkRatingResult {
@@ -684,7 +685,11 @@ pub fn rate_unrated_files(
     let now = parse_utc(now_iso);
     let now_str = now.to_rfc3339();
     let tx = conn.transaction()?;
-    let rated = fetch_rated_paths_in_tx(&tx, &unique)?;
+    let rated = if overwrite_rated {
+        HashSet::new()
+    } else {
+        fetch_rated_paths_in_tx(&tx, &unique)?
+    };
     let mut updated_votes = Vec::new();
     let mut skipped_count = 0u32;
     {
@@ -724,6 +729,16 @@ pub fn rate_unrated_files(
         skipped_count,
         updated_votes,
     })
+}
+
+pub fn rate_unrated_files(
+    conn: &mut Connection,
+    file_paths: &[String],
+    source_id: Option<&str>,
+    level: i32,
+    now_iso: Option<&str>,
+) -> Result<BulkRatingResult, CoreError> {
+    rate_folder_files(conn, file_paths, source_id, level, false, now_iso)
 }
 
 pub fn list_music_play_stats(conn: &Connection) -> Result<Vec<MusicPlayStats>, CoreError> {

@@ -21,11 +21,17 @@ export const EN_SONGS = {
   songs_rate_folder: "Rate folder",
   songs_rate_root_folder: "Rate root folder",
   songs_rate_folder_title: 'Rate folder "{name}"',
+  songs_scope_unrated: "Unrated",
+  songs_scope_all: "All",
   songs_rate_folder_hint:
     "{unrated} unrated of {total} songs will be set to this level. " +
     "Already rated songs stay unchanged.",
+  songs_rate_folder_hint_all:
+    "All {total} songs in this folder will be set to this level " +
+    "(existing ratings will be overwritten).",
   songs_rate_folder_done:
     "{rated} rated · {skipped} already rated skipped",
+  songs_rate_folder_done_all: "{rated} songs updated",
   songs_all_rated: "All songs are already rated.",
   songs_rate_song_title: "Rate song",
   songs_rating_unrated: "Unrated",

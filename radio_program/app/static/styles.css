@@ -705,6 +705,12 @@ body.is-dragging, body.is-dragging * {
 .songs-summary-bar {
   margin-bottom: 10px;
 }
+.folder-scope-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 10px;
+}
 .songs-tree-list {
   display: flex;
   flex-direction: column;

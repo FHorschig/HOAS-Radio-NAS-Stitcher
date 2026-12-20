@@ -39,7 +39,7 @@ The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radi
 .github/workflows/
 └── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml              # HAOS add-on manifest (v0.7.0, Ingress + Port 8000 + /media + HA API)
+├── config.yaml              # HAOS add-on manifest (v0.7.2, Ingress + Port 8000 + /media + HA API)
 ├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
 ├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
 ├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
@@ -85,7 +85,7 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.7.0"
+version: "0.7.2"
 image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -483,7 +483,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `GET ./api/songs/details?source_id=&file_path=` | Extract ID3/tag metadata (`ffprobe`), duration, bitrate, global vote state, and play stats (Ingress only) |
 | `GET ./api/songs/preview?source_id=&file_path=` | Serve local audio file via `FileResponse` bypassing GZip for `206 Partial Content` seeking (Ingress only) |
 | `POST ./api/songs/rate` | Body `{ source_id, file_path, level: -1\|0\|1..4 }` — set global rating level (`0` clears; `1..4` sets exact weight) and sync queue |
-| `POST ./api/songs/rate-folder` | Body `{ source_id, folder_path, level: -1\|1..4 }` — recursively rate **only unrated** (`vote == 0 && like_count == 0`) songs under `MEDIA_DIR`-relative `folder_path` |
+| `POST ./api/songs/rate-folder` | Body `{ source_id, folder_path, level: -1\|0\|1..4, overwrite_rated?: bool }` — recursively rate unrated songs (or overwrite all songs, including clearing with `0`, when `overwrite_rated: true`) under `MEDIA_DIR`-relative `folder_path` |
 
 #### Portable JSON Config Export & Import (`config_io.rs`)
 - **Preserved Entities (HAOS `0.6.5+` / Android `v1.8.1+`):** JSON exports include all root sources (including `file` folders), all Contents (including Music Contents with relative selections/exclusions), and all program slots (including multiple slots sharing a Music Content/source).
@@ -554,15 +554,15 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 - **Test Source** (`Quelle testen`) button (`POST ./api/sources/test`) formatting the structured `preview` object via `i18n.js` (file count, matched episode count, and next episode title & publish date).
 
 #### 5. Songs Browser Screen (5th Bottom Tab — Between Programs & Content)
-- **Navigation (`bottom_nav.js`, `#songs`):** Five bottom-navigation tabs: **Programs**, **Songs**, **Content**, **Sources**, and **Settings**.
+- **Navigation (`bottom_nav.js`, `#songs`):** Five single-line ellipsized bottom-navigation tabs: **Programs** (`Programme`), **Songs**, **Content** (`Inhalte`), **Sources** (`Quellen`), and **Settings** (`Optionen` in DE, keeping the screen heading as `Einstellungen`).
 - **Tree view & controls:** Select any root `file` source, expand/collapse folders recursively with aggregated folder stats (song count, unrated count, rated counts), search by title/path, filter (all / unrated / rated / disliked), and sort (name, rating, play count).
 - **Details, Listen-In & Queue:**
   - **Details modal:** Displays `ffprobe` ID3 tags (title, artist, album, year, genre), duration, bitrate, global vote/hotness weight, and cumulative play count.
   - **Local preview player:** In-browser `<audio id="song-preview-audio">` fetching `./api/songs/preview?source_id=&file_path=` (uncompressed HTTP Range seeking via `206 Partial Content`). Starting a preview pauses live stream preview and restores it on close/leave; leaving `#songs` stops preview cleanly. Previews never record play history or mutate the queue.
   - **Queue Now:** Reuses `POST ./api/stream/upcoming/manual` (up to 5 items; surfaces `manual_queue_full` on `409`).
-- **Rating & Unrated-Only Folder Rating:**
+- **Rating & Folder Rating (`Unrated` / `All` Toggle):**
   - Single songs support Dislike (`-1`), Clear/Unrated (`0`), and Like levels `1`–`4` (weights `2.00×`, `2.75×`, `3.50×`, `4.25×`).
-  - Folder rating applies `-1` or `1`–`4` recursively **only to unrated songs** (`vote == 0 && like_count == 0`), preserving all previously rated or disliked tracks untouched.
+  - Folder rating offers a two-state **Unrated** / **All** toggle (defaults to **Unrated** when unrated tracks exist, or **All** when all tracks are rated): **Unrated** applies `-1` or `1`–`4` recursively only to unrated songs (`vote == 0 && like_count == 0`), while **All** (`overwrite_rated: true`) overwrites existing ratings and also allows `0` to clear a folder back to neutral.
 
 ---
 
