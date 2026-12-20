@@ -2,13 +2,8 @@ import logging
 import sqlite3
 
 from app import engine_actions, engine_switch
+from app import engine_promote as ep
 from app.engine_actions import ClockPair, ControllerDeps
-from app.engine_promote import (
-    enter_silent_error,
-    promote_controller_from_prewarm,
-    record_stop_history,
-    sync_live_state_and_history,
-)
 from app.engine_resolve import PlanOutcome, PlaybackPlanner
 from app.engine_state import ActivePlayback, TrackPlan, TransitionMode
 from app.engine_transitions import (
@@ -68,8 +63,10 @@ class PlaybackController:
         self, program: ProgramDetail, active: ActivePlayback, mono: float
     ) -> None:
         """Check PCM readiness, history ticks, worker health, and schedule."""
-        await sync_live_state_and_history(self, self._deps, active)
-        if not await self._check_worker_health(program, active):
+        await ep.sync_live_state_and_history(self, self._deps, active)
+        if await self._check_worker_health(program, active):
+            return
+        if not await ep.preempt_live_radio_if_queued(self, program, active):
             await self._check_schedule(program, active, mono)
 
     async def _check_worker_health(
@@ -107,9 +104,7 @@ class PlaybackController:
         self, program: ProgramDetail, mono: float
     ) -> None:
         """Probe primary source; only switch if it actually became playable."""
-        out = await engine_actions.probe_recovery(
-            self._deps, self.runtime, program, mono
-        )
+        out = await ep.probe_recovery(self._deps, self.runtime, program, mono)
         if out is not None:
             mode = TransitionMode(not self.prewarm_mode)
             await self._apply_outcome(program, out, mode)
@@ -122,7 +117,7 @@ class PlaybackController:
             await self._handle_failure(program, active, "decode_failed")
             return
         self.runtime.nas_errors = 0
-        await record_stop_history(self, self._deps, active, clean_eof=True)
+        await ep.record_stop_history(self, self._deps, active, clean_eof=True)
         out, mode = await engine_switch.resolve_eof_next(
             self._deps, self.runtime, program, active
         )
@@ -163,7 +158,7 @@ class PlaybackController:
             self._deps.cfg.retries.status_note_ttl_sec,
         )
         if outcome.plan is None:
-            await enter_silent_error(
+            await ep.enter_silent_error(
                 self, self._deps, mono, mode.preserve_eof_tail
             )
             return
@@ -211,7 +206,7 @@ class PlaybackController:
     ) -> None:
         """Finalize play history and always stop the old worker."""
         try:
-            await record_stop_history(self, self._deps, old, clean_eof)
+            await ep.record_stop_history(self, self._deps, old, clean_eof)
         except sqlite3.Error as exc:
             LOGGER.warning("Playback end history error: %s", exc)
         finally:
@@ -219,7 +214,7 @@ class PlaybackController:
 
     async def promote_from_prewarm(self) -> bool:
         """Exit prewarm mode cleanly; return True if worker was replaced."""
-        return await promote_controller_from_prewarm(self, self._deps)
+        return await ep.promote_controller_from_prewarm(self, self._deps)
 
     async def teardown(self, clean_eof: bool) -> None:
         """Stop active worker and finalize its play history."""

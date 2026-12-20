@@ -163,12 +163,21 @@ async def sleep_next_tick(
     return nxt
 
 
+def _clear_live_manual_preroll(pctx: PumpContext, had_prev: bool) -> None:
+    """Clear stale radio preroll when live tick switches to manual item."""
+    plan = getattr(pctx.ctrl.active, "plan", None)
+    if had_prev and plan is not None and plan.details.is_manual:
+        pctx.encoder.clear_preroll()
+
+
 def _handle_worker_changed(pctx: PumpContext, had_prev: bool) -> None:
     """Reset burst/preroll on prewarm swap or wake pump when starting."""
     if pctx.ctrl.prewarm_mode and had_prev:
         pctx.encoder.clear_preroll()
         pctx.coord.reset_for_start(pctx.cfg.prewarm.cold_start_burst_ticks)
-    elif should_wait_early(pctx):
+        return
+    _clear_live_manual_preroll(pctx, had_prev)
+    if should_wait_early(pctx):
         pctx.coord.wake()
 
 

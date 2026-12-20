@@ -3,10 +3,13 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 from app import engine_switch
-from app.engine_actions import ControllerDeps
+from app.engine_actions import ControllerDeps, record_recovery_miss
 from app.engine_prewarm import PumpContext
+from app.engine_resolve import PlanOutcome
+from app.engine_schedule import should_preempt_radio_for_manual
 from app.engine_state import ActivePlayback
-from app.engine_transitions import schedule_next_retry
+from app.engine_transitions import EngineRuntime, schedule_next_retry
+from app.manual_queue import peek_manual_outcome, pop_manual_outcome
 from app.models import ProgramDetail
 
 if TYPE_CHECKING:
@@ -154,6 +157,52 @@ async def record_stop_history(
     """Persist playback end history when live listeners were attached."""
     if not ctrl.prewarm_mode:
         await deps.history.on_playback_ended(old, clean_eof=clean_eof)
+
+
+async def preempt_live_radio_if_queued(
+    ctrl: "PlaybackController",
+    program: ProgramDetail,
+    active: ActivePlayback,
+) -> bool:
+    """Preempt live radio immediately when manual queue is non-empty."""
+    has_manual = bool(ctrl.runtime.manual_queue_for(program.id))
+    if not should_preempt_radio_for_manual(
+        active, has_manual, ctrl.prewarm_mode
+    ):
+        return False
+    await ctrl.switch_to_planned(program, crossfade=True)
+    return True
+
+
+async def _manual_or_recovered(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program_id: str,
+    recovered: PlanOutcome,
+) -> PlanOutcome:
+    """Return next playable manual item ahead of recovered primary."""
+    if not runtime.manual_queue_for(program_id):
+        return recovered
+    getter = peek_manual_outcome if runtime.prewarm_mode else pop_manual_outcome
+    manual = await getter(deps.db, deps.planner.resolver, runtime, program_id)
+    return manual if manual is not None else recovered
+
+
+async def probe_recovery(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program: ProgramDetail,
+    mono: float,
+) -> PlanOutcome | None:
+    """Probe primary source; yield to manual queue if primary recovered."""
+    out = await deps.planner.resolve_primary(
+        program, deps.clocks.now_fn(), runtime.skipped_for(program.id)
+    )
+    if out.plan is not None:
+        runtime.failed_sources.clear()
+        return await _manual_or_recovered(deps, runtime, program.id, out)
+    record_recovery_miss(runtime, program.id, out, mono, deps.cfg)
+    return None
 
 
 def _detach_eof_tail(

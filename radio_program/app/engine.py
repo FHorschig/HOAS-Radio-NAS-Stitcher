@@ -47,10 +47,9 @@ class StreamEngine:
         )
         self.upcoming = elc.build_upcoming(
             deps,
-            self._ctrl,
+            self._pctx,
             self._tasks.lock,
             self.skip_slot,
-            self._encoder.clear_preroll,
         )
 
     def _now(self) -> datetime:

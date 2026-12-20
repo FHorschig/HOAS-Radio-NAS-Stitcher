@@ -177,23 +177,6 @@ async def resolve_planned_next(
     )
 
 
-async def probe_recovery(
-    deps: ControllerDeps,
-    runtime: EngineRuntime,
-    program: ProgramDetail,
-    mono: float,
-) -> PlanOutcome | None:
-    """Probe primary source; return outcome if playable else record miss."""
-    out = await deps.planner.resolve_primary(
-        program, deps.clocks.now_fn(), runtime.skipped_for(program.id)
-    )
-    if out.plan is not None:
-        runtime.failed_sources.clear()
-        return out
-    record_recovery_miss(runtime, program.id, out, mono, deps.cfg)
-    return None
-
-
 async def _resolve_after_song_skip(
     deps: ControllerDeps,
     runtime: EngineRuntime,

@@ -113,6 +113,17 @@ def needs_schedule_switch(
     return _slot_or_radio_switch(active, program, now, skipped, radio_ctx)
 
 
+def should_preempt_radio_for_manual(
+    active: ActivePlayback,
+    has_manual: bool,
+    prewarm_mode: bool = False,
+) -> bool:
+    """Return True when live radio should yield immediately to manual queue."""
+    return (
+        not prewarm_mode and active.plan.source.type == "radio" and has_manual
+    )
+
+
 def resolve_crossfade_ms(
     old: ActivePlayback | None,
     new_source: Source,

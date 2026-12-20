@@ -11,7 +11,7 @@ from app.engine_prewarm import PumpContext
 from app.engine_promote import teardown_engine_locked
 from app.engine_resolve import PlaybackPlanner
 from app.engine_state import EngineDeps
-from app.engine_wiring import EngineTasks
+from app.engine_wiring import EngineTasks, should_wait_early
 from app.models import ProgramDetail
 from app.proc_utils import cancel_task
 from app.upcoming import EngineHooks, UpcomingContext, UpcomingService
@@ -46,24 +46,41 @@ def build_controller(
     return PlaybackController(ctrl_deps)
 
 
+def _sync_pump_after_preempt(pctx: PumpContext) -> None:
+    """Clear stale radio preroll and re-arm or wake pump after preempt."""
+    pctx.encoder.clear_preroll()
+    if pctx.ctrl.prewarm_mode:
+        pctx.coord.reset_for_start(pctx.cfg.prewarm.cold_start_burst_ticks)
+    elif should_wait_early(pctx):
+        pctx.coord.wake()
+
+
+async def _preempt_radio(pctx: PumpContext, prog: ProgramDetail) -> None:
+    """Preempt live or prewarmed radio immediately for manual queue."""
+    act = pctx.ctrl.active
+    if act is None or act.plan.source.type != "radio":
+        return
+    await pctx.ctrl.switch_to_planned(prog, not pctx.ctrl.prewarm_mode)
+    _sync_pump_after_preempt(pctx)
+
+
 def build_upcoming(
     deps: EngineDeps,
-    ctrl: PlaybackController,
+    pctx: PumpContext,
     lock: asyncio.Lock,
     skip_slot_fn: Callable[[], Awaitable[None]],
-    clear_preroll_fn: Callable[[], None],
 ) -> UpcomingService:
     """Assemble UpcomingService bound to engine runtime, lock, and hooks."""
+    ctrl = pctx.ctrl
 
-    async def _preempt_radio(prog: ProgramDetail) -> None:
-        await ctrl.switch_to_planned(prog, True)
-        clear_preroll_fn()
+    async def _on_preempt_radio(prog: ProgramDetail) -> None:
+        await _preempt_radio(pctx, prog)
 
     hooks = EngineHooks(
         active_fn=lambda: None if ctrl.prewarm_mode else ctrl.active,
         state_fn=lambda: "dormant" if ctrl.prewarm_mode else ctrl.state,
         skip_active_slot_fn=skip_slot_fn,
-        preempt_radio_fn=_preempt_radio,
+        preempt_radio_fn=_on_preempt_radio,
         overrun_cap_sec=deps.options.config.retries.overrun_cap_sec,
     )
     ctx = UpcomingContext(

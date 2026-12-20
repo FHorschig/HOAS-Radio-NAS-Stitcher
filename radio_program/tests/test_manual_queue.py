@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,8 +10,17 @@ from app import engine_switch
 from app.cast import CastManager
 from app.db import Database
 from app.engine import EngineDeps, EngineOptions, StreamEngine
-from app.engine_state import ActivePlayback, TrackDetails, TrackPlan
+from app.engine_proc import InputWorker
+from app.engine_schedule import should_preempt_radio_for_manual
+from app.engine_state import (
+    ActivePlayback,
+    ManualQueueItem,
+    TrackDetails,
+    TrackPlan,
+)
+from app.engine_wiring import run_ctrl_step
 from app.main import create_ingress_app
+from app.manual_catalog import enqueue_manual_upcoming
 from app.media_roots import MediaRoots
 from app.models import (
     ProgramCreate,
@@ -20,6 +29,8 @@ from app.models import (
     Source,
     SourcePayload,
 )
+from app.models_upcoming import QueueManualAddRequest
+from app.pcm import CHUNK_BYTES
 from app.routes.deps import AppServices
 from app.scheduler import EpisodeInfo, SlotMatch
 from app.sources import SourceResolver
@@ -27,8 +38,15 @@ from app.sources_media import ProbeResult
 from tests.helpers import (
     BERLIN_TZ,
     HTTP_BAD_REQUEST,
+    FakeProcess,
     berlin_dt,
+    make_source,
     make_test_config,
+)
+from tests.test_startup_prewarm import (
+    _engine_ctx,
+    _wait_async,
+    _wait_until,
 )
 from tests.test_upcoming_routes import (
     HTTP_CONFLICT,
@@ -38,6 +56,10 @@ from tests.test_upcoming_routes import (
 )
 
 MAX_MANUAL = 5
+_RADIO_PCM = b"\x01\x00" * (CHUNK_BYTES // 2)
+_FILE_PCM = b"\x02\x00" * (CHUNK_BYTES // 2)
+_MP3_SYNC = b"\xff\xfb\x90\x00" + (b"a" * 413)
+_EXP_TWO = 2
 
 
 def _fake_rss_xml() -> str:
@@ -460,3 +482,273 @@ async def test_delete_program_prunes_runtime_manual_and_skips(
         assert res.status_code == HTTP_OK
         assert p2.id not in rt.manual_queue
         assert p2.id not in rt.skipped_slots
+
+
+def _pcm_proc(chunk: bytes, count: int) -> FakeProcess:
+    """Create open stalled FakeProcess preloaded with repeated PCM chunks."""
+    proc = FakeProcess(stall=True)
+    for _ in range(count):
+        proc.push_pcm(chunk)
+    return proc
+
+
+def _set_program_sources(db: Database, source_ids: list[str]) -> str:
+    """Replace active program source chain and return program ID."""
+    prog = db.get_active_program()
+    db.update_program(
+        prog.id,
+        ProgramUpdate(name=prog.name, source_ids=source_ids, crossfade_ms=500),
+    )
+    return prog.id
+
+
+def _has_aligned_chunk(buf: bytearray, target: bytes) -> bool:
+    """Return True if target appears at a CHUNK_BYTES boundary in buf."""
+    return any(
+        buf[pos : pos + CHUNK_BYTES] == target
+        for pos in range(0, len(buf), CHUNK_BYTES)
+    )
+
+
+def _active_of_type(src_type: str) -> ActivePlayback:
+    """Build minimal ActivePlayback for the requested source type."""
+    return _make_active_radio("p1", make_source(f"s_{src_type}", src_type))
+
+
+def test_should_preempt_radio_for_manual_policy() -> None:
+    """Pure predicate matches only non-prewarm live radio with manual item."""
+    radio = _active_of_type("radio")
+    nas = _active_of_type("file")
+    pod = _active_of_type("podcast")
+    assert should_preempt_radio_for_manual(radio, True, False) is True
+    assert should_preempt_radio_for_manual(radio, False, False) is False
+    assert should_preempt_radio_for_manual(radio, True, True) is False
+    assert should_preempt_radio_for_manual(nas, True, False) is False
+    assert should_preempt_radio_for_manual(pod, True, False) is False
+
+
+async def _wait_status_source(
+    engine: StreamEngine, source_id: str, state: str = "playing"
+) -> None:
+    """Poll engine status until state and active_source_id match."""
+
+    async def _pred() -> bool:
+        st = await engine.get_status()
+        return st.state == state and st.active_source_id == source_id
+
+    await _wait_async(_pred)
+
+
+def _make_radio_or_file_dec(
+    file_procs: list[FakeProcess] | None = None,
+    count: int = 60,
+) -> Callable[[list[str]], FakeProcess]:
+    """Return fake decoder factory producing distinct radio vs file PCM."""
+
+    def _dec(cmd: list[str]) -> FakeProcess:
+        if "http" in " ".join(cmd):
+            return _pcm_proc(_RADIO_PCM, count)
+        proc = _pcm_proc(_FILE_PCM, 20 if file_procs is not None else count)
+        if file_procs is not None:
+            file_procs.append(proc)
+        return proc
+
+    return _dec
+
+
+async def _start_live_radio(env: object) -> tuple[object, object]:
+    """Subscribe to live radio and wait for aligned radio PCM output."""
+    engine = env.engine  # type: ignore[attr-defined]
+    sub = engine.subscribe()
+    await anext(sub)
+    await _wait_status_source(engine, "br3_live")
+    enc = env.encoders[0].stdin  # type: ignore[attr-defined]
+    assert enc is not None
+    await _wait_until(lambda: _has_aligned_chunk(enc.written, _RADIO_PCM))
+    return sub, enc
+
+
+async def _assert_live_radio_preempt_and_return(
+    env: object,
+    file_procs: list[FakeProcess],
+) -> None:
+    """Subscribe live radio, enqueue song, assert PCM handoff and return."""
+    engine = env.engine  # type: ignore[attr-defined]
+    sub, enc = await _start_live_radio(env)
+    req = QueueManualAddRequest(source_id="nas_default", file_path="a.mp3")
+    up = await enqueue_manual_upcoming(engine.upcoming, req)
+    assert up.current is not None and up.current.is_manual
+    assert up.current.file_path == "a.mp3"
+    assert not any(it.is_manual for it in up.items)
+    await _wait_until(
+        lambda: (
+            env.decoders[0].terminated  # type: ignore[attr-defined]
+            and _has_aligned_chunk(enc.written, _FILE_PCM)  # type: ignore[attr-defined]
+        )
+    )
+    file_procs[0].finish(0)
+    await _wait_status_source(engine, "br3_live")
+    await sub.aclose()  # type: ignore[attr-defined]
+
+
+async def test_live_engine_queue_now_preempts_radio_audio_and_returns_to_radio(
+    tmp_path: Path,
+) -> None:
+    """Queue Now preempts live radio PCM, plays song, then resumes radio."""
+    file_procs: list[FakeProcess] = []
+    dec = _make_radio_or_file_dec(file_procs)
+    async with _engine_ctx(tmp_path, dec, burst=3) as env:
+        _set_program_sources(env.db, ["br3_live", "nas_default"])
+        await _assert_live_radio_preempt_and_return(env, file_procs)
+
+
+async def _seed_preroll(engine: StreamEngine, enc_proc: FakeProcess) -> None:
+    """Enable preroll and feed valid MP3 sync frames into fake encoder."""
+    enc = engine._encoder  # pylint: disable=protected-access
+    enc.set_preroll_enabled(True)
+    enc_proc.push_pcm(_MP3_SYNC * _EXP_TWO)
+    await _wait_until(lambda: enc.preroll_bytes > 0)
+
+
+def _mount_live_radio_with_manual(
+    db: Database,
+    ctrl: object,
+    pid: str,
+) -> None:
+    """Mount live radio worker and append a manual item without preemption."""
+    radio = db.get_source("br3_live")
+    nas = db.get_source("nas_default")
+    assert radio is not None and nas is not None
+    worker = InputWorker(_pcm_proc(_RADIO_PCM, 40), True)
+    plan = TrackPlan(radio, radio.url or "", True, radio.name)
+    ctrl.active = ActivePlayback(pid, plan, worker, 0.0)  # type: ignore[attr-defined]
+    ctrl.state = "playing"  # type: ignore[attr-defined]
+    ctrl.runtime.manual_queue_for(pid).append(  # type: ignore[attr-defined]
+        ManualQueueItem("m1", nas, "a", file_path="a.mp3")
+    )
+
+
+async def _step_live_radio_with_manual(env: object, pid: str) -> None:
+    """Start encoder, mount live radio with manual item, and run one step."""
+    engine = env.engine  # type: ignore[attr-defined]
+    enc = engine._encoder  # pylint: disable=protected-access
+    await enc.ensure_started()
+    await _seed_preroll(engine, env.encoders[0])  # type: ignore[attr-defined]
+    _mount_live_radio_with_manual(env.db, engine._ctrl, pid)  # type: ignore[attr-defined]  # pylint: disable=protected-access
+    await run_ctrl_step(engine._pctx, engine._tasks.lock)  # pylint: disable=protected-access
+
+
+async def test_ctrl_step_preempts_live_radio_when_manual_queue_populated(
+    tmp_path: Path,
+) -> None:
+    """run_ctrl_step preempts live radio if manual_queue is non-empty."""
+    dec = _make_radio_or_file_dec(count=40)
+    async with _engine_ctx(tmp_path, dec, burst=3) as env:
+        pid = _set_program_sources(env.db, ["br3_live"])
+        await _step_live_radio_with_manual(env, pid)
+        ctrl = env.engine._ctrl  # pylint: disable=protected-access
+        enc = env.engine._encoder  # pylint: disable=protected-access
+        assert ctrl.active is not None and ctrl.active.plan.details.is_manual
+        assert ctrl.active.plan.details.file_path == "a.mp3"
+        assert not ctrl.runtime.manual_queue_for(pid)
+        assert enc.preroll_bytes == 0
+
+
+def _mount_fallback_nas(
+    db: Database,
+    media: Path,
+    ctrl: object,
+    pid: str,
+) -> None:
+    """Mount active NAS fallback track while br3_live is marked failed."""
+    nas = db.get_source("nas_default")
+    assert nas is not None
+    det = TrackDetails(file_path="a.mp3", on_fallback=True)
+    fb_plan = TrackPlan(nas, str(media / "a.mp3"), False, "a", det)
+    worker = InputWorker(_pcm_proc(_FILE_PCM, 20), False)
+    ctrl.active = ActivePlayback(pid, fb_plan, worker, 0.0)  # type: ignore[attr-defined]
+    ctrl.state = "playing"  # type: ignore[attr-defined]
+    ctrl.runtime.failed_sources.add("br3_live")  # type: ignore[attr-defined]
+
+
+async def _mount_and_queue_fallback(env: object, pid: str) -> None:
+    """Mount NAS fallback and enqueue b.mp3 without preempting fallback."""
+    ctrl = env.engine._ctrl  # type: ignore[attr-defined]  # pylint: disable=protected-access
+    _mount_fallback_nas(env.db, env.media, ctrl, pid)  # type: ignore[attr-defined]
+    req = QueueManualAddRequest(source_id="nas_default", file_path="b.mp3")
+    await enqueue_manual_upcoming(env.engine.upcoming, req)  # type: ignore[attr-defined]
+    assert ctrl.active is not None
+    assert ctrl.active.plan.details.file_path == "a.mp3"
+    assert len(ctrl.runtime.manual_queue_for(pid)) == 1
+
+
+async def test_fallback_recovery_plays_manual_queue_instead_of_radio(
+    tmp_path: Path,
+) -> None:
+    """Fallback recovery switches to queued manual song instead of radio."""
+    async with _engine_ctx(
+        tmp_path, lambda _c: _pcm_proc(_FILE_PCM, 20), burst=3
+    ) as env:
+        pid = _set_program_sources(env.db, ["br3_live", "nas_default"])
+        await _mount_and_queue_fallback(env, pid)
+        ctrl = env.engine._ctrl  # pylint: disable=protected-access
+        await ctrl._retry_recovery(env.db.get_active_program(), 999.0)  # pylint: disable=protected-access
+        assert "br3_live" not in ctrl.runtime.failed_sources
+        assert ctrl.active is not None and ctrl.active.plan.details.is_manual
+        assert ctrl.active.plan.details.file_path == "b.mp3"
+        assert not ctrl.runtime.manual_queue_for(pid)
+        assert not any("br3" in " ".join(c) for c, _ in env.spawns)
+
+
+async def _prewarm_radio_ready(env: object) -> None:
+    """Prewarm active radio program and seed encoder preroll bytes."""
+    engine = env.engine  # type: ignore[attr-defined]
+    ctrl = engine._ctrl  # pylint: disable=protected-access
+    await engine.prewarm(wait_ready_sec=0.05)
+    await _wait_until(
+        lambda: (
+            ctrl.active is not None
+            and ctrl.active.plan.source.id == "br3_live"
+            and bool(env.encoders)  # type: ignore[attr-defined]
+        )
+    )
+    await _seed_preroll(engine, env.encoders[0])  # type: ignore[attr-defined]
+
+
+async def _assert_prewarm_swapped(env: object) -> None:
+    """Queue a.mp3 over parked radio; assert swap and preroll clear."""
+    engine = env.engine  # type: ignore[attr-defined]
+    ctrl = engine._ctrl  # pylint: disable=protected-access
+    req = QueueManualAddRequest(source_id="nas_default", file_path="a.mp3")
+    up = await enqueue_manual_upcoming(engine.upcoming, req)
+    assert ctrl.prewarm_mode is True and up.current is None
+    assert up.state == "dormant" and up.items[0].is_manual is True
+    assert ctrl.active is not None and ctrl.active.plan.details.is_manual
+    await _wait_until(lambda: env.decoders[0].terminated)  # type: ignore[attr-defined]
+    preroll = bytes(engine._encoder._preroll)  # pylint: disable=protected-access
+    assert _MP3_SYNC not in preroll
+
+
+async def _assert_promoted_manual(env: object, pid: str) -> None:
+    """Subscribe to swapped parked manual track and verify clean promotion."""
+    engine = env.engine  # type: ignore[attr-defined]
+    ctrl = engine._ctrl  # pylint: disable=protected-access
+    sub = engine.subscribe()
+    await anext(sub)
+    await _wait_status_source(engine, "nas_default")
+    assert (await engine.get_status()).current_file_path == "a.mp3"
+    assert not ctrl.runtime.manual_queue_for(pid)
+    assert len(env.decoders) == _EXP_TWO  # type: ignore[attr-defined]
+    await sub.aclose()
+
+
+async def test_prewarmed_radio_swaps_to_parked_manual_and_promotes_cleanly(
+    tmp_path: Path,
+) -> None:
+    """Queue Now swaps prewarmed radio to parked manual and promotes cleanly."""
+    dec = _make_radio_or_file_dec(count=60)
+    async with _engine_ctx(tmp_path, dec, burst=3) as env:
+        pid = _set_program_sources(env.db, ["br3_live", "nas_default"])
+        await _prewarm_radio_ready(env)
+        await _assert_prewarm_swapped(env)
+        await _assert_promoted_manual(env, pid)

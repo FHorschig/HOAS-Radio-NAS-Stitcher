@@ -180,13 +180,8 @@ async def _maybe_preempt_radio(
     ctx: UpcomingContext,
     program: ProgramDetail,
 ) -> None:
-    """Preempt live radio immediately when a manual entry is queued."""
-    active = ctx.hooks.active_fn()
-    if (
-        active is not None
-        and active.plan.source.type == "radio"
-        and ctx.hooks.preempt_radio_fn is not None
-    ):
+    """Preempt live or prewarmed radio when a manual entry is queued."""
+    if ctx.hooks.preempt_radio_fn is not None:
         await ctx.hooks.preempt_radio_fn(program)
 
 
