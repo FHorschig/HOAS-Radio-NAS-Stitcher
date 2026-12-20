@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from tests.test_frontend_unsaved import EXPECTED_LANG_COUNT, STATIC, STRINGS_KT
@@ -66,17 +67,19 @@ def test_header_vote_hotness_buttons() -> None:
 
 
 def test_bottom_nav_and_sources_route() -> None:
-    """Assert index.html, bottom_nav.js, and app.js wire 4 bottom tabs."""
+    """Assert index.html, bottom_nav.js, and app.js wire 5 bottom tabs."""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     nav_js = (STATIC / "bottom_nav.js").read_text(encoding="utf-8")
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert 'id="app-bottom-nav"' in html
     for token in (
         "goPrograms",
+        "goSongs",
         "goContent",
         "goSources",
         "goSettings",
         "radioIcon",
+        "musicNoteIcon",
         "contentIcon",
         "sourcesIcon",
         "settingsIcon",
@@ -84,6 +87,7 @@ def test_bottom_nav_and_sources_route() -> None:
         assert token in nav_js
     assert "./bottom_nav.js" in app_js
     assert "./sources_view.js" in app_js and "#sources" in app_js
+    assert "./songs_view.js" in app_js and "#songs" in app_js
 
 
 def test_settings_screen_wiring_and_translations() -> None:
@@ -392,3 +396,25 @@ def test_android_queue_now_buttons_and_strings() -> None:
     assert "MAX_MANUAL_QUEUE" in sheet_kt and "entry.isManual" in up_kt
     for key in ("queueNow =", "queueNowFull =", "manualBadge ="):
         assert strings_kt.count(key) == EXPECTED_LANG_COUNT
+
+
+def test_songs_browser_web_and_android_parity() -> None:
+    """Assert Songs tab, 5-column nav, i18n parity, and Android wiring."""
+    de_songs = (STATIC / "i18n_de_songs.js").read_text(encoding="utf-8")
+    en_songs = (STATIC / "i18n_en_songs.js").read_text(encoding="utf-8")
+    de_keys = set(re.findall(r"^\s+([a-z0-9_]+):", de_songs, re.MULTILINE))
+    en_keys = set(re.findall(r"^\s+([a-z0-9_]+):", en_songs, re.MULTILINE))
+    assert de_keys and de_keys == en_keys
+    assert "repeat(5, minmax(0, 1fr))" in (STATIC / "styles.css").read_text(
+        encoding="utf-8"
+    )
+    root = STRINGS_KT.parent.parent
+    app_kt = (root / "ui" / "RadioApp.kt").read_text(encoding="utf-8")
+    strings_kt = STRINGS_KT.read_text(encoding="utf-8")
+    assert (root / "ui" / "SongsScreen.kt").is_file() and (
+        root / "ui" / "SongBrowserModel.kt"
+    ).is_file()
+    assert "Icons.Default.MusicNote" in app_kt and "SongsScreen(" in app_kt
+    assert "SongPreviewPlayer(" in app_kt and "strings.tabSongs" in app_kt
+    assert strings_kt.count("tabSongs =") == EXPECTED_LANG_COUNT
+    assert strings_kt.count("songsRateFolder =") == EXPECTED_LANG_COUNT

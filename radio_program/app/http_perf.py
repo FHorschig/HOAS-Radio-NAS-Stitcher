@@ -28,7 +28,7 @@ class StreamSafeGZipMiddleware:
             await self._app(scope, receive, send)
             return
         path = str(scope.get("path", ""))
-        if path.endswith("/stream.mp3"):
+        if path.endswith(("/stream.mp3", "/api/songs/preview")):
             await self._app(scope, receive, send)
             return
         await self._gzip(scope, receive, send)

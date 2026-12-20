@@ -186,3 +186,9 @@ export function sourcesIcon() {
     "1.1.9 2 2 2h14v-2H4V6z";
   return makeIconSvg([svgNode("path", { d })]);
 }
+
+export function musicNoteIcon() {
+  const d =
+    "M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z";
+  return makeIconSvg([svgNode("path", { d })]);
+}

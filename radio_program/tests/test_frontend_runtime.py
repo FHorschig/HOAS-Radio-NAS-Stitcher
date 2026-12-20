@@ -171,6 +171,39 @@ async function runCastPrewarm() {
   return "ok";
 }
 
+async function runSongsTreeModel() {
+  const m = await import(base + "songs_tree_model.js");
+  const songs = [
+    { file_path: "rock/a.mp3", title: "A", vote: 1, like_count: 3, hotness: 3 },
+    { file_path: "rock/b.mp3", title: "B", vote: -1, like_count: 0 },
+    { file_path: "rock/live/c.mp3", title: "C", vote: 0, like_count: 0 },
+    { file_path: "pop/d.mp3", title: "D", vote: 0, like_count: 0 },
+  ];
+  const root = m.buildSongDirTree(songs);
+  if (root.stats.total !== 4 || root.stats.unrated !== 2) {
+    throw new Error("root stats=" + JSON.stringify(root.stats));
+  }
+  const rock = root.dirs.get("rock");
+  if (rock.stats.total !== 3 || rock.stats.unrated !== 1) {
+    throw new Error("rock stats=" + JSON.stringify(rock.stats));
+  }
+  if (!m.isSongUnrated(songs[2]) || m.songRatingLevel(songs[0]) !== 3) {
+    throw new Error("rating helpers failed");
+  }
+  const unr = m.filterSongTree(root, "", "unrated");
+  const live = unr.dirs.get("rock").dirs.get("live");
+  if (unr.dirs.size !== 2 || live.files.length !== 1) {
+    throw new Error("unrated filter failed");
+  }
+  const sorted = m.sortSongFiles(songs, "rating_desc");
+  const first = sorted[0].file_path;
+  const last = sorted[3].file_path;
+  if (first !== "rock/a.mp3" || last !== "rock/b.mp3") {
+    throw new Error("sort failed");
+  }
+  return "ok";
+}
+
 const wrap = async (fn) => {
   try {
     return await fn();
@@ -182,6 +215,7 @@ const out = {
   r3_h3: await wrap(runR3H3),
   r3_l2: await wrap(runR3L2),
   cast_prewarm: await wrap(runCastPrewarm),
+  songs_tree: await wrap(runSongsTreeModel),
 };
 console.log(JSON.stringify(out));
 """
@@ -215,6 +249,11 @@ def test_repeat_until_1440_round_trips_as_24_00() -> None:
 def test_cast_popover_open_triggers_prewarm_only_on_open() -> None:
     """Opening Cast popover sends ?prewarm=true; quiet poll/stop do not."""
     assert _run_node_suite()["cast_prewarm"] == "ok"
+
+
+def test_songs_tree_model_stats_and_filtering() -> None:
+    """songs_tree_model computes recursive stats, filters, and sorts."""
+    assert _run_node_suite()["songs_tree"] == "ok"
 
 
 def test_web_import_summary_includes_content_counts() -> None:

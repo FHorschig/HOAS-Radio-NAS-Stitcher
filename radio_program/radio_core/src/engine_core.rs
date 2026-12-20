@@ -15,11 +15,11 @@ use crate::engine_resolve::{
 };
 use crate::error::CoreError;
 use crate::models::{
-    ActiveSnapshot, CachedPodcastEpisode, EpisodeInfo, FadeSettings, FileMetadataRow,
-    ManualQueueEntry, ManualQueueInput, NextPlayDecision, PodcastCacheKey, ProgramCreateInput,
-    ProgramDetail, ProgramHistory, ProgramUpdateInput, ProgramsList, ProjectionData,
-    ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey, SlotMatch, Source,
-    SourceInput, SourceType, TrackVoteState, MAX_MANUAL_QUEUE,
+    ActiveSnapshot, BulkRatingResult, CachedPodcastEpisode, EpisodeInfo, FadeSettings,
+    FileMetadataRow, ManualQueueEntry, ManualQueueInput, MusicPlayStats, NextPlayDecision,
+    PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramUpdateInput,
+    ProgramsList, ProjectionData, ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey,
+    SlotMatch, Source, SourceInput, SourceType, TrackVoteState, MAX_MANUAL_QUEUE,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
@@ -330,6 +330,66 @@ impl RadioCore {
 
     pub fn list_votes(&self, now_iso: Option<String>) -> Result<Vec<TrackVoteState>, CoreError> {
         self.db.list_votes(now_iso)
+    }
+
+    pub fn set_vote_level(
+        &self,
+        file_path: String,
+        source_id: Option<String>,
+        level: i32,
+    ) -> Result<TrackVoteState, CoreError> {
+        let state = self.db.set_vote_level(file_path, source_id, level)?;
+        self.picker.apply_vote(state.clone(), None);
+        Ok(state)
+    }
+
+    pub fn set_vote_level_at(
+        &self,
+        file_path: String,
+        source_id: Option<String>,
+        level: i32,
+        now_iso: String,
+    ) -> Result<TrackVoteState, CoreError> {
+        let state = self
+            .db
+            .set_vote_level_at(file_path, source_id, level, now_iso.clone())?;
+        self.picker.apply_vote(state.clone(), Some(now_iso));
+        Ok(state)
+    }
+
+    pub fn rate_unrated_files(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let res = self.db.rate_unrated_files(file_paths, source_id, level)?;
+        self.picker
+            .apply_votes_bulk(res.updated_votes.clone(), None);
+        Ok(res)
+    }
+
+    pub fn rate_unrated_files_at(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+        now_iso: String,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let res = self
+            .db
+            .rate_unrated_files_at(file_paths, source_id, level, now_iso.clone())?;
+        self.picker
+            .apply_votes_bulk(res.updated_votes.clone(), Some(now_iso));
+        Ok(res)
+    }
+
+    pub fn list_music_play_stats(&self) -> Result<Vec<MusicPlayStats>, CoreError> {
+        self.db.list_music_play_stats()
+    }
+
+    pub fn get_music_play_stats(&self, file_path: String) -> Result<MusicPlayStats, CoreError> {
+        self.db.get_music_play_stats(file_path)
     }
 
     pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {
@@ -2107,6 +2167,110 @@ mod tests {
         assert!(!rt.manual_queue.contains_key(&p2.id));
         assert!(!rt.skipped_slots.contains_key(&p2.id));
         drop(rt);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rating_levels_bulk_unrated_and_play_stats_work() {
+        let (path, core) = temp_core("bulk_rate");
+        let now = "2026-12-01T12:00:00+00:00".to_string();
+
+        let l3 = core
+            .set_vote_level_at(
+                "a/liked.mp3".into(),
+                Some("nas_default".into()),
+                3,
+                now.clone(),
+            )
+            .unwrap();
+        assert_eq!(l3.vote, 1);
+        assert_eq!(l3.like_count, 3);
+        assert!((l3.effective_weight - 3.5).abs() < 1e-9);
+
+        core.set_vote_level_at(
+            "a/disliked.mp3".into(),
+            Some("nas_default".into()),
+            -1,
+            now.clone(),
+        )
+        .unwrap();
+        core.set_vote_level_at(
+            "a/neutral.mp3".into(),
+            Some("nas_default".into()),
+            0,
+            now.clone(),
+        )
+        .unwrap();
+
+        assert!(core
+            .rate_unrated_files_at(vec!["a/new.mp3".into()], None, 0, now.clone())
+            .is_err());
+        assert!(core
+            .set_vote_level_at("a/new.mp3".into(), None, 5, now.clone())
+            .is_err());
+
+        let bulk = core
+            .rate_unrated_files_at(
+                vec![
+                    "a/liked.mp3".into(),
+                    "a/disliked.mp3".into(),
+                    "a/neutral.mp3".into(),
+                    "a/new.mp3".into(),
+                    "a/new.mp3".into(),
+                ],
+                Some("nas_default".into()),
+                2,
+                now,
+            )
+            .unwrap();
+        assert_eq!(bulk.rated_count, 2);
+        assert_eq!(bulk.skipped_count, 2);
+        assert_eq!(
+            core.get_vote_state("a/liked.mp3".into())
+                .unwrap()
+                .like_count,
+            3
+        );
+        assert_eq!(
+            core.get_vote_state("a/disliked.mp3".into()).unwrap().vote,
+            -1
+        );
+        assert_eq!(
+            core.get_vote_state("a/neutral.mp3".into())
+                .unwrap()
+                .like_count,
+            2
+        );
+        assert_eq!(
+            core.get_vote_state("a/new.mp3".into()).unwrap().like_count,
+            2
+        );
+
+        let p2 = core
+            .create_program(ProgramCreateInput {
+                name: "P2".into(),
+                source_ids: vec!["nas_default".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        core.increment_music_play(
+            "standardprogramm".into(),
+            Some("nas_default".into()),
+            "a/new.mp3".into(),
+        )
+        .unwrap();
+        core.increment_music_play(p2.id, Some("nas_default".into()), "a/new.mp3".into())
+            .unwrap();
+        let st = core.get_music_play_stats("a/new.mp3".into()).unwrap();
+        assert_eq!(st.total_play_count, 2);
+        assert!(st.last_played_at.is_some());
+        let list = core.list_music_play_stats().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].total_play_count, 2);
+        let empty = core.get_music_play_stats("missing.mp3".into()).unwrap();
+        assert_eq!(empty.total_play_count, 0);
+        assert!(empty.last_played_at.is_none());
 
         let _ = std::fs::remove_file(path);
     }

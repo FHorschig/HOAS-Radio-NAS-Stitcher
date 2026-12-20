@@ -508,3 +508,17 @@ pub struct CachedPodcastEpisode {
     pub downloaded_at: String,
     pub is_played: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct BulkRatingResult {
+    pub rated_count: u32,
+    pub skipped_count: u32,
+    pub updated_votes: Vec<TrackVoteState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct MusicPlayStats {
+    pub file_path: String,
+    pub total_play_count: i32,
+    pub last_played_at: Option<String>,
+}

@@ -1,7 +1,9 @@
 import { EN_CACHE } from "./i18n_en_cache.js";
+import { EN_SONGS } from "./i18n_en_songs.js";
 
 export const EN = {
   ...EN_CACHE,
+  ...EN_SONGS,
   app_title: "Radio Program",
   active_badge: "Active",
   dormant: "Dormant",

@@ -163,6 +163,37 @@ pub fn evaluate_vote_state(state: TrackVoteState, now_iso: String) -> TrackVoteS
     )
 }
 
+pub fn is_vote_unrated(state: Option<&TrackVoteState>) -> bool {
+    match state {
+        None => true,
+        Some(s) => s.vote == 0 && s.like_count == 0,
+    }
+}
+
+pub fn apply_vote_level(file_path: &str, level: i32, now: DateTime<Utc>) -> TrackVoteState {
+    if level < 0 {
+        return hydrate_vote_state(file_path, -1, 0, 0.0, None, now);
+    }
+    if level == 0 {
+        return hydrate_vote_state(file_path, 0, 0, 0.0, None, now);
+    }
+    let clamped = level.clamp(1, HOTNESS_MAX as i32);
+    hydrate_vote_state(
+        file_path,
+        1,
+        clamped,
+        clamped as f64,
+        Some(now.to_rfc3339()),
+        now,
+    )
+}
+
+#[uniffi::export]
+pub fn compute_vote_level(file_path: String, level: i32, now_iso: String) -> TrackVoteState {
+    let now = parse_utc(Some(&now_iso));
+    apply_vote_level(&file_path, level, now)
+}
+
 fn pop_disliked(
     disliked: &[String],
     disliked_deck: &mut Vec<String>,
@@ -581,6 +612,16 @@ pub fn mutate_queue_for_vote(
     rebalance_neutral_copies(queue, known_files, &state.file_path, last, rng);
 }
 
+pub fn repair_queue_after_bulk_strip(
+    queue: &mut Vec<String>,
+    last_track: Option<&str>,
+    rng: &mut StdRng,
+) {
+    if queue.len() > 1 {
+        repair_no_adjacent(queue, last_track, rng);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,6 +1030,29 @@ mod tests {
         mutate_queue_for_vote(&mut queue, &mut deck, &known, &cleared, None, now, &mut rng);
         for pair in queue.windows(2) {
             assert_ne!(pair[0], pair[1], "adjacent repeat in {queue:?}");
+        }
+    }
+
+    #[test]
+    fn apply_vote_level_maps_exact_weights_and_unrated_flag() {
+        let now = base_time();
+        assert!(is_vote_unrated(None));
+        let neutral = apply_vote_level("n.mp3", 0, now);
+        assert!(is_vote_unrated(Some(&neutral)));
+        assert!((neutral.effective_weight - 1.0).abs() < 1e-9);
+
+        let dis = apply_vote_level("d.mp3", -1, now);
+        assert!(!is_vote_unrated(Some(&dis)));
+        assert_eq!(dis.vote, -1);
+        assert_eq!(dis.effective_weight, 0.0);
+
+        for (lvl, expected_w) in [(1, 2.0), (2, 2.75), (3, 3.5), (4, 4.25)] {
+            let st = apply_vote_level("l.mp3", lvl, now);
+            assert!(!is_vote_unrated(Some(&st)));
+            assert_eq!(st.vote, 1);
+            assert_eq!(st.like_count, lvl);
+            assert!((st.hotness - f64::from(lvl)).abs() < 1e-9);
+            assert!((st.effective_weight - expected_w).abs() < 1e-9);
         }
     }
 }

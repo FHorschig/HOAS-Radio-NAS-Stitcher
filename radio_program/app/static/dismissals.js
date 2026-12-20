@@ -5,6 +5,18 @@ function isInside(evt, root) {
   );
 }
 
+function isSongModal(kind) {
+  return (
+    kind === "song_details" || kind === "song_rate" || kind === "folder_rate"
+  );
+}
+
+function dismissActiveModal(state, actions) {
+  if (state.modal?.kind === "upcoming") actions.closeModal();
+  else if (state.modal?.kind === "queue_now") actions.closeQueueNow();
+  else if (isSongModal(state.modal?.kind)) actions.closeSongModal();
+}
+
 export function bindDismissals({ state, actions, popoverRoot, modalRoot }) {
   let backdropDown = false;
   document.addEventListener("pointerdown", (evt) => {
@@ -16,17 +28,14 @@ export function bindDismissals({ state, actions, popoverRoot, modalRoot }) {
     backdropDown = evt.target === modalRoot;
   });
   modalRoot.addEventListener("click", (evt) => {
-    const kind = state.modal?.kind;
     if (backdropDown && evt.target === modalRoot) {
-      if (kind === "upcoming") actions.closeModal();
-      else if (kind === "queue_now") actions.closeQueueNow();
+      dismissActiveModal(state, actions);
     }
     backdropDown = false;
   });
   window.addEventListener("keydown", (evt) => {
     if (evt.key !== "Escape") return;
     if (state.castOpen) actions.closeCast();
-    else if (state.modal?.kind === "upcoming") actions.closeModal();
-    else if (state.modal?.kind === "queue_now") actions.closeQueueNow();
+    else dismissActiveModal(state, actions);
   });
 }

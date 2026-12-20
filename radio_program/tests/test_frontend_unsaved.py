@@ -35,7 +35,7 @@ ANDROID_FIELDS = (
 EXPECTED_LANG_COUNT = 2
 IMPORT_RE = re.compile(r'import\s+\{([^}]+)\}\s+from\s+"(\.[^"]+)";')
 EXPORT_RE = re.compile(
-    r"export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z_]\w*)"
+    r"export\s+(?:async\s+)?(?:function|const|class)\s+([A-Za-z_]\w*)"
 )
 
 

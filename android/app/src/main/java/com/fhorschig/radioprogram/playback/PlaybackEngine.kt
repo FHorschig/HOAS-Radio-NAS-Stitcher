@@ -694,6 +694,39 @@ class PlaybackEngine(
         }
     }
 
+    fun pauseForPreview(): Boolean {
+        val st = _uiState.value.state
+        if (st == UiStreamState.PLAYING || st == UiStreamState.CONNECTING) {
+            resumeOnFocusGain = false
+            pausePlaybackInternal()
+            return true
+        }
+        return false
+    }
+
+    fun resumeAfterPreview() {
+        if (_uiState.value.state == UiStreamState.PAUSED) {
+            resumePlaybackInternal()
+        }
+    }
+
+    fun syncCurrentVoteFromCore() {
+        val fp = activeItem?.filePath ?: return
+        scope.launch {
+            val st = withContext(Dispatchers.IO) {
+                runCatching { core.getVoteState(fp) }.getOrNull()
+            } ?: return@launch
+            if (activeItem?.filePath == fp) {
+                _uiState.value = _uiState.value.copy(
+                    currentVote = st.vote,
+                    currentHotness = st.effectiveHotness,
+                    currentLikeCount = st.likeCount,
+                )
+            }
+            refreshUpcoming()
+        }
+    }
+
     fun onProgramOrConfigChanged() {
         scope.launch {
             consecutiveRecoveryFailures = 0

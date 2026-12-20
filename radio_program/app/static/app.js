@@ -20,6 +20,11 @@ import {
   isSettingsDirty, loadSettingsView, renderSettingsView,
 } from "./settings_view.js";
 import { renderSlotModal } from "./slot_modal.js";
+import {
+  renderFolderRateModal, renderSongDetailsModal, renderSongRateModal,
+} from "./song_modals.js";
+import { buildSongActions } from "./songs_actions.js";
+import { renderSongsView } from "./songs_view.js";
 import { renderSourceFormModal } from "./source_modal.js";
 import { renderSourcesView } from "./sources_view.js";
 import { createUpcomingActions } from "./upcoming_actions.js";
@@ -36,6 +41,7 @@ const modalRoot = document.getElementById("modal-root");
 const popoverRoot = document.getElementById("popover-root");
 const toastRoot = document.getElementById("toast-root");
 const previewAudio = document.getElementById("preview-audio");
+const songPreviewAudio = document.getElementById("song-preview-audio");
 
 const state = createInitialState();
 
@@ -98,6 +104,7 @@ const render = {
   main: () => {
     const views = {
       editor: renderEditorView,
+      songs: renderSongsView,
       content: renderContentView,
       sources: renderSourcesView,
       settings: renderSettingsView,
@@ -121,6 +128,9 @@ const render = {
       clear_cache: renderClearCacheModal,
       upcoming: renderUpcomingModal,
       queue_now: renderQueueNowModal,
+      song_details: renderSongDetailsModal,
+      song_rate: renderSongRateModal,
+      folder_rate: renderFolderRateModal,
     };
     handlers[state.modal.kind]?.(modalRoot, state, actions);
   },
@@ -134,7 +144,8 @@ const render = {
 };
 
 const actionCtx = {
-  state, previewAudio, runAction, notify, refreshCatalog, refreshStatus, render,
+  state, previewAudio, songPreviewAudio, runAction, notify,
+  refreshCatalog, refreshStatus, render,
   navigateTo: (targetHash) => nav.navigateTo(targetHash),
 };
 const baseActions = createActions(actionCtx);
@@ -142,6 +153,7 @@ const actions = {
   ...baseActions,
   ...buildContentActions(actionCtx),
   ...buildSettingsActions(actionCtx),
+  ...buildSongActions(actionCtx),
   ...createUpcomingActions({ state, runAction, refreshStatus, render }),
   closeModal: async () => {
     if (await baseActions.closeModal()) render.header();
@@ -150,6 +162,7 @@ const actions = {
 
 async function applyHashRoute(targetHash) {
   state.currentHash = targetHash;
+  if (targetHash !== "#songs") actions.stopSongPreview(true);
   if (targetHash.startsWith("#program/")) {
     const id = decodeURIComponent(targetHash.slice("#program/".length));
     state.view = "editor";
@@ -158,6 +171,14 @@ async function applyHashRoute(targetHash) {
       state.editorProgram = await api.getProgram(id);
       state.editorBaseline = programSnapshot(state.editorProgram);
     });
+  } else if (targetHash === "#songs") {
+    state.view = "songs";
+    state.editorProgram = null;
+    state.editorBaseline = "";
+    await runAction(refreshCatalog);
+    render.all();
+    await actions.loadSongsView(false);
+    return;
   } else if (targetHash === "#settings") {
     state.view = "settings";
     state.editorProgram = null;

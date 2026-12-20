@@ -11,6 +11,7 @@ from app.models_api import (
     VoteResponse,
 )
 from app.routes.deps import ServicesDep
+from app.song_mappers import to_vote_response
 
 STREAM_HEADERS = {
     "Content-Type": "audio/mpeg",
@@ -76,14 +77,7 @@ async def upsert_vote(payload: VoteRequest, svc: ServicesDep) -> VoteResponse:
         svc.db.history.upsert_vote_versioned, payload, svc.engine.now_iso()
     )
     await svc.engine.apply_vote(state, gen)
-    return VoteResponse(
-        program_id=payload.program_id,
-        file_path=state.file_path,
-        vote=state.vote,
-        like_count=state.like_count,
-        hotness=state.effective_hotness,
-        effective_weight=state.effective_weight,
-    )
+    return to_vote_response(state, payload.program_id)
 
 
 @public_router.head("/stream.mp3")

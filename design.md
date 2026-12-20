@@ -39,7 +39,7 @@ The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radi
 .github/workflows/
 └── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml              # HAOS add-on manifest (v0.6.6, Ingress + Port 8000 + /media + HA API)
+├── config.yaml              # HAOS add-on manifest (v0.7.0, Ingress + Port 8000 + /media + HA API)
 ├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
 ├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
 ├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
@@ -52,8 +52,8 @@ radio_program/
 ├── tests/                   # Offline unit & API tests (<1 s each, zero network sockets)
 └── app/
     ├── main.py              # Server wiring, StreamSafeGZipMiddleware, NoCacheStaticFiles & signal handling
-    ├── http_perf.py         # StreamSafeGZipMiddleware (skips /stream.mp3) & RFC 8288 Link preload hints
-    ├── routes/              # Thin FastAPI routers split by domain (programs, sources, content, stream, upcoming, cast, podcast_cache)
+    ├── http_perf.py         # StreamSafeGZipMiddleware (skips /stream.mp3, /api/songs/preview) & RFC 8288 Link preload hints
+    ├── routes/              # Thin FastAPI routers split by domain (programs, sources, content, songs, stream, upcoming, cast, podcast_cache)
     ├── db.py                # Thread-safe SQLite pool, WAL + synchronous=NORMAL, DbCache & sub-stores
     ├── models.py            # Typed Pydantic / frozen dataclass schemas & validation
     ├── scheduler.py         # Pure wrapper over radio_core slot matching, repeat_hourly, podcast filters
@@ -64,7 +64,7 @@ radio_program/
     ├── upcoming.py          # 30-entry projection, manual Queue Now catalog & mutations
     ├── podcast_cache.py     # Local podcast episode pre-caching & auto-delete sweep
     └── static/              # Vanilla ES modules (<=250 lines/file, dom.js textContent only, i18n_de/en, modals)
-android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.8.0+, see Section 8)
+android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.9.0+, see Section 8)
 ```
 
 ### Docker, Runtime & Environment Variables (`Dockerfile` & `requirements*.txt`)
@@ -85,7 +85,7 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.6.7"
+version: "0.7.0"
 image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -159,7 +159,7 @@ Docker bridge networking in HAOS blocks mDNS multicast (`224.0.0.251:5353`), so 
 **SECURITY REQUIREMENT:** Never serve the admin GUI/API on port `8000`. Create **two separate FastAPI apps** sharing the same in-process `db`, `engine`, and `cast_manager`:
 
 1. **`ingress_app` (`0.0.0.0:8099` — HA Ingress authenticated):**
-   - Wrap with `StreamSafeGZipMiddleware` (GZip-compresses API JSON and static assets ≥ 500 B while explicitly bypassing `/stream.mp3`).
+   - Wrap with `StreamSafeGZipMiddleware` (GZip-compresses API JSON and static assets ≥ 500 B while explicitly bypassing `/stream.mp3` and `/api/songs/preview` so preview audio serves uncompressed `206 Partial Content` range responses).
    - Register all `/api/*` and `GET`/`HEAD /stream.mp3` routes **first**.
    - Mount `NoCacheStaticFiles(directory="app/static", html=True)` at `"/"` **last** (sets `Cache-Control: no-cache, must-revalidate` with ETag 304 revalidation and emits RFC 8288 `Link` `preload` / `modulepreload` hints on `/` responses so browsers fetch CSS and ES modules in parallel).
 2. **`stream_app` (`0.0.0.0:8000` — unauthenticated LAN port for Google Nest):**
@@ -479,6 +479,11 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `GET ./api/contents/{id}/precache` | Poll background pre-cache sync status/progress (`{ content_id, status: "idle"\|"queued"\|"running"\|"done"\|"error", downloaded_count, cached_count, failed_count }`) |
 | `GET ./api/config/export` | Export portable JSON backup preserving `radio`, `podcast`, sanitized local `file` root sources, Contents (including Music Contents), and programs/slots |
 | `POST ./api/config/import` | Import JSON configuration with `ImportSummary` deduplication (`id` -> path -> lowercase `name` for `file` roots, keeping recipient SAF URIs intact) |
+| `GET ./api/songs/tree?source_id=` | List local music files and global vote/play-count metadata for a root `file` source (Ingress only) |
+| `GET ./api/songs/details?source_id=&file_path=` | Extract ID3/tag metadata (`ffprobe`), duration, bitrate, global vote state, and play stats (Ingress only) |
+| `GET ./api/songs/preview?source_id=&file_path=` | Serve local audio file via `FileResponse` bypassing GZip for `206 Partial Content` seeking (Ingress only) |
+| `POST ./api/songs/rate` | Body `{ source_id, file_path, level: -1\|0\|1..4 }` — set global rating level (`0` clears; `1..4` sets exact weight) and sync queue |
+| `POST ./api/songs/rate-folder` | Body `{ source_id, folder_path, level: -1\|1..4 }` — recursively rate **only unrated** (`vote == 0 && like_count == 0`) songs under `MEDIA_DIR`-relative `folder_path` |
 
 #### Portable JSON Config Export & Import (`config_io.rs`)
 - **Preserved Entities (HAOS `0.6.5+` / Android `v1.8.1+`):** JSON exports include all root sources (including `file` folders), all Contents (including Music Contents with relative selections/exclusions), and all program slots (including multiple slots sharing a Music Content/source).
@@ -547,6 +552,17 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 - Source Type selector: **Radio** (`url`), **Datei / NAS-Ordner** / **File / NAS Folder** (relative folder dropdown from `./api/media-folders`), or **Podcast** (`url`, **Reihenfolge / Order**: `Älteste zuerst` / `Neueste zuerst`, **Zeitraum / Date Filter**: `Heute` / `Diese Woche` / `Dieser Monat` / `Dieses Jahr` / `Alle`).
 - Content music tree & episode lists preserve scroll position when toggling selection checkboxes and expose a single icon-only expand/collapse toggle (`UnfoldMore` / `UnfoldLess`).
 - **Test Source** (`Quelle testen`) button (`POST ./api/sources/test`) formatting the structured `preview` object via `i18n.js` (file count, matched episode count, and next episode title & publish date).
+
+#### 5. Songs Browser Screen (5th Bottom Tab — Between Programs & Content)
+- **Navigation (`bottom_nav.js`, `#songs`):** Five bottom-navigation tabs: **Programs**, **Songs**, **Content**, **Sources**, and **Settings**.
+- **Tree view & controls:** Select any root `file` source, expand/collapse folders recursively with aggregated folder stats (song count, unrated count, rated counts), search by title/path, filter (all / unrated / rated / disliked), and sort (name, rating, play count).
+- **Details, Listen-In & Queue:**
+  - **Details modal:** Displays `ffprobe` ID3 tags (title, artist, album, year, genre), duration, bitrate, global vote/hotness weight, and cumulative play count.
+  - **Local preview player:** In-browser `<audio id="song-preview-audio">` fetching `./api/songs/preview?source_id=&file_path=` (uncompressed HTTP Range seeking via `206 Partial Content`). Starting a preview pauses live stream preview and restores it on close/leave; leaving `#songs` stops preview cleanly. Previews never record play history or mutate the queue.
+  - **Queue Now:** Reuses `POST ./api/stream/upcoming/manual` (up to 5 items; surfaces `manual_queue_full` on `409`).
+- **Rating & Unrated-Only Folder Rating:**
+  - Single songs support Dislike (`-1`), Clear/Unrated (`0`), and Like levels `1`–`4` (weights `2.00×`, `2.75×`, `3.50×`, `4.25×`).
+  - Folder rating applies `-1` or `1`–`4` recursively **only to unrated songs** (`vote == 0 && like_count == 0`), preserving all previously rated or disliked tracks untouched.
 
 ---
 
@@ -771,7 +787,7 @@ The Android application (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`) run
 - **Fast SAF Local Library (`SafMediaLibrary`):** Traverses user-selected `OpenDocumentTree` folders using batched `ContentResolver.query` calls against `DocumentsContract.buildChildDocumentsUriUsingTree(...)` (one IPC query per folder instead of per-file `DocumentFile` round-trips), falling back to `DocumentFile.listFiles()` if a document provider rejects direct queries, with a 5-minute TTL folder cache and pure unit-tested child classification (`classifySafChildren`).
 - **Lazy Startup (`AppContainer`, `HttpFetcher`, `AppUpdater`):** `OkHttpClient` instances (`client`, `downloadClient`) and `AppUpdater` are deferred via `by lazy` so `Application.onCreate()` avoids eager thread-pool/socket initialization before the first network request.
 - **UI & Feature Parity (Jetpack Compose, German default `DE | EN`):**
-  - Icon-first controls, collapsible source picker (`+` / `×`) for existing programs, 2-row **Next 30** sheet with top-right `×` close button and outside-tap dismissal, **Queue Now** (up to 5 items with instant live-radio preemption), scroll-preserving Content selection trees with icon-only expand/collapse toggles, dedicated `ClearPodcastCacheActivity`, and Settings **Update Check** (`AppUpdater` reading `android-apk/latest.json`).
+  - Icon-first controls, collapsible source picker (`+` / `×`) for existing programs, 2-row **Next 30** sheet with top-right `×` close button and outside-tap dismissal, **Queue Now** (up to 5 items with instant live-radio preemption), scroll-preserving Content selection trees with icon-only expand/collapse toggles, **Songs** bottom tab (`SongsScreen`, `SongBrowserModel`, `SongBrowserDialogs`, `SongMetadataExtractor`, and local `SongPreviewPlayer` pausing/restoring live playback with seekable preview, rating levels `-1, 0, 1..4`, unrated-only recursive folder rating, and Queue Now), dedicated `ClearPodcastCacheActivity`, and Settings **Update Check** (`AppUpdater` reading `android-apk/latest.json`).
 
 ### Release Build, R8 Optimization & Signing (`v1.8.0+`)
 - **Gradle & R8 Configuration (`android/gradle.properties`, `android/app/build.gradle.kts`, `android/app/proguard-rules.pro`):**
@@ -779,9 +795,10 @@ The Android application (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`) run
   - Release builds enable `isMinifyEnabled = true` and `isShrinkResources = true` with JNA `Structure` (`-keepattributes RuntimeVisibleAnnotations,InnerClasses,EnclosingMethod,Signature`) and `uniffi.radio_core.**` keep rules, shrinking DEX payload from 8 files (`62.91 MB` uncompressed) to 1 `classes.dex` (`4.30 MB` uncompressed / `2.06 MB` compressed) and total release APK size to `~13.8 MB` (down from `~32–36 MB` debug APKs).
   - Bundles stripped `arm64-v8a` and `x86_64` `libradio_core.so` (`lto = "thin"`, `codegen-units = 1`, stripped post-bindgen via NDK `llvm-strip --strip-unneeded`).
   - JVM unit tests (`gradle testDebugUnitTest`) load the host release `libradio_core.so` via `jna.library.path` with `RADIO_DB_SYNC_OFF=1`.
-- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`, current `v1.8.1` / `versionCode = 30`):**
+- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`, current `v1.9.0` / `versionCode = 31`):**
   - Out-of-repo release signing reads `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` env vars or `~/.android/radio_program_signing.properties` (falling back to debug signing on unconfigured dev machines; `*.jks` and `*.keystore` are gitignored).
   - Release APKs are published to the `android-apk` branch (`RadioProgram-v<versionName>-release.apk` + `latest.json`) and verified with `apksigner verify` (`CN=RadioProgram`).
   - `v1.8.1` (`versionCode = 30`) preserves local music folders, Music Contents, and local-music slots across JSON export/import while stripping device-local SAF `content://` URIs (so custom folders imported onto a new device only need their folder re-picked once).
+  - `v1.9.0` (`versionCode = 31`) adds the **Songs** tree browser screen with local seekable audio preview, metadata details, single-song rating (`-1, 0, 1..4`), recursive unrated-only folder rating, and manual Queue Now integration.
   - **One-time migration from `<= v1.7.2`:** Switching from debug-signed APKs (`CN=Android Debug`) to release-signed APKs (`CN=RadioProgram`) requires a one-time uninstall of the old debug APK (users should export JSON config beforehand and re-import after installing `v1.8.0+`). All subsequent `v1.8.x+` releases upgrade in-place.
 

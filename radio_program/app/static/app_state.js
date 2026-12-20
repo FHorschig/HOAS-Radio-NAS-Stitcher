@@ -21,6 +21,25 @@ export function createInitialState() {
     upcomingData: null,
     upcomingBusy: false,
     modal: null,
+    songsSourceId: "",
+    songsData: null,
+    songsLoading: false,
+    songsError: "",
+    songsUi: {
+      query: "",
+      filter: "all",
+      sort: "name_asc",
+      expanded: new Set(),
+    },
+    songPreview: {
+      sourceId: "",
+      filePath: "",
+      title: "",
+      playing: false,
+      currentTime: 0,
+      duration: 0,
+      pausedLive: false,
+    },
   };
 }
 

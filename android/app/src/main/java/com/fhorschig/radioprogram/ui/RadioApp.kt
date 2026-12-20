@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
@@ -51,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,8 +76,10 @@ import com.fhorschig.radioprogram.R
 import com.fhorschig.radioprogram.core.AppContainer
 import com.fhorschig.radioprogram.i18n.AppStrings
 import com.fhorschig.radioprogram.i18n.Strings
+import com.fhorschig.radioprogram.media.loadSongDetails
 import com.fhorschig.radioprogram.playback.CrossfadeMath
 import com.fhorschig.radioprogram.playback.PlaybackUiState
+import com.fhorschig.radioprogram.playback.SongPreviewPlayer
 import com.fhorschig.radioprogram.playback.UiStreamState
 import com.fhorschig.radioprogram.playback.VoteVisuals
 import com.fhorschig.radioprogram.ui.theme.AmberWarn
@@ -111,6 +115,17 @@ fun RadioApp(container: AppContainer) {
     val playbackState by engine.uiState.collectAsState()
     val upcomingState by engine.upcoming.collectAsState()
     val manualQueueCount by engine.manualQueueCount.collectAsState()
+    val previewPlayer = remember(context, engine) {
+        SongPreviewPlayer(
+            context = context,
+            onPauseRadio = { engine.pauseForPreview() },
+            onResumeRadio = { engine.resumeAfterPreview() },
+        )
+    }
+    val previewState by previewPlayer.state.collectAsState()
+    DisposableEffect(previewPlayer) {
+        onDispose { previewPlayer.release() }
+    }
 
     var lang by remember { mutableStateOf("de") }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -232,8 +247,14 @@ fun RadioApp(container: AppContainer) {
     }
 
     LaunchedEffect(selectedTab) {
+        if (selectedTab != 5) {
+            previewPlayer.stop(restoreRadio = true)
+        }
         if (selectedTab == 4) {
             cacheUi.refreshFromDb()
+        }
+        if (selectedTab == 5) {
+            engine.refreshManualQueueCount()
         }
     }
 
@@ -368,7 +389,14 @@ fun RadioApp(container: AppContainer) {
                     strings = strings,
                     state = playbackState,
                     onOpenUpcoming = openUpcoming,
-                    onTogglePause = { engine.togglePause() },
+                    onTogglePause = {
+                        if (playbackState.state != UiStreamState.PLAYING &&
+                            playbackState.state != UiStreamState.CONNECTING
+                        ) {
+                            previewPlayer.stop(restoreRadio = false)
+                        }
+                        engine.togglePause()
+                    },
                     onStop = { engine.stopPlayback() },
                     onSkip = { engine.skipCurrent() },
                     onSkipSlot = { engine.skipSlot() },
@@ -380,6 +408,12 @@ fun RadioApp(container: AppContainer) {
                         onClick = { requestTabChange(0) },
                         icon = { Icon(Icons.Default.Radio, contentDescription = null) },
                         label = { Text(strings.tabPrograms) },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 5,
+                        onClick = { requestTabChange(5) },
+                        icon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
+                        label = { Text(strings.tabSongs) },
                     )
                     NavigationBarItem(
                         selected = selectedTab == 2,
@@ -543,6 +577,52 @@ fun RadioApp(container: AppContainer) {
                     },
                     onPrecacheContent = { content ->
                         cacheUi.precacheContent(content)
+                    },
+                )
+
+                5 -> SongsScreen(
+                    strings = strings,
+                    sources = sources,
+                    defaultSourceId = remember(sources, editingProgram) {
+                        val rootMap = sources.associateBy { it.id }
+                        editingProgram?.sourceIds?.firstNotNullOfOrNull { sid ->
+                            val src = rootMap[sid] ?: return@firstNotNullOfOrNull null
+                            if (src.sourceType != SourceType.FILE) return@firstNotNullOfOrNull null
+                            val pid = src.parentSourceId
+                            if (pid != null) rootMap[pid]?.id else src.id
+                        }
+                    },
+                    manualQueueCount = manualQueueCount,
+                    previewState = previewState,
+                    onScanFiles = { src, force -> library.scanFolder(src.path, forceRefresh = force) },
+                    onLoadCachedDurations = { files -> library.getDurations(files, probeMissingLimit = 0) },
+                    onLoadVotes = { withContext(Dispatchers.IO) { runCatching { core.listVotes(null) }.getOrDefault(emptyList()) } },
+                    onLoadPlayStats = { withContext(Dispatchers.IO) { runCatching { core.listMusicPlayStats() }.getOrDefault(emptyList()) } },
+                    onLoadDetails = { src, file -> loadSongDetails(context, core, src, file) },
+                    onRateSong = { src, fp, lvl ->
+                        withContext(Dispatchers.IO) {
+                            runCatching { core.setVoteLevel(fp, src.id, lvl) }
+                        }.also { if (it.isSuccess) engine.syncCurrentVoteFromCore() }
+                    },
+                    onRateFolder = { src, paths, lvl ->
+                        withContext(Dispatchers.IO) {
+                            runCatching { core.rateUnratedFiles(paths, src.id, lvl) }
+                        }.also { if (it.isSuccess) engine.syncCurrentVoteFromCore() }
+                    },
+                    onTogglePreview = { src, file, title ->
+                        previewPlayer.playOrToggle(src.id, file.relPath, title, file.contentUri)
+                    },
+                    onSeekPreview = { posMs -> previewPlayer.seekTo(posMs) },
+                    onStopPreview = { previewPlayer.stop(restoreRadio = true) },
+                    onQueueSong = { item -> engine.enqueueManualItem(item) },
+                    onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                    activeTrackVote = playbackState.filePath?.let {
+                        Triple(it, playbackState.currentVote, playbackState.currentLikeCount)
+                    },
+                    onLoadSingleVote = { fp ->
+                        withContext(Dispatchers.IO) {
+                            runCatching { core.getVoteState(fp) }.getOrNull()
+                        }
                     },
                 )
 

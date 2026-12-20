@@ -130,3 +130,28 @@ export function unfoldLessIcon() {
       "m9.18-13.18L15.17 4 12 7.17 8.83 4 7.41 5.41 12 10l4.59-4.59z"
   );
 }
+
+export function infoIcon() {
+  return pathIcon(
+    "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z" +
+      "m1 15h-2v-6h2v6zm0-8h-2V7h2v2z"
+  );
+}
+
+export function starRateIcon() {
+  return pathIcon(
+    "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 " +
+      "2 9.24l5.46 4.73L5.82 21z"
+  );
+}
+
+export function folderIcon() {
+  return pathIcon(
+    "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8" +
+      "c0-1.1-.9-2-2-2h-8l-2-2z"
+  );
+}
+
+export function stopIcon() {
+  return pathIcon("M6 6h12v12H6z");
+}

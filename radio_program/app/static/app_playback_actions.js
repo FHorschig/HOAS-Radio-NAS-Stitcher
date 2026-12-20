@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { setLang } from "./i18n.js";
+import { stopSongPreviewNow } from "./song_preview_ctrl.js";
 
 export function buildPlaybackActions(ctx) {
   const { state, previewAudio: audio, runAction, refreshStatus, render } = ctx;
@@ -24,12 +25,13 @@ export function buildPlaybackActions(ctx) {
         audio.load();
         state.listening = false;
       } else {
+        if (state.songPreview?.filePath) stopSongPreviewNow(ctx, false);
         audio.src = `./stream.mp3?t=${Date.now()}`;
         audio.play().catch(() => {});
         state.listening = true;
       }
       render.header();
-      if (state.view === "programs") {
+      if (state.view === "programs" || state.view === "songs") {
         render.main();
       }
     },

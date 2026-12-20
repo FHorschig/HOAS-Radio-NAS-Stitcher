@@ -2,18 +2,8 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
 
+from app import engine_lifecycle as elc
 from app.engine_encoder import OutputEncoder
-from app.engine_lifecycle import (
-    arm_idle_locked,
-    build_controller,
-    build_upcoming,
-    cancel_idle_locked,
-    idle_shutdown,
-    prepare_prewarm_entry_locked,
-    promote_prewarm_locked,
-    stop_streaming,
-    switch_program_change,
-)
 from app.engine_mixer import PcmMixer
 from app.engine_prewarm import PumpContext, PumpCoordinator
 from app.engine_state import EngineDeps, EngineOptions
@@ -46,7 +36,7 @@ class StreamEngine:
         self._deps = deps
         self._encoder = OutputEncoder(deps.options.subprocess_factory)
         self._mixer = PcmMixer()
-        self._ctrl = build_controller(deps, self._mixer, self._now)
+        self._ctrl = elc.build_controller(deps, self._mixer, self._now)
         self._tasks = EngineTasks()
         self._pctx = PumpContext(
             self._ctrl,
@@ -55,7 +45,7 @@ class StreamEngine:
             PumpCoordinator(),
             deps.options.config,
         )
-        self.upcoming = build_upcoming(
+        self.upcoming = elc.build_upcoming(
             deps,
             self._ctrl,
             self._tasks.lock,
@@ -94,16 +84,16 @@ class StreamEngine:
         """Enter parked prewarm under lock and arm idle shutdown timer."""
         if self._encoder.listener_count > 0:
             return
-        cancel_idle_locked(self._tasks)
+        elc.cancel_idle_locked(self._tasks)
         try:
             await self._enter_streaming_locked(prewarm=True)
         finally:
-            arm_idle_locked(self._tasks, self._encoder, self._idle_shutdown)
+            elc.arm_idle_locked(self._tasks, self._encoder, self._idle_shutdown)
 
     async def _acquire_client(self) -> asyncio.Queue[bytes]:
         """Promote parked prewarm, register listener queue, start engine."""
         async with self._tasks.lock:
-            cancel_idle_locked(self._tasks)
+            elc.cancel_idle_locked(self._tasks)
             queue = await self._start_and_register_locked()
         if should_wait_early(self._pctx):
             self._pctx.coord.wake()
@@ -114,15 +104,15 @@ class StreamEngine:
         try:
             await self._enter_streaming_locked(prewarm=False)
         except BaseException:
-            arm_idle_locked(self._tasks, self._encoder, self._idle_shutdown)
+            elc.arm_idle_locked(self._tasks, self._encoder, self._idle_shutdown)
             raise
-        cancel_idle_locked(self._tasks)
+        elc.cancel_idle_locked(self._tasks)
         return self._encoder.register_client()
 
     def _release_client(self, queue: asyncio.Queue[bytes]) -> None:
         """Unregister listener queue and arm idle timer when at 0."""
         self._encoder.unregister_client(queue)
-        arm_idle_locked(self._tasks, self._encoder, self._idle_shutdown)
+        elc.arm_idle_locked(self._tasks, self._encoder, self._idle_shutdown)
 
     async def _enter_streaming_locked(self, prewarm: bool) -> None:
         """Enter parked prewarm or promote parked engine to live playback."""
@@ -130,9 +120,9 @@ class StreamEngine:
             return
         self._tasks.lifecycle_gen += 1
         if prewarm:
-            await prepare_prewarm_entry_locked(self._pctx)
+            await elc.prepare_prewarm_entry_locked(self._pctx)
         elif self._ctrl.prewarm_mode:
-            await promote_prewarm_locked(self._pctx)
+            await elc.promote_prewarm_locked(self._pctx)
         await self._ensure_pump_started()
 
     async def _ensure_pump_started(self) -> None:
@@ -152,7 +142,7 @@ class StreamEngine:
 
     async def _idle_shutdown(self) -> None:
         """Wait idle_shutdown_sec and stop all FFmpeg processes if still 0."""
-        await idle_shutdown(self._pctx, self._tasks)
+        await elc.idle_shutdown(self._pctx, self._tasks)
 
     async def shutdown(self) -> None:
         """Cleanly shut down idle timer, workers, encoder, and flush history."""
@@ -160,7 +150,7 @@ class StreamEngine:
             self._tasks.lifecycle_gen += 1
             idle, self._tasks.idle = self._tasks.idle, None
         await cancel_task(idle)
-        await stop_streaming(self._pctx, self._tasks, require_idle=False)
+        await elc.stop_streaming(self._pctx, self._tasks, require_idle=False)
 
     async def _ctrl_loop(self) -> None:
         """Periodically evaluate playback health, history, and schedule."""
@@ -198,7 +188,7 @@ class StreamEngine:
         async with self._tasks.lock:
             self._ctrl.runtime.reset_for_program_switch()
             self._ctrl.planner.picker.clear_all_slot_choices()
-            await switch_program_change(
+            await elc.switch_program_change(
                 self._pctx,
                 self._deps.db,
                 bool(self._encoder.listener_count),
@@ -219,9 +209,17 @@ class StreamEngine:
     ) -> None:
         """Mutate live decks immediately after a global vote write."""
         async with self._tasks.lock:
-            await self._ctrl.planner.vote_sync.on_vote_applied(
-                state, self._now(), gen
-            )
+            vs = self._ctrl.planner.vote_sync
+            await vs.on_vote_applied(state, self._now(), gen)
+            self._ctrl.runtime.bump_deck_gen()
+
+    async def apply_votes_bulk(
+        self, states: list[TrackVote], gen: int | None = None
+    ) -> None:
+        """Mutate live decks immediately after a bulk folder rating write."""
+        async with self._tasks.lock:
+            vs = self._ctrl.planner.vote_sync
+            await vs.on_votes_bulk_applied(states, self._now(), gen)
             self._ctrl.runtime.bump_deck_gen()
 
     def active_podcast_key(self) -> PodcastCacheKey | None:

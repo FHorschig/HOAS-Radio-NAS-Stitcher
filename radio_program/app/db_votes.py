@@ -40,7 +40,7 @@ _SELECT_ALL_SQL = (
     "SELECT file_path, vote, like_count, hotness, hotness_updated_at "
     "FROM song_votes"
 )
-_UPSERT_SQL = (
+UPSERT_SONG_VOTE_SQL = (
     "INSERT INTO song_votes "
     "(file_path, source_id, vote, like_count, hotness, "
     "hotness_updated_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -214,7 +214,9 @@ def upsert_vote_row(
     existing = conn.execute(_SELECT_ONE_SQL, (req.file_path,)).fetchone()
     prev = _row_to_vote(existing, now_iso) if existing is not None else None
     nxt = compute_vote_transition(prev, req.file_path, req.vote, now_iso)
-    conn.execute(_UPSERT_SQL, _upsert_params(nxt, req.source_id, now_iso))
+    conn.execute(
+        UPSERT_SONG_VOTE_SQL, _upsert_params(nxt, req.source_id, now_iso)
+    )
     return nxt
 
 

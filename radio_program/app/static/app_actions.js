@@ -18,6 +18,7 @@ function buildNavActions(ctx) {
   const { state, runAction, refreshCatalog, refreshStatus, render } = ctx;
   return {
     goPrograms: () => ctx.navigateTo("#programs"),
+    goSongs: () => ctx.navigateTo("#songs"),
     goSources: () => ctx.navigateTo("#sources"),
     openProgram: (id) => ctx.navigateTo(`#program/${encodeURIComponent(id)}`),
     activateProgram: (id) =>

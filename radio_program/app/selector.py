@@ -79,6 +79,19 @@ class TrackQueueManager:
             return
         LOGGER.debug("Ignoring vote update on custom ShuffleStrategy")
 
+    def apply_votes_bulk(
+        self, states: list[TrackVote], now: datetime | None = None
+    ) -> None:
+        """Mutate live Rust queues for a batch of votes cleanly."""
+        if not states:
+            return
+        if self.rust_picker is not None:
+            now_iso = now.isoformat() if now is not None else None
+            rc_states = [to_rc_vote(s) for s in states]
+            self.rust_picker.apply_votes_bulk(rc_states, now_iso)
+            return
+        LOGGER.debug("Ignoring bulk vote update on custom ShuffleStrategy")
+
     def peek(
         self,
         key: DeckKey,

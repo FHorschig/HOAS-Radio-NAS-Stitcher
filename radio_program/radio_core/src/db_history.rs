@@ -5,10 +5,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::db_queries::utc_now_iso;
 use crate::error::CoreError;
 use crate::models::{
-    FileMetadataRow, MusicPlayCountEntry, PodcastPlayedEntry, ProgramHistory, RadioHistoryEntry,
-    TrackVoteState,
+    BulkRatingResult, FileMetadataRow, MusicPlayCountEntry, MusicPlayStats, PodcastPlayedEntry,
+    ProgramHistory, RadioHistoryEntry, TrackVoteState,
 };
-use crate::weights::{apply_vote_transition, hydrate_vote_state, parse_utc, HOTNESS_MAX};
+use crate::weights::{
+    apply_vote_level, apply_vote_transition, hydrate_vote_state, is_vote_unrated, parse_utc,
+    HOTNESS_MAX,
+};
 
 const CHUNK_SIZE: usize = 500;
 
@@ -561,4 +564,198 @@ pub fn upsert_file_metadata_many(
     }
     tx.commit()?;
     Ok(())
+}
+
+fn validate_rating_level(level: i32, allow_zero: bool) -> Result<(), CoreError> {
+    let valid = match level {
+        -1 | 1..=4 => true,
+        0 => allow_zero,
+        _ => false,
+    };
+    if !valid {
+        return Err(CoreError::validation(
+            "invalid_rating_level",
+            format!("Unsupported rating level: {level}"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn set_vote_level(
+    conn: &mut Connection,
+    file_path: &str,
+    source_id: Option<&str>,
+    level: i32,
+    now_iso: Option<&str>,
+) -> Result<TrackVoteState, CoreError> {
+    validate_rating_level(level, true)?;
+    let now = parse_utc(now_iso);
+    let now_str = now.to_rfc3339();
+    let tx = conn.transaction()?;
+    let next = apply_vote_level(file_path, level, now);
+    tx.execute(
+        "INSERT INTO song_votes \
+         (file_path, source_id, vote, like_count, hotness, hotness_updated_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(file_path) DO UPDATE SET \
+         source_id = COALESCE(excluded.source_id, song_votes.source_id), \
+         vote = excluded.vote, \
+         like_count = excluded.like_count, \
+         hotness = excluded.hotness, \
+         hotness_updated_at = excluded.hotness_updated_at, \
+         updated_at = excluded.updated_at",
+        params![
+            next.file_path,
+            source_id,
+            next.vote,
+            next.like_count,
+            next.hotness,
+            next.hotness_updated_at,
+            now_str
+        ],
+    )?;
+    tx.commit()?;
+    Ok(next)
+}
+
+fn fetch_rated_paths_in_tx(
+    conn: &Connection,
+    paths: &[String],
+) -> Result<HashSet<String>, CoreError> {
+    let mut rated = HashSet::new();
+    for chunk in paths.chunks(CHUNK_SIZE) {
+        let marks = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT file_path, vote, like_count FROM song_votes \
+             WHERE file_path IN ({marks})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i32>(1)?,
+                r.get::<_, i32>(2)?,
+            ))
+        })?;
+        for item in rows {
+            let (fp, vote, like_count) = item?;
+            let probe = TrackVoteState {
+                file_path: fp.clone(),
+                vote,
+                like_count,
+                ..Default::default()
+            };
+            if !is_vote_unrated(Some(&probe)) {
+                rated.insert(fp);
+            }
+        }
+    }
+    Ok(rated)
+}
+
+fn dedup_non_blank_paths(file_paths: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for raw in file_paths {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            unique.push(trimmed.to_string());
+        }
+    }
+    unique
+}
+
+pub fn rate_unrated_files(
+    conn: &mut Connection,
+    file_paths: &[String],
+    source_id: Option<&str>,
+    level: i32,
+    now_iso: Option<&str>,
+) -> Result<BulkRatingResult, CoreError> {
+    validate_rating_level(level, false)?;
+    let unique = dedup_non_blank_paths(file_paths);
+    if unique.is_empty() {
+        return Ok(BulkRatingResult {
+            rated_count: 0,
+            skipped_count: 0,
+            updated_votes: Vec::new(),
+        });
+    }
+    let now = parse_utc(now_iso);
+    let now_str = now.to_rfc3339();
+    let tx = conn.transaction()?;
+    let rated = fetch_rated_paths_in_tx(&tx, &unique)?;
+    let mut updated_votes = Vec::new();
+    let mut skipped_count = 0u32;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO song_votes \
+             (file_path, source_id, vote, like_count, hotness, hotness_updated_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(file_path) DO UPDATE SET \
+             source_id = COALESCE(excluded.source_id, song_votes.source_id), \
+             vote = excluded.vote, \
+             like_count = excluded.like_count, \
+             hotness = excluded.hotness, \
+             hotness_updated_at = excluded.hotness_updated_at, \
+             updated_at = excluded.updated_at",
+        )?;
+        for path in unique {
+            if rated.contains(&path) {
+                skipped_count += 1;
+                continue;
+            }
+            let next = apply_vote_level(&path, level, now);
+            stmt.execute(params![
+                next.file_path,
+                source_id,
+                next.vote,
+                next.like_count,
+                next.hotness,
+                next.hotness_updated_at,
+                now_str
+            ])?;
+            updated_votes.push(next);
+        }
+    }
+    tx.commit()?;
+    Ok(BulkRatingResult {
+        rated_count: updated_votes.len() as u32,
+        skipped_count,
+        updated_votes,
+    })
+}
+
+pub fn list_music_play_stats(conn: &Connection) -> Result<Vec<MusicPlayStats>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT file_path, SUM(play_count), MAX(last_played_at) \
+         FROM music_play_counts GROUP BY file_path",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(MusicPlayStats {
+                file_path: r.get(0)?,
+                total_play_count: r.get(1)?,
+                last_played_at: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn get_music_play_stats(
+    conn: &Connection,
+    file_path: &str,
+) -> Result<MusicPlayStats, CoreError> {
+    let (total_play_count, last_played_at) = conn.query_row(
+        "SELECT COALESCE(SUM(play_count), 0), MAX(last_played_at) \
+         FROM music_play_counts WHERE file_path = ?1",
+        params![file_path],
+        |r| Ok((r.get::<_, i32>(0)?, r.get::<_, Option<String>>(1)?)),
+    )?;
+    Ok(MusicPlayStats {
+        file_path: file_path.to_string(),
+        total_play_count,
+        last_played_at,
+    })
 }

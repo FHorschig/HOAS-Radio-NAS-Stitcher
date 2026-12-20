@@ -1,7 +1,9 @@
 import { DE_CACHE } from "./i18n_de_cache.js";
+import { DE_SONGS } from "./i18n_de_songs.js";
 
 export const DE = {
   ...DE_CACHE,
+  ...DE_SONGS,
   app_title: "Radioprogramm",
   active_badge: "Aktiv",
   dormant: "Ruhezustand",

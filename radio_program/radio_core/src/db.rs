@@ -18,9 +18,9 @@ use crate::db_queries::{
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
 use crate::models::{
-    CachedPodcastEpisode, FadeSettings, FileMetadataRow, PodcastCacheKey, ProgramCreateInput,
-    ProgramDetail, ProgramHistory, ProgramSummary, ProgramUpdateInput, ProgramsList, Source,
-    SourceInput, TrackVoteState,
+    BulkRatingResult, CachedPodcastEpisode, FadeSettings, FileMetadataRow, MusicPlayStats,
+    PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramSummary,
+    ProgramUpdateInput, ProgramsList, Source, SourceInput, TrackVoteState,
 };
 
 pub const DEFAULT_CROSSFADE_MS: i32 = 500;
@@ -745,6 +745,70 @@ impl RadioDb {
     pub fn list_votes(&self, now_iso: Option<String>) -> Result<Vec<TrackVoteState>, CoreError> {
         let conn = self.lock_conn();
         db_history::list_votes(&conn, now_iso.as_deref())
+    }
+
+    pub fn set_vote_level(
+        &self,
+        file_path: String,
+        source_id: Option<String>,
+        level: i32,
+    ) -> Result<TrackVoteState, CoreError> {
+        let mut conn = self.lock_conn();
+        db_history::set_vote_level(&mut conn, &file_path, source_id.as_deref(), level, None)
+    }
+
+    pub fn set_vote_level_at(
+        &self,
+        file_path: String,
+        source_id: Option<String>,
+        level: i32,
+        now_iso: String,
+    ) -> Result<TrackVoteState, CoreError> {
+        let mut conn = self.lock_conn();
+        db_history::set_vote_level(
+            &mut conn,
+            &file_path,
+            source_id.as_deref(),
+            level,
+            Some(&now_iso),
+        )
+    }
+
+    pub fn rate_unrated_files(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let mut conn = self.lock_conn();
+        db_history::rate_unrated_files(&mut conn, &file_paths, source_id.as_deref(), level, None)
+    }
+
+    pub fn rate_unrated_files_at(
+        &self,
+        file_paths: Vec<String>,
+        source_id: Option<String>,
+        level: i32,
+        now_iso: String,
+    ) -> Result<BulkRatingResult, CoreError> {
+        let mut conn = self.lock_conn();
+        db_history::rate_unrated_files(
+            &mut conn,
+            &file_paths,
+            source_id.as_deref(),
+            level,
+            Some(&now_iso),
+        )
+    }
+
+    pub fn list_music_play_stats(&self) -> Result<Vec<MusicPlayStats>, CoreError> {
+        let conn = self.lock_conn();
+        db_history::list_music_play_stats(&conn)
+    }
+
+    pub fn get_music_play_stats(&self, file_path: String) -> Result<MusicPlayStats, CoreError> {
+        let conn = self.lock_conn();
+        db_history::get_music_play_stats(&conn, &file_path)
     }
 
     pub fn get_program_history(&self, program_id: String) -> Result<ProgramHistory, CoreError> {

@@ -73,6 +73,11 @@ def evaluate_vote_state(state: TrackVote, now_iso: str) -> TrackVote:
     return from_rc_vote(rc.evaluate_vote_state(to_rc_vote(state), now_iso))
 
 
+def compute_vote_level(file_path: str, level: int, now_iso: str) -> TrackVote:
+    """Compute fixed rating level (-1, 0, 1..4) TrackVote via Rust core."""
+    return from_rc_vote(rc.compute_vote_level(file_path, level, now_iso))
+
+
 class VoteDeckSync:
     """Keeps TrackQueueManager global votes synced with SQLite writes."""
 
@@ -123,6 +128,31 @@ class VoteDeckSync:
                 self._synced_gen = self._db.history.votes_gen
             return
         await self._apply_versioned(state, now, gen)
+
+    async def _apply_bulk_versioned(
+        self, states: list[TrackVote], now: datetime, gen: int
+    ) -> None:
+        """Apply bulk votes if sequential, skip if stale, else reload."""
+        if self._db is None or gen <= self._synced_gen:
+            return
+        if gen == self._synced_gen + 1 and self._db.history.votes_gen == gen:
+            await asyncio.to_thread(self._picker.apply_votes_bulk, states, now)
+            self._synced_gen = gen
+            return
+        await self.sync_if_stale(now.isoformat())
+
+    async def on_votes_bulk_applied(
+        self, states: list[TrackVote], now: datetime, gen: int | None = None
+    ) -> None:
+        """Apply bulk folder rating updates safely with monotonic gen."""
+        if not states:
+            return
+        if self._db is None or gen is None:
+            await asyncio.to_thread(self._picker.apply_votes_bulk, states, now)
+            if self._db is not None:
+                self._synced_gen = self._db.history.votes_gen
+            return
+        await self._apply_bulk_versioned(states, now, gen)
 
     async def pick_next(
         self,

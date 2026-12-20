@@ -7,7 +7,10 @@ use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 
 use crate::models::{SelectionMode, SlotCandidate, SlotMatch, TrackVoteState};
-use crate::weights::{build_weighted_cycle, mutate_queue_for_vote, parse_utc};
+use crate::weights::{
+    build_weighted_cycle, mutate_queue_for_vote, parse_utc, repair_queue_after_bulk_strip,
+    LIVE_HEAD_PROTECT,
+};
 
 const MAX_SLOT_CHOICES: usize = 256;
 
@@ -185,6 +188,56 @@ impl TrackQueueManager {
                 now,
                 &mut guard.rng,
             );
+            guard.disliked_decks.insert(key.clone(), dis_deck);
+            guard.queues.insert(key, queue);
+        }
+    }
+
+    pub fn apply_votes_bulk(&self, states: Vec<TrackVoteState>, now_iso: Option<String>) {
+        if states.is_empty() {
+            return;
+        }
+        let now = parse_utc(now_iso.as_deref());
+        let mut guard = self.state.lock().unwrap();
+        if states.len() <= 8 {
+            for st in states {
+                guard.votes.insert(st.file_path.clone(), st.clone());
+                let keys: Vec<DeckKey> = guard.queues.keys().cloned().collect();
+                for key in keys {
+                    let mut queue = guard.queues.remove(&key).unwrap_or_default();
+                    let mut dis_deck = guard.disliked_decks.remove(&key).unwrap_or_default();
+                    let known = guard.known_files.get(&key).cloned().unwrap_or_default();
+                    let last = guard.last_track.get(&key).cloned();
+                    mutate_queue_for_vote(
+                        &mut queue,
+                        &mut dis_deck,
+                        &known,
+                        &st,
+                        last.as_deref(),
+                        now,
+                        &mut guard.rng,
+                    );
+                    guard.disliked_decks.insert(key.clone(), dis_deck);
+                    guard.queues.insert(key, queue);
+                }
+            }
+            return;
+        }
+        for st in states {
+            guard.votes.insert(st.file_path.clone(), st);
+        }
+        let keys: Vec<DeckKey> = guard.queues.keys().cloned().collect();
+        for key in keys {
+            let mut queue = guard.queues.remove(&key).unwrap_or_default();
+            let mut dis_deck = guard.disliked_decks.remove(&key).unwrap_or_default();
+            let last = guard.last_track.get(&key).cloned();
+            let before = queue.len();
+            queue.retain(|f| !guard.votes.get(f).is_some_and(|v| v.vote == -1));
+            if queue.len() != before {
+                repair_queue_after_bulk_strip(&mut queue, last.as_deref(), &mut guard.rng);
+            }
+            queue.truncate(LIVE_HEAD_PROTECT);
+            dis_deck.retain(|f| guard.votes.get(f).is_some_and(|v| v.vote == -1));
             guard.disliked_decks.insert(key.clone(), dis_deck);
             guard.queues.insert(key, queue);
         }
@@ -467,5 +520,26 @@ mod tests {
         expanded.push("brand_new.mp3".into());
         let after = mgr.peek("p1".into(), "s1".into(), expanded, 11);
         assert!(after.contains(&"brand_new.mp3".to_string()));
+    }
+
+    #[test]
+    fn apply_votes_bulk_large_batch_preserves_head_and_strips_dislikes() {
+        use crate::weights::apply_vote_level;
+        let now = chrono::Utc::now();
+        let mgr = TrackQueueManager::new(Some(11));
+        let files: Vec<String> = (0..20).map(|i| format!("t{i:02}.mp3")).collect();
+        let before = mgr.peek("p1".into(), "s1".into(), files.clone(), 12);
+        let disliked_head = before[0].clone();
+        let mut batch = vec![apply_vote_level(&disliked_head, -1, now)];
+        for f in before.iter().skip(4).take(10) {
+            batch.push(apply_vote_level(f, 2, now));
+        }
+        mgr.apply_votes_bulk(batch, Some(now.to_rfc3339()));
+        let after = mgr.peek("p1".into(), "s1".into(), files, 15);
+        assert_ne!(after[0], disliked_head);
+        assert!(!after.contains(&disliked_head));
+        for pair in after.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
     }
 }

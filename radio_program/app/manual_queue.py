@@ -15,8 +15,9 @@ from app.errors import ApiError
 from app.models import Source
 from app.models_upcoming import QueueManualAddRequest
 from app.scheduler import EpisodeInfo
+from app.song_validation import validate_song_file
 from app.sources import SourceResolver
-from app.sources_media import AUDIO_EXTENSIONS, SourceResolveError
+from app.sources_media import SourceResolveError
 from app.sources_rss import RssFetchError
 
 LOGGER = logging.getLogger(__name__)
@@ -133,42 +134,11 @@ async def peek_manual_outcome(
     return None
 
 
-def _ensure_source_scope(
-    resolver: SourceResolver, source: Source, fp: str, full: Path
-) -> None:
-    """Raise 400 if full path is outside source's configured folder."""
-    try:
-        in_scope = resolver.media_roots.is_file_in_dir(
-            fp, source.path or "", full
-        )
-    except SourceResolveError as exc:
-        raise ApiError(400, "validation_error", str(exc)) from exc
-    if not in_scope:
-        raise ApiError(400, "validation_error", "file outside source folder")
-
-
-def _resolve_existing_file(resolver: SourceResolver, fp: str) -> Path:
-    """Resolve relative media path and verify it is an existing file."""
-    try:
-        full = resolver.resolve_file_path(fp)
-    except SourceResolveError as exc:
-        raise ApiError(404, "file_not_found", str(exc)) from exc
-    if not full.is_file():
-        raise ApiError(404, "file_not_found", fp)
-    return full
-
-
 def _validate_media_file(
     resolver: SourceResolver, source: Source, file_path: str | None
 ) -> str:
     """Validate relative audio file exists inside source's media folder."""
-    fp = (file_path or "").strip()
-    if not fp or any(p.startswith(".") for p in Path(fp).parts):
-        raise ApiError(400, "validation_error", "valid file_path is required")
-    full = _resolve_existing_file(resolver, fp)
-    if full.suffix.lower() not in AUDIO_EXTENSIONS:
-        raise ApiError(400, "validation_error", "unsupported audio file")
-    _ensure_source_scope(resolver, source, fp, full)
+    fp, _ = validate_song_file(resolver, source, file_path or "")
     return fp
 
 
