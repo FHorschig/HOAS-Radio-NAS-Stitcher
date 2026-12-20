@@ -1,0 +1,25 @@
+configuration:
+  timezone:
+    name: "Timezone"
+    description: >-
+      Optional IANA timezone (e.g. Europe/Berlin). Leave blank to use the
+      Home Assistant system timezone.
+  lan_host:
+    name: "LAN Host"
+    description: >-
+      Optional LAN IPv4 address advertised to Google Cast speakers. Leave
+      blank to auto-detect via Home Assistant Supervisor.
+  stream_url:
+    name: "Stream URL"
+    description: >-
+      Optional full http:// or https:// stream URL (e.g.
+      https://radio-stream.homelab.internal/stream.mp3) advertised to Cast
+      receivers and API clients. Overrides LAN Host when set.
+  proxy_secret:
+    name: "Reverse Proxy Secret"
+    description: >-
+      Optional shared secret required via the X-Radio-Proxy-Secret header for
+      non-Ingress requests to port 8099. Leave unset to disable.
+network:
+  8000/tcp: "Continuous MP3 stream for Google Nest / Cast"
+  8099/tcp: "Direct Web GUI & API (enable only behind an authenticating proxy)"

@@ -232,5 +232,6 @@ export const DE = {
   export_sources: "Quellen exportieren",
   sources_tab: "Quellen",
   settings_load_error: "Einstellungen konnten nicht geladen werden.",
+  err_auth_expired: "Sitzung abgelaufen — bitte neu anmelden.",
   retry: "Erneut versuchen",
 };

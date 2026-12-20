@@ -42,7 +42,8 @@ def build_static_preload_header(directory: Path) -> str:
     if (directory / "styles.css").is_file():
         hints.append("<./styles.css>; rel=preload; as=style")
     for path in sorted(directory.glob("*.js")):
-        hints.append(f"<./{path.name}>; rel=modulepreload")
+        if path.name != "sw.js":
+            hints.append(f"<./{path.name}>; rel=modulepreload")
     return ", ".join(hints)
 
 
@@ -55,9 +56,13 @@ class NoCacheStaticFiles(StaticFiles):
         self._preload_header = build_static_preload_header(Path(directory))
 
     async def get_response(self, path: str, scope: Scope) -> Response:
-        """Attach Cache-Control: no-cache and root Link preload hints."""
+        """Attach Cache-Control: no-cache, manifest MIME, and preload hints."""
         resp = await super().get_response(path, scope)
         resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        if path.endswith(".webmanifest"):
+            resp.headers["Content-Type"] = (
+                "application/manifest+json; charset=utf-8"
+            )
         if path in _ROOT_HTML_PATHS and self._preload_header:
             resp.headers["Link"] = self._preload_header
         return resp

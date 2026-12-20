@@ -229,5 +229,6 @@ export const EN = {
   export_sources: "Export sources",
   sources_tab: "Sources",
   settings_load_error: "Failed to load settings.",
+  err_auth_expired: "Session expired — please sign in again.",
   retry: "Retry",
 };

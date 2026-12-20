@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,11 +46,19 @@ def _check_js_lines(
 
 
 def test_frontend_uses_strictly_relative_urls() -> None:
-    """Assert index.html and api.js use relative ./ paths for HA Ingress."""
-    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
-    api_js = (ROOT / "app" / "static" / "api.js").read_text(encoding="utf-8")
-    assert 'href="./styles.css"' in html
-    assert 'src="./app.js"' in html
-    assert 'lang="de"' in html
-    assert '"/api/' not in api_js
-    assert '"./api/' in api_js
+    """Assert index.html, manifest, and api.js use relative ./ paths."""
+    static = ROOT / "app" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    api_js = (static / "api.js").read_text(encoding="utf-8")
+    manifest = json.loads(
+        (static / "manifest.webmanifest").read_text(encoding="utf-8")
+    )
+    assert 'href="./styles.css"' in html and 'src="./app.js"' in html
+    assert 'href="./manifest.webmanifest"' in html
+    assert 'crossorigin="use-credentials"' in html and 'lang="de"' in html
+    assert '"/api/' not in api_js and '"./api/' in api_js
+    assert manifest["start_url"] == "./" and manifest["scope"] == "./"
+    assert all(
+        str(ic["src"]).startswith("./") and (static / ic["src"]).is_file()
+        for ic in manifest["icons"]
+    )

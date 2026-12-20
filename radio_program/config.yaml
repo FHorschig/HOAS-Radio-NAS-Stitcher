@@ -1,6 +1,6 @@
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.8.0"
+version: "0.9.0"
 image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -17,8 +17,10 @@ panel_icon: "mdi:radio"
 panel_title: "Radioprogramm"
 ports:
   8000/tcp: 8000
+  8099/tcp: null
 ports_description:
   8000/tcp: "Continuous MP3 stream for Google Nest / Cast"
+  8099/tcp: "Direct Web GUI & API (disabled by default; enable only behind an authenticating reverse proxy such as Nginx + Authelia)"
 options:
   timezone: ""
   lan_host: ""
@@ -27,3 +29,4 @@ schema:
   timezone: str?
   lan_host: str?
   stream_url: str?
+  proxy_secret: password?

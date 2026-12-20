@@ -14,6 +14,10 @@ import { renderHeader } from "./header.js";
 import { getLang, setLang, t } from "./i18n.js";
 import { createHashNav } from "./hash_nav.js";
 import { renderNewProgramModal, renderProgramsView } from "./programs_view.js";
+import {
+  clearAuthNotice, createAuthExpiredHandler, registerPwaServiceWorker,
+  setAuthExpiredHandler,
+} from "./pwa.js";
 import { renderQueueNowModal } from "./queue_now_modal.js";
 import {
   buildSettingsActions, clearSettingsDraft, guardSettingsLeave,
@@ -69,6 +73,7 @@ async function refreshStatus() {
   try {
     const prev = state.status;
     const st = await api.getStatus();
+    clearAuthNotice();
     state.status = st;
     state.activeProgramId = st.active_program_id;
     if (st.language && st.language !== getLang()) {
@@ -216,6 +221,14 @@ const nav = createHashNav({
 
 async function boot() {
   setLang(getLang());
+  setAuthExpiredHandler(
+    createAuthExpiredHandler({
+      isDirty: () => hasAnyUnsaved(state) || isSettingsDirty(state),
+      onDirty: () => notify(t("err_auth_expired"), true),
+      reload: () => window.location.reload(),
+    })
+  );
+  registerPwaServiceWorker();
   bindDismissals({ state, actions, popoverRoot, modalRoot });
   window.addEventListener("hashchange", nav.handleHashRoute);
   window.addEventListener("beforeunload", (evt) => {

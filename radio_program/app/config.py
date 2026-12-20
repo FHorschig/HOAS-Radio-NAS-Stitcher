@@ -18,11 +18,12 @@ SUPERVISOR_NETWORK_URL = "http://supervisor/network/info"
 
 @dataclass(frozen=True)
 class PortConfig:
-    """HTTP listening ports and optional public stream URL override."""
+    """HTTP listening ports, stream URL override, and proxy secret."""
 
     ingress: int = 8099
     stream: int = 8000
     stream_url: str | None = None
+    proxy_secret: str | None = None
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,11 @@ class AppConfig:
         if self.ports.stream_url:
             return self.ports.stream_url
         return f"http://{self.lan_host}:{self.ports.stream}/stream.mp3"
+
+    @property
+    def proxy_secret(self) -> str | None:
+        """Return optional reverse-proxy shared secret for port 8099."""
+        return self.ports.proxy_secret
 
 
 def _read_options(options_file: Path) -> dict[str, str]:
@@ -190,6 +196,15 @@ def resolve_stream_url(options: dict[str, str]) -> str | None:
     return None
 
 
+def resolve_proxy_secret(options: dict[str, str]) -> str | None:
+    """Resolve optional reverse-proxy shared secret from options or env."""
+    candidate = (
+        options.get("proxy_secret", "").strip()
+        or os.environ.get("PROXY_SECRET", "").strip()
+    )
+    return candidate or None
+
+
 def load_config(client: httpx.Client | None = None) -> AppConfig:
     """Load complete runtime configuration from environment and options."""
     data_dir = Path(os.environ.get("DATA_DIR", "/data"))
@@ -204,5 +219,8 @@ def load_config(client: httpx.Client | None = None) -> AppConfig:
         timezone=resolve_timezone(options),
         lan_host=resolve_lan_host(options, token, client=client),
         supervisor_token=token,
-        ports=PortConfig(stream_url=resolve_stream_url(options)),
+        ports=PortConfig(
+            stream_url=resolve_stream_url(options),
+            proxy_secret=resolve_proxy_secret(options),
+        ),
     )

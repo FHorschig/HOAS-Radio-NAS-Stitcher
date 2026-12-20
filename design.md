@@ -39,7 +39,7 @@ The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radi
 .github/workflows/
 └── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml              # HAOS add-on manifest (v0.8.0, Ingress + Port 8000 + /media + HA API)
+├── config.yaml              # HAOS add-on manifest (v0.9.0, Ingress + optional :8099 + :8000 + /media + HA API)
 ├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
 ├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
 ├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
@@ -85,7 +85,7 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.8.0"
+version: "0.9.0"
 image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -102,8 +102,10 @@ panel_icon: "mdi:radio"
 panel_title: "Radioprogramm"
 ports:
   8000/tcp: 8000
+  8099/tcp: null
 ports_description:
   8000/tcp: "Continuous MP3 stream for Google Nest / Cast"
+  8099/tcp: "Direct Web GUI & API (disabled by default; enable only behind an authenticating reverse proxy such as Nginx + Authelia)"
 options:
   timezone: ""
   lan_host: ""
@@ -112,12 +114,14 @@ schema:
   timezone: str?
   lan_host: str?
   stream_url: str?
+  proxy_secret: password?
 ```
 
 > **PID 1 note:** Keep `init: true` (do **not** set `init: false` on `python:3.12-slim`) so HAOS injects a proper init reaper for any orphaned `ffmpeg`/`ffprobe` child processes.
 
 - **Timezone handling:** HA Supervisor injects the HA system timezone into `TZ`. Resolve timezone as: `options.timezone` (if non-empty) → `os.environ.get("TZ")` → `"Europe/Berlin"`. Always compute schedule times and podcast date filters using `datetime.now(zoneinfo.ZoneInfo(tz))` (fallback safely to `"Europe/Berlin"` if invalid).
-- **Custom stream URL override (`stream_url`):** Optional full `http://` or `https://` URL (e.g. `https://stream.homelab.com/stream.mp3`) resolved as `options.stream_url` (from `$OPTIONS_FILE`, if valid HTTP/HTTPS URL) → `os.environ.get("STREAM_URL")`. When set, overrides the auto-built `http://<lan_host>:8000/stream.mp3` URL for Cast playback and `/api/status` / `/api/cast/devices`. Invalid values log a warning and fall back to `lan_host`.
+- **Custom stream URL override (`stream_url`):** Optional full `http://` or `https://` URL (e.g. `https://radio-stream.homelab.internal/stream.mp3`) resolved as `options.stream_url` (from `$OPTIONS_FILE`, if valid HTTP/HTTPS URL) → `os.environ.get("STREAM_URL")`. When set, overrides the auto-built `http://<lan_host>:8000/stream.mp3` URL for Cast playback and `/api/status` / `/api/cast/devices`. Invalid values log a warning and fall back to `lan_host`.
+- **Reverse-proxy shared secret (`proxy_secret`):** Optional `password?` (omitted from `options:` so empty defaults do not trigger Supervisor password checks) resolved as `options.proxy_secret` → `os.environ.get("PROXY_SECRET")`. When set, `ProxySecretMiddleware` requires matching `X-Radio-Proxy-Secret` header on non-Ingress HTTP requests to port `8099`, while bypassing `GET /health` and HA Supervisor (`172.30.32.2` / `::ffff:172.30.32.2`).
 - **Auto-detecting LAN IPv4 for Cast:** Cast devices require a reachable numeric LAN IPv4 (`http://<lan-ip>:8000/stream.mp3`; `.local` hostnames often fail on Cast). Resolve the host in order:
   1. `options.lan_host` (from `$OPTIONS_FILE`, if non-empty)
   2. `os.environ.get("LAN_HOST")` (if non-empty)
@@ -158,10 +162,11 @@ Docker bridge networking in HAOS blocks mDNS multicast (`224.0.0.251:5353`), so 
 
 **SECURITY REQUIREMENT:** Never serve the admin GUI/API on port `8000`. Create **two separate FastAPI apps** sharing the same in-process `db`, `engine`, and `cast_manager`:
 
-1. **`ingress_app` (`0.0.0.0:8099` — HA Ingress authenticated):**
+1. **`ingress_app` (`0.0.0.0:8099` — HA Ingress authenticated; optional host mapping disabled by default):**
+   - When `proxy_secret` is configured, wrap outermost with `ProxySecretMiddleware` (requires constant-time-matched `X-Radio-Proxy-Secret` on non-Ingress peers while bypassing `GET /health` and HA Supervisor `172.30.32.2` / `::ffff:172.30.32.2`).
    - Wrap with `StreamSafeGZipMiddleware` (GZip-compresses API JSON and static assets ≥ 500 B while explicitly bypassing `/stream.mp3` and `/api/songs/preview` so preview audio serves uncompressed `206 Partial Content` range responses).
    - Register all `/api/*` and `GET`/`HEAD /stream.mp3` routes **first**.
-   - Mount `NoCacheStaticFiles(directory="app/static", html=True)` at `"/"` **last** (sets `Cache-Control: no-cache, must-revalidate` with ETag 304 revalidation and emits RFC 8288 `Link` `preload` / `modulepreload` hints on `/` responses so browsers fetch CSS and ES modules in parallel).
+   - Mount `NoCacheStaticFiles(directory="app/static", html=True)` at `"/"` **last** (sets `Cache-Control: no-cache, must-revalidate` with ETag 304 revalidation, forces `application/manifest+json; charset=utf-8` on `.webmanifest`, and emits RFC 8288 `Link` `preload` / `modulepreload` hints on `/` responses while excluding `sw.js`).
 2. **`stream_app` (`0.0.0.0:8000` — unauthenticated LAN port for Google Nest):**
    - Serves **ONLY** `GET`/`HEAD /stream.mp3` and `GET /health`.
 3. **Startup & Clean Dual-Server Shutdown:**
@@ -529,6 +534,11 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   - Centralize every label, button, tooltip, placeholder, status badge, weekday pill (`Mo–So` / `Mon–Sun`), podcast filter/order label, confirmation prompt, and API `code` / `preview` formatter inside `app/static/i18n.js` (`TRANSLATIONS = { de: {...}, en: {...} }` + `t(key, vars)`).
   - Persist language in SQLite `settings.language` (`PUT ./api/settings/language`, default `'de'`), load authoritative value from `GET ./api/status` (`language`), and mirror in `localStorage` to prevent flicker on load; switching updates `document.documentElement.lang` and re-renders immediately.
 - **Live polling:** Poll `GET ./api/status` every `2–3 s` (and refresh immediately after user actions).
+- **Standalone PWA & Authelia SSO compatibility (`manifest.webmanifest`, `sw.js`, `pwa.js`):**
+  - `index.html` declares standalone mobile meta tags, `./apple-touch-icon.png` (`180×180`), and `./manifest.webmanifest` with `crossorigin="use-credentials"` (all strictly `./` relative paths; `icon-192.png`, `icon-512.png`, and safe-zoned `icon-maskable-512.png`).
+  - `sw.js` registers only `install`/`activate` lifecycle hooks with **no `fetch` listener** (never intercepting Authelia `302` redirects, live `/stream.mp3`, or `206` song previews) and `pwa.js` skips registration on `/api/hassio_ingress/` paths.
+  - `api.js` (`requestJson`, reused by `songs_api.js`) sends `credentials: "same-origin"` and `redirect: "manual"`, treating `opaqueredirect`, `401`, and `200 text/html` responses as `auth_expired` — reloading cleanly when no edits are dirty or showing a single localized toast (`err_auth_expired`) when unsaved edits exist.
+  - `.app-header` applies `env(safe-area-inset-top/left/right, 0px)` padding on both desktop and mobile breakpoints for notched standalone PWAs.
 
 #### 1. Persistent Header (Visible on ALL Screens)
 - **Left:** App brand + clickable **Active Program** pill (navigates to Program List or opens Active Program).

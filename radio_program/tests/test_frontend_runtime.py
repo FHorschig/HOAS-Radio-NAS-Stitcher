@@ -204,6 +204,52 @@ async function runSongsTreeModel() {
   return "ok";
 }
 
+async function runPwaAuthCheck() {
+  const { api, ApiClientError } = await import(base + "api.js");
+  const pwa = await import(base + "pwa.js");
+  if (!pwa.isIngressPath("/api/hassio_ingress/tok123/")) {
+    throw new Error("expected ingress path");
+  }
+  if (pwa.isIngressPath("/")) {
+    throw new Error("unexpected ingress path");
+  }
+  let reloads = 0;
+  let notices = 0;
+  let dirty = true;
+  pwa.resetAuthStateForTests();
+  pwa.setAuthExpiredHandler(
+    pwa.createAuthExpiredHandler({
+      isDirty: () => dirty,
+      onDirty: () => { notices += 1; },
+      reload: () => { reloads += 1; },
+    })
+  );
+  const cases = [
+    { type: "opaqueredirect", status: 0, ok: false, headers: new Headers() },
+    { type: "basic", status: 401, ok: false, headers: new Headers() },
+    {
+      type: "basic", status: 200, ok: true,
+      headers: new Headers({ "content-type": "text/html; charset=utf-8" }),
+    },
+  ];
+  for (const mock of cases) {
+    globalThis.fetch = async () => mock;
+    let err = null;
+    try { await api.getStatus(); } catch (e) { err = e; }
+    if (!(err instanceof ApiClientError) || err.code !== "auth_expired") {
+      throw new Error("expected auth_expired error");
+    }
+  }
+  if (notices !== 1 || reloads !== 0) {
+    throw new Error(`dirty mismatch n=${notices} r=${reloads}`);
+  }
+  dirty = false;
+  pwa.handleAuthExpired();
+  pwa.handleAuthExpired();
+  if (reloads !== 1) throw new Error("expected single reload=" + reloads);
+  return "ok";
+}
+
 const wrap = async (fn) => {
   try {
     return await fn();
@@ -216,6 +262,7 @@ const out = {
   r3_l2: await wrap(runR3L2),
   cast_prewarm: await wrap(runCastPrewarm),
   songs_tree: await wrap(runSongsTreeModel),
+  pwa_auth: await wrap(runPwaAuthCheck),
 };
 console.log(JSON.stringify(out));
 """
@@ -254,6 +301,11 @@ def test_cast_popover_open_triggers_prewarm_only_on_open() -> None:
 def test_songs_tree_model_stats_and_filtering() -> None:
     """songs_tree_model computes recursive stats, filters, and sorts."""
     assert _run_node_suite()["songs_tree"] == "ok"
+
+
+def test_pwa_auth_expiry_and_ingress_guard() -> None:
+    """API detects 401/opaqueredirect/HTML auth expiry and guards Ingress."""
+    assert _run_node_suite()["pwa_auth"] == "ok"
 
 
 def test_web_import_summary_includes_content_counts() -> None:

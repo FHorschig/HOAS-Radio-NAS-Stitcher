@@ -14,6 +14,7 @@ from app.engine import EngineDeps, StreamEngine
 from app.errors import register_error_handlers
 from app.http_perf import NoCacheStaticFiles, StreamSafeGZipMiddleware
 from app.podcast_cache import PodcastCacheManager
+from app.proxy_auth import ProxySecretMiddleware
 from app.routes import cast as cast_routes
 from app.routes import config_io as config_io_routes
 from app.routes import contents as content_routes
@@ -89,11 +90,20 @@ def _mount_ingress_routes(app: FastAPI) -> None:
         app.mount("/", NoCacheStaticFiles(directory=str(STATIC_DIR), html=True))
 
 
+def _attach_proxy_guard(app: FastAPI, secret: str | None) -> None:
+    """Enable ProxySecretMiddleware on :8099 when proxy_secret is set."""
+    if not secret:
+        return
+    LOGGER.info("Proxy secret guard enabled for non-Ingress requests on :8099")
+    app.add_middleware(ProxySecretMiddleware, secret=secret)
+
+
 def create_ingress_app(services: AppServices) -> FastAPI:
     """Build authenticated HA Ingress app (:8099) with API + static GUI."""
     app = FastAPI(title="Radio Program Stitcher (Ingress)")
     app.state.services = services
     app.add_middleware(StreamSafeGZipMiddleware)
+    _attach_proxy_guard(app, services.config.proxy_secret)
     register_error_handlers(app)
     _mount_ingress_routes(app)
     return app
