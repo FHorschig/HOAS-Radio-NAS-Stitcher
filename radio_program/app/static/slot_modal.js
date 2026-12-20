@@ -22,7 +22,6 @@ export function renderSlotModal(root, state, actions) {
 
   function rerender() {
     clearEl(root);
-    const hasPod = hasPodcastSource(draft.source_ids, state.sources);
     const errBadge = errText
       ? el("div", { className: "badge badge-err", text: errText })
       : null;
@@ -31,10 +30,10 @@ export function renderSlotModal(root, state, actions) {
       buildNameEnabledRow(draft),
       buildTimeInputsRow(draft),
       buildModeRow(draft, rerender),
-      buildSourcesSection(draft, state.sources, rerender),
+      buildSourcesSection(draft, state.sources),
       buildHourlyRow(draft, rerender),
       buildWeekdaysRow(draft, rerender),
-      hasPod ? buildEndOnEpCheckbox(draft) : null,
+      buildSoftEndCheckbox(draft),
       errBadge,
       buildFooterButtons(draft, idx, actions, (msg) => {
         errText = msg;
@@ -57,12 +56,9 @@ function cloneSlot(slot) {
         : "",
     weekdays: [...slot.weekdays],
     source_ids: [...slot.source_ids],
+    soft_end: slot.soft_end !== false,
+    source_fill_modes: { ...(slot.source_fill_modes || {}) },
   };
-}
-
-function hasPodcastSource(sourceIds, sources) {
-  const byId = new Map(sources.map((s) => [s.id, s]));
-  return sourceIds.some((id) => byId.get(id)?.type === "podcast");
 }
 
 function buildNameEnabledRow(draft) {
@@ -140,17 +136,28 @@ function toggleWeekday(draft, dayIdx, rerender) {
   rerender();
 }
 
-function buildEndOnEpCheckbox(draft) {
+function buildSoftEndCheckbox(draft) {
   return el("label", { className: "row" }, [
     el("input", {
       type: "checkbox",
-      checked: draft.end_on_episode_conclude,
+      checked: draft.soft_end !== false,
       onChange: (e) => {
-        draft.end_on_episode_conclude = e.target.checked;
+        draft.soft_end = e.target.checked;
       },
     }),
-    el("span", { text: t("slot_end_on_ep") }),
+    el("span", { text: t("slot_soft_end") }),
   ]);
+}
+
+function filteredFillModes(draft) {
+  const raw = draft.source_fill_modes || {};
+  const out = {};
+  for (const sid of draft.source_ids) {
+    if (raw[sid]) {
+      out[sid] = raw[sid];
+    }
+  }
+  return out;
 }
 
 function buildFooterButtons(draft, idx, actions, onError) {
@@ -191,7 +198,8 @@ function validateAndSaveSlot(draft, idx, actions, onError) {
     repeat_hourly: draft.repeat_hourly,
     repeat_until_minute: res.repeatUntil,
     weekdays: draft.weekdays,
-    end_on_episode_conclude: draft.end_on_episode_conclude,
+    soft_end: draft.soft_end !== false,
+    source_fill_modes: filteredFillModes(draft),
     sort_order: draft.sort_order ?? (idx >= 0 ? idx : 0),
     source_ids: draft.source_ids,
   });

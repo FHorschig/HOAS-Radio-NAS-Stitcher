@@ -252,13 +252,14 @@ async def test_manual_catalog_kind_filter_and_file_validation(
 def _make_pod_slot_active(
     prog_id: str, pod: Source
 ) -> tuple[SlotMatch, ActivePlayback]:
-    """Build synthetic active podcast slot with end_on_episode_conclude=True."""
+    """Build synthetic active podcast slot with soft_end=True."""
     slot = ProgramSlot(
         id="s_pod",
         name="Pod",
         start_minute=480,
         end_minute=510,
-        end_on_episode_conclude=True,
+        soft_end=True,
+        source_fill_modes={pod.id: "end_early"},
         source_ids=[pod.id],
     )
     now = datetime(2026, 4, 6, 8, 5, tzinfo=timezone.utc)

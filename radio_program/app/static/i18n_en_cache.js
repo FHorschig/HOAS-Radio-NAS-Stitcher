@@ -34,4 +34,10 @@ export const EN_CACHE = {
   err_manual_queue_full: "Maximum of 5 manual entries in the queue.",
   err_file_not_found: "Audio file was not found in media storage.",
   err_episode_not_found: "Podcast episode was not found in the feed.",
+  slot_soft_end: "Soft end (finish playing song/episode)",
+  slot_soft_end_badge: "Soft end",
+  slot_podcast_after: "After episode:",
+  fill_next_source: "Next source",
+  fill_play_another: "Play another",
+  fill_end_early: "End slot early",
 };

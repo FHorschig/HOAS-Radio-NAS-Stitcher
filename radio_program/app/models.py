@@ -11,6 +11,7 @@ PodcastAgeFilter = Literal[
     "all", "today", "this_week", "this_month", "this_year"
 ]
 SelectionMode = Literal["queue", "random"]
+PodcastFillMode = Literal["next_source", "play_another", "end_early"]
 Language = Literal["de", "en"]
 StreamState = Literal["dormant", "starting", "playing", "error"]
 
@@ -95,16 +96,27 @@ class ProgramSlotInput(RadioTimeWindow):
     name: str = Field(min_length=1, max_length=120)
     enabled: bool = True
     selection_mode: SelectionMode = "queue"
-    end_on_episode_conclude: bool = True
+    soft_end: bool = True
+    source_fill_modes: dict[str, PodcastFillMode] = Field(default_factory=dict)
     sort_order: int = 0
     source_ids: list[str] = Field(min_length=1)
 
     @model_validator(mode="after")
     def check_slot(self) -> "ProgramSlotInput":
-        """Validate unique source_ids within a slot."""
+        """Validate unique source_ids and prune orphan fill mode keys."""
         if len(set(self.source_ids)) != len(self.source_ids):
             raise ValueError("source_ids must be unique within a slot")
+        valid = set(self.source_ids)
+        self.source_fill_modes = {
+            sid: mode
+            for sid, mode in self.source_fill_modes.items()
+            if sid in valid
+        }
         return self
+
+    def fill_mode_for(self, source_id: str) -> PodcastFillMode:
+        """Return configured podcast fill mode or default next_source."""
+        return self.source_fill_modes.get(source_id, "next_source")
 
 
 class ProgramSlot(ProgramSlotInput):

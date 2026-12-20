@@ -64,14 +64,20 @@ CREATE TABLE IF NOT EXISTS program_slots (
     repeat_until_minute     INTEGER,
     weekdays                TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]',
     end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,
+    soft_end                INTEGER NOT NULL DEFAULT 1,
     sort_order              INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS program_slot_sources (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    slot_id    TEXT NOT NULL REFERENCES program_slots(id) ON DELETE CASCADE,
-    source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
-    position   INTEGER NOT NULL DEFAULT 0,
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id           TEXT NOT NULL REFERENCES program_slots(id)
+                          ON DELETE CASCADE,
+    source_id         TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    position          INTEGER NOT NULL DEFAULT 0,
+    podcast_fill_mode TEXT NOT NULL DEFAULT 'next_source'
+                          CHECK (podcast_fill_mode IN (
+                              'next_source', 'play_another', 'end_early'
+                          )),
     UNIQUE (slot_id, source_id)
 );
 

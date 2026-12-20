@@ -1,7 +1,6 @@
 from dataclasses import dataclass, field
 
 from app.engine_schedule import (
-    is_overrunning_podcast,
     needs_schedule_switch,
     resolve_crossfade_ms,
 )
@@ -10,7 +9,6 @@ from app.engine_state import ActivePlayback, EngineConfig, ManualQueueItem
 __all__ = [
     "EngineRuntime",
     "RuntimeFeedback",
-    "is_overrunning_podcast",
     "needs_schedule_switch",
     "resolve_crossfade_ms",
     "schedule_next_retry",
@@ -48,6 +46,9 @@ class EngineRuntime:
     """Mutable scheduling/error bookkeeping owned by StreamEngine."""
 
     skipped_slots: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
+    consumed_slot_sources: dict[str, dict[tuple[str, str], set[str]]] = field(
+        default_factory=dict
+    )
     manual_queue: dict[str, list[ManualQueueItem]] = field(default_factory=dict)
     failed_sources: set[str] = field(default_factory=set)
     feedback: RuntimeFeedback = field(default_factory=RuntimeFeedback)
@@ -97,14 +98,52 @@ class EngineRuntime:
         """Return mutable set of skipped/completed slot keys for program."""
         return self.skipped_slots.setdefault(program_id, set())
 
+    def consumed_for(
+        self, program_id: str, slot_key: tuple[str, str]
+    ) -> set[str]:
+        """Return consumed source IDs for one slot occurrence."""
+        return self.consumed_slot_sources.get(program_id, {}).get(
+            slot_key, set()
+        )
+
+    def consumed_map_for(
+        self, program_id: str
+    ) -> dict[tuple[str, str], set[str]]:
+        """Return per-slot consumed source mapping for program."""
+        return self.consumed_slot_sources.setdefault(program_id, {})
+
+    def mark_slot_source_consumed(
+        self, program_id: str, slot_key: tuple[str, str], source_id: str
+    ) -> None:
+        """Mark one podcast source consumed for the active slot occurrence."""
+        self.consumed_map_for(program_id).setdefault(slot_key, set()).add(
+            source_id
+        )
+
+    def mark_slot_completed(
+        self, program_id: str, slot_key: tuple[str, str]
+    ) -> None:
+        """Mark slot occurrence completed and drop its consumed sources."""
+        self.skipped_for(program_id).add(slot_key)
+        self.clear_slot_consumed(program_id, slot_key)
+
+    def clear_slot_consumed(
+        self, program_id: str, slot_key: tuple[str, str]
+    ) -> None:
+        """Drop consumed source tracking for one slot occurrence."""
+        slots = self.consumed_slot_sources.get(program_id)
+        if slots is not None:
+            slots.pop(slot_key, None)
+
     def manual_queue_for(self, program_id: str) -> list[ManualQueueItem]:
         """Return mutable FIFO list of manually queued items for program."""
         return self.manual_queue.setdefault(program_id, [])
 
     def forget_program(self, program_id: str) -> None:
-        """Drop per-program manual queue and skipped slot bookkeeping."""
+        """Drop per-program manual queue, skipped, and consumed slot state."""
         self.manual_queue.pop(program_id, None)
         self.skipped_slots.pop(program_id, None)
+        self.consumed_slot_sources.pop(program_id, None)
 
     def set_note(self, code: str | None, mono_now: float, ttl: float) -> None:
         """Set or clear transient status_note_code with TTL."""
@@ -129,8 +168,9 @@ class EngineRuntime:
         self.feedback.last_error_detail = None
 
     def reset_for_program_switch(self) -> None:
-        """Reset transient retry/failure state on program change."""
+        """Reset transient retry/failure/consumed state on program change."""
         self.failed_sources.clear()
+        self.consumed_slot_sources.clear()
         self._counters.reset_retry()
         self.feedback.status_note_code = None
 

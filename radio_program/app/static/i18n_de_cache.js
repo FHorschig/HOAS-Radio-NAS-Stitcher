@@ -36,4 +36,10 @@ export const DE_CACHE = {
   err_manual_queue_full: "Maximal 5 manuelle Einträge in der Warteschlange.",
   err_file_not_found: "Datei wurde auf dem Speicher nicht gefunden.",
   err_episode_not_found: "Podcast-Folge wurde im Feed nicht gefunden.",
+  slot_soft_end: "Sanftes Ende (Lied/Folge nicht abbrechen)",
+  slot_soft_end_badge: "Sanftes Ende",
+  slot_podcast_after: "Nach Folge:",
+  fill_next_source: "Nächste Quelle",
+  fill_play_another: "Weitere Folge",
+  fill_end_early: "Slot beenden",
 };

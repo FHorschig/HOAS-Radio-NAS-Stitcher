@@ -85,7 +85,8 @@ function buildSlotActions(state, render) {
         repeat_hourly: false,
         repeat_until_minute: null,
         weekdays: [0, 1, 2, 3, 4, 5, 6],
-        end_on_episode_conclude: true,
+        soft_end: true,
+        source_fill_modes: {},
         sort_order: state.editorProgram.slots.length,
         source_ids: [],
       };

@@ -8,11 +8,11 @@ from app.engine_resolve import PlanOutcome, PlaybackPlanner
 from app.engine_state import ActivePlayback, TrackPlan, TransitionMode
 from app.engine_transitions import (
     EngineRuntime,
-    is_overrunning_podcast,
     schedule_next_retry,
     should_retry_recovery,
 )
 from app.models import ProgramDetail, StreamState
+from app.slot_policy import is_overrunning_slot
 
 __all__ = ["ClockPair", "ControllerDeps", "PlaybackController"]
 LOGGER = logging.getLogger(__name__)
@@ -86,7 +86,7 @@ class PlaybackController:
     ) -> None:
         """Switch tracks if schedule window changed or fallback retry is due."""
         now = self._deps.clocks.now_fn()
-        if not self.prewarm_mode and is_overrunning_podcast(
+        if not self.prewarm_mode and is_overrunning_slot(
             active, now, mono, self._deps.cfg.retries.overrun_cap_sec
         ):
             return

@@ -196,7 +196,10 @@ async def probe_recovery(
 ) -> PlanOutcome | None:
     """Probe primary source; yield to manual queue if primary recovered."""
     out = await deps.planner.resolve_primary(
-        program, deps.clocks.now_fn(), runtime.skipped_for(program.id)
+        program,
+        deps.clocks.now_fn(),
+        runtime.skipped_for(program.id),
+        runtime.consumed_map_for(program.id),
     )
     if out.plan is not None:
         runtime.failed_sources.clear()

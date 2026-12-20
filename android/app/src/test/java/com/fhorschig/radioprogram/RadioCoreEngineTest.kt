@@ -12,6 +12,7 @@ import uniffi.radio_core.EpisodeInfo
 import uniffi.radio_core.FileMetadataRow
 import uniffi.radio_core.PodcastAgeFilter
 import uniffi.radio_core.PodcastContentMode
+import uniffi.radio_core.PodcastFillMode
 import uniffi.radio_core.PodcastOrder
 import uniffi.radio_core.ProgramCreateInput
 import uniffi.radio_core.ProgramSlotInput
@@ -79,7 +80,8 @@ class RadioCoreEngineTest {
                             repeatHourly = false,
                             repeatUntilMinute = null,
                             weekdays = listOf(0, 1, 2, 3, 4),
-                            endOnEpisodeConclude = true,
+                            softEnd = true,
+                            sourceFillModes = emptyMap(),
                             sortOrder = 0,
                             sourceIds = listOf("ard_0630"),
                         )
@@ -346,7 +348,8 @@ class RadioCoreEngineTest {
                             repeatHourly = false,
                             repeatUntilMinute = null,
                             weekdays = listOf(0, 1, 2, 3, 4),
-                            endOnEpisodeConclude = true,
+                            softEnd = true,
+                            sourceFillModes = emptyMap(),
                             sortOrder = 0,
                             sourceIds = listOf(contentSrc.id),
                         ),
@@ -360,7 +363,8 @@ class RadioCoreEngineTest {
                             repeatHourly = false,
                             repeatUntilMinute = null,
                             weekdays = listOf(0, 1, 2, 3, 4),
-                            endOnEpisodeConclude = true,
+                            softEnd = true,
+                            sourceFillModes = emptyMap(),
                             sortOrder = 1,
                             sourceIds = listOf(contentSrc.id),
                         ),
@@ -800,7 +804,8 @@ class RadioCoreEngineTest {
                             repeatHourly = true,
                             repeatUntilMinute = 10 * 60 + 55,
                             weekdays = listOf(0),
-                            endOnEpisodeConclude = true,
+                            softEnd = true,
+                            sourceFillModes = emptyMap(),
                             sortOrder = 0,
                             sourceIds = listOf("br3_live"),
                         )
@@ -811,6 +816,66 @@ class RadioCoreEngineTest {
             assertEquals(1, matchingSlots(updated.slots, "2026-03-02T11:02:00+01:00").size)
             assertTrue(matchingSlots(updated.slots, "2026-03-02T11:05:00+01:00").isEmpty())
             assertTrue(matchingSlots(updated.slots, "2026-03-02T11:58:00+01:00").isEmpty())
+        } finally {
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun chainedPodcastsMusicAndSoftEndOverrunInCore() {
+        val dbFile = kotlin.io.path.createTempFile("radio_chain_", ".db").toFile()
+        try {
+            val core = RadioCore.open(dbFile.absolutePath, 11u)
+            val news = core.createSource(
+                SourceInput("Short News", SourceType.PODCAST, "https://ex/n.xml", null, PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, null, null)
+            )
+            val sketch = core.createSource(
+                SourceInput("Sketch", SourceType.PODCAST, "https://ex/k.xml", null, PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, null, null)
+            )
+            val music = core.createSource(
+                SourceInput("Music", SourceType.FILE, null, "/music", PodcastOrder.NEWEST_FIRST, PodcastAgeFilter.ALL, null, null)
+            )
+            val prog = core.updateProgram(
+                "standardprogramm",
+                ProgramUpdateInput(
+                    name = "Standardprogramm",
+                    sourceIds = listOf("br3_live"),
+                    crossfadeMs = 500,
+                    slots = listOf(
+                        ProgramSlotInput(
+                            id = "slot15",
+                            name = "Morning 15",
+                            enabled = true,
+                            selectionMode = SelectionMode.QUEUE,
+                            startMinute = 8 * 60,
+                            endMinute = 8 * 60 + 15,
+                            repeatHourly = false,
+                            repeatUntilMinute = null,
+                            weekdays = listOf(0),
+                            softEnd = true,
+                            sourceFillModes = mapOf(
+                                news.id to PodcastFillMode.NEXT_SOURCE,
+                                sketch.id to PodcastFillMode.NEXT_SOURCE,
+                            ),
+                            sortOrder = 0,
+                            sourceIds = listOf(news.id, sketch.id, music.id),
+                        )
+                    ),
+                ),
+            )
+            core.setActiveProgramId(prog.id)
+            val files = mapOf(music.id to listOf("m1.mp3", "m2.mp3", "m3.mp3", "m4.mp3"))
+            val eps = mapOf(
+                news.id to listOf(EpisodeInfo("n1", "News Ep", "https://ex/n1", "2026-03-02T07:50:00+01:00", 120.0)),
+                sketch.id to listOf(EpisodeInfo("k1", "Sketch Ep", "https://ex/k1", "2026-03-02T07:50:00+01:00", 300.0)),
+            )
+            val durs = mapOf("m1.mp3" to 180.0, "m2.mp3" to 180.0, "m3.mp3" to 180.0, "m4.mp3" to 180.0)
+            val proj = core.projectUpcomingItems("2026-03-02T08:00:00+01:00", 6u, files, eps, durs, null)
+            assertEquals(
+                listOf(news.id, sketch.id, music.id, music.id, music.id, "br3_live"),
+                proj.items.map { it.sourceId },
+            )
+            assertTrue(proj.items.last().startsAt.startsWith("2026-03-02T08:16:00"))
         } finally {
             dbFile.delete()
         }

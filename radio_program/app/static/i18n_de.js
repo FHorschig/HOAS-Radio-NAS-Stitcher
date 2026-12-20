@@ -65,7 +65,6 @@ export const DE = {
   slot_add_source_pick: "Quelle zum Slot hinzufügen",
   slot_repeat_hourly: "Stündlich wiederholen",
   slot_weekdays: "Wochentage",
-  slot_end_on_ep: "Slot beenden, wenn Folge endet",
   slot_delete: "Slot löschen",
   slot_time_invalid: "Ungültige Zeit (00:00–24:00, Ende > Start).",
   slot_hourly_invalid: "Stündlicher Slot darf max. 60 Min. dauern.",

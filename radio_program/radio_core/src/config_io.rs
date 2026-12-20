@@ -6,9 +6,9 @@ use crate::db::{RadioDb, DEFAULT_CROSSFADE_MS, MAX_CROSSFADE_MS};
 use crate::db_queries::utc_now_iso;
 use crate::error::CoreError;
 use crate::models::{
-    ContentConfig, FadeSettings, ImportSummary, PodcastAgeFilter, PodcastOrder, ProgramCreateInput,
-    ProgramDetail, ProgramSlotInput, ProgramUpdateInput, SelectionMode, Source, SourceInput,
-    SourceType,
+    ContentConfig, FadeSettings, ImportSummary, PodcastAgeFilter, PodcastFillMode, PodcastOrder,
+    ProgramCreateInput, ProgramDetail, ProgramSlotInput, ProgramUpdateInput, SelectionMode, Source,
+    SourceInput, SourceType,
 };
 
 const SCHEMA_VERSION: u32 = 2;
@@ -110,8 +110,12 @@ struct ExportSlot {
     repeat_until_minute: Option<i32>,
     #[serde(default)]
     weekdays: Vec<i32>,
-    #[serde(default = "default_true")]
-    end_on_episode_conclude: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    soft_end: Option<bool>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    source_fill_modes: HashMap<String, PodcastFillMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_on_episode_conclude: Option<bool>,
     #[serde(default)]
     sort_order: i32,
     #[serde(default)]
@@ -245,6 +249,12 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
             if exported_slot_ids.is_empty() {
                 return None;
             }
+            let source_fill_modes: HashMap<String, PodcastFillMode> = slot
+                .source_fill_modes
+                .iter()
+                .filter(|(sid, _)| exported_slot_ids.contains(*sid))
+                .map(|(sid, mode)| (sid.clone(), *mode))
+                .collect();
             Some(ExportSlot {
                 name: slot.name.clone(),
                 enabled: slot.enabled,
@@ -258,7 +268,9 @@ fn to_export_program(prog: &ProgramDetail, exported_ids: &HashSet<String>) -> Ex
                     None
                 },
                 weekdays: slot.weekdays.clone(),
-                end_on_episode_conclude: slot.end_on_episode_conclude,
+                soft_end: Some(slot.soft_end),
+                source_fill_modes,
+                end_on_episode_conclude: None,
                 sort_order: slot.sort_order,
                 source_ids: exported_slot_ids,
             })
@@ -475,6 +487,7 @@ struct ImportIndexes {
     content_dedup: HashMap<(String, String), String>,
     known_ids: HashSet<String>,
     root_type_by_id: HashMap<String, SourceType>,
+    source_type_by_id: HashMap<String, SourceType>,
 }
 
 impl ImportIndexes {
@@ -487,9 +500,13 @@ impl ImportIndexes {
             content_dedup: HashMap::new(),
             known_ids: HashSet::new(),
             root_type_by_id: HashMap::new(),
+            source_type_by_id: HashMap::new(),
         };
         for src in existing_sources {
             indexes.known_ids.insert(src.id.clone());
+            indexes
+                .source_type_by_id
+                .insert(src.id.clone(), src.source_type.clone());
             if let Some(pid) = src.parent_source_id.as_ref() {
                 let key = (pid.clone(), src.name.trim().to_lowercase());
                 indexes
@@ -505,6 +522,8 @@ impl ImportIndexes {
 
     fn register_root(&mut self, src: &Source) {
         self.root_type_by_id
+            .insert(src.id.clone(), src.source_type.clone());
+        self.source_type_by_id
             .insert(src.id.clone(), src.source_type.clone());
         if src.source_type == SourceType::File {
             self.file_by_id.insert(src.id.clone());
@@ -611,6 +630,9 @@ fn import_network_source(
     indexes.known_ids.insert(created.id.clone());
     indexes
         .root_type_by_id
+        .insert(created.id.clone(), source_type.clone());
+    indexes
+        .source_type_by_id
         .insert(created.id.clone(), source_type);
     Ok(created.id)
 }
@@ -659,7 +681,7 @@ fn import_content_items(
         } else {
             let created = db.create_source(SourceInput {
                 name: item.name.clone(),
-                source_type: parent_type,
+                source_type: parent_type.clone(),
                 url: None,
                 path: None,
                 podcast_order: PodcastOrder::parse(
@@ -674,6 +696,9 @@ fn import_content_items(
             summary.contents_created += 1;
             indexes.content_dedup.insert(ckey, created.id.clone());
             indexes.known_ids.insert(created.id.clone());
+            indexes
+                .source_type_by_id
+                .insert(created.id.clone(), parent_type);
             created.id
         };
         if let Some(old_id) = item.id.as_deref() {
@@ -707,13 +732,7 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
         &mut id_map,
         &mut summary,
     )?;
-    import_programs(
-        db,
-        &bundle.programs,
-        &id_map,
-        &indexes.known_ids,
-        &mut summary,
-    )?;
+    import_programs(db, &bundle.programs, &id_map, &indexes, &mut summary)?;
     apply_imported_fade_settings(db, &bundle)?;
 
     Ok(summary)
@@ -722,20 +741,24 @@ pub fn import_config_json(db: &RadioDb, json_text: &str) -> Result<ImportSummary
 fn map_export_slots(
     slots: &[ExportSlot],
     id_map: &HashMap<String, String>,
-    known_ids: &HashSet<String>,
+    indexes: &ImportIndexes,
     summary: &mut ImportSummary,
 ) -> Vec<ProgramSlotInput> {
     let mut out = Vec::new();
     for (idx, slot) in slots.iter().enumerate() {
         let mut mapped_sids = Vec::new();
+        let mut mapped_fills = HashMap::new();
         let mut seen = HashSet::new();
         for sid in &slot.source_ids {
             let resolved = id_map
                 .get(sid)
                 .cloned()
-                .or_else(|| known_ids.contains(sid).then(|| sid.clone()));
+                .or_else(|| indexes.known_ids.contains(sid).then(|| sid.clone()));
             if let Some(target_sid) = resolved {
                 if seen.insert(target_sid.clone()) {
+                    if let Some(mode) = slot.source_fill_modes.get(sid) {
+                        mapped_fills.insert(target_sid.clone(), *mode);
+                    }
                     mapped_sids.push(target_sid);
                 }
             }
@@ -744,6 +767,24 @@ fn map_export_slots(
             summary.slots_skipped += 1;
             continue;
         }
+        let is_legacy = slot.soft_end.is_none()
+            && slot.source_fill_modes.is_empty()
+            && slot.end_on_episode_conclude.is_some();
+        let (soft_end, source_fill_modes) = if is_legacy {
+            let legacy_end = slot.end_on_episode_conclude.unwrap_or(true);
+            let has_podcast = mapped_sids
+                .iter()
+                .any(|sid| indexes.source_type_by_id.get(sid) == Some(&SourceType::Podcast));
+            let fill = if legacy_end {
+                PodcastFillMode::EndEarly
+            } else {
+                PodcastFillMode::PlayAnother
+            };
+            let fills = mapped_sids.iter().map(|sid| (sid.clone(), fill)).collect();
+            (legacy_end && has_podcast, fills)
+        } else {
+            (slot.soft_end.unwrap_or(true), mapped_fills)
+        };
         let weekdays = if slot.weekdays.is_empty() {
             vec![0, 1, 2, 3, 4, 5, 6]
         } else {
@@ -763,7 +804,8 @@ fn map_export_slots(
                 None
             },
             weekdays,
-            end_on_episode_conclude: slot.end_on_episode_conclude,
+            soft_end,
+            source_fill_modes,
             sort_order: if slot.sort_order >= 0 {
                 slot.sort_order
             } else {
@@ -779,7 +821,7 @@ fn import_programs(
     db: &RadioDb,
     programs: &[ExportProgram],
     id_map: &HashMap<String, String>,
-    known_ids: &HashSet<String>,
+    indexes: &ImportIndexes,
     summary: &mut ImportSummary,
 ) -> Result<(), CoreError> {
     if !programs.iter().any(|p| !p.name.trim().is_empty()) {
@@ -803,9 +845,14 @@ fn import_programs(
         if name.is_empty() {
             continue;
         }
-        let source_ids =
-            resolve_program_sources(prog, id_map, known_ids, &fallback_local, &fallback_radio);
-        let slots = map_export_slots(&prog.slots, id_map, known_ids, summary);
+        let source_ids = resolve_program_sources(
+            prog,
+            id_map,
+            &indexes.known_ids,
+            &fallback_local,
+            &fallback_radio,
+        );
+        let slots = map_export_slots(&prog.slots, id_map, indexes, summary);
         let crossfade = prog.crossfade_ms.clamp(0, MAX_CROSSFADE_MS);
         let name_key = name.to_lowercase();
         if let Some(existing_id) = existing_by_name.get(&name_key).cloned() {
@@ -1113,7 +1160,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 0,
                         source_ids: vec![_local_playlist.id.clone()],
                     },
@@ -1127,7 +1175,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 1,
                         source_ids: vec![custom_pod.id, jazz_news.id],
                     },
@@ -1656,7 +1705,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 0,
                         source_ids: vec![content_used.id.clone(), file_content.id.clone()],
                     },
@@ -1670,7 +1720,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 1,
                         source_ids: vec![pod_disabled_slot.id.clone()],
                     },
@@ -2085,7 +2136,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 0,
                         source_ids: vec![adult_content.id.clone()],
                     },
@@ -2099,7 +2151,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 1,
                         source_ids: vec![adult_content.id.clone(), haos_rel.id.clone()],
                     },
@@ -2113,7 +2166,8 @@ mod tests {
                         repeat_hourly: true,
                         repeat_until_minute: Some(1080),
                         weekdays: vec![0, 1, 2, 3, 4, 5, 6],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 2,
                         source_ids: vec![news_content.id.clone()],
                     },
@@ -2127,7 +2181,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4, 5, 6],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 3,
                         source_ids: vec![kids_folder.id.clone()],
                     },
@@ -2257,7 +2312,8 @@ mod tests {
                     repeat_hourly: true,
                     repeat_until_minute: Some(19 * 60),
                     weekdays: vec![0, 1, 2, 3, 4],
-                    end_on_episode_conclude: true,
+                    soft_end: true,
+                    source_fill_modes: HashMap::new(),
                     sort_order: 0,
                     source_ids: vec!["br24_live".into()],
                 }],
@@ -2278,6 +2334,130 @@ mod tests {
         assert_eq!(detail.slots.len(), 1);
         assert!(detail.slots[0].repeat_hourly);
         assert_eq!(detail.slots[0].repeat_until_minute, Some(19 * 60));
+
+        let _ = std::fs::remove_file(path_a);
+        let _ = std::fs::remove_file(path_b);
+    }
+
+    #[test]
+    fn round_trips_soft_end_and_migrates_legacy_export_json() {
+        let (path_a, db_a) = temp_db("fill_exp_a");
+        let (path_b, db_b) = temp_db("fill_exp_b");
+
+        let prog = db_a
+            .create_program(ProgramCreateInput {
+                name: "FillModes".into(),
+                source_ids: vec!["br3_live".into()],
+                crossfade_ms: 500,
+            })
+            .unwrap();
+        db_a.update_program(
+            prog.id.clone(),
+            ProgramUpdateInput {
+                name: "FillModes".into(),
+                source_ids: vec!["br3_live".into()],
+                crossfade_ms: 500,
+                slots: vec![ProgramSlotInput {
+                    id: None,
+                    name: "Chained".into(),
+                    enabled: true,
+                    selection_mode: SelectionMode::Queue,
+                    start_minute: 8 * 60,
+                    end_minute: 8 * 60 + 15,
+                    repeat_hourly: false,
+                    repeat_until_minute: None,
+                    weekdays: vec![0, 1, 2, 3, 4],
+                    soft_end: true,
+                    source_fill_modes: HashMap::from([(
+                        "ard_0630".into(),
+                        PodcastFillMode::PlayAnother,
+                    )]),
+                    sort_order: 0,
+                    source_ids: vec!["ard_0630".into(), "nas_default".into()],
+                }],
+            },
+        )
+        .unwrap();
+
+        let json_out = export_config_json(&db_a, Some(prog.id)).unwrap();
+        assert!(json_out.contains("\"soft_end\": true"));
+        assert!(json_out.contains("\"play_another\""));
+        assert!(!json_out.contains("end_on_episode_conclude"));
+        import_config_json(&db_b, &json_out).unwrap();
+        let imported = db_b
+            .list_programs()
+            .unwrap()
+            .programs
+            .into_iter()
+            .find(|p| p.name == "FillModes")
+            .unwrap();
+        let detail = db_b.get_program(imported.id).unwrap();
+        assert!(detail.slots[0].soft_end);
+        assert_eq!(
+            detail.slots[0].fill_mode_for("ard_0630"),
+            PodcastFillMode::PlayAnother
+        );
+
+        let legacy_json = r#"{
+            "schema_version": 2,
+            "sources": [],
+            "contents": [],
+            "programs": [{
+                "name": "LegacyProg",
+                "source_ids": ["br3_live"],
+                "slots": [
+                    {
+                        "name": "PodEnd",
+                        "start_minute": 480,
+                        "end_minute": 495,
+                        "weekdays": [0, 1],
+                        "end_on_episode_conclude": true,
+                        "source_ids": ["ard_0630"]
+                    },
+                    {
+                        "name": "MusicOnly",
+                        "start_minute": 500,
+                        "end_minute": 515,
+                        "weekdays": [0, 1],
+                        "end_on_episode_conclude": true,
+                        "source_ids": ["nas_default"]
+                    },
+                    {
+                        "name": "PodLoop",
+                        "start_minute": 520,
+                        "end_minute": 535,
+                        "weekdays": [0, 1],
+                        "end_on_episode_conclude": false,
+                        "source_ids": ["ard_0630"]
+                    }
+                ]
+            }]
+        }"#;
+        import_config_json(&db_b, legacy_json).unwrap();
+        let leg = db_b
+            .list_programs()
+            .unwrap()
+            .programs
+            .into_iter()
+            .find(|p| p.name == "LegacyProg")
+            .unwrap();
+        let leg_detail = db_b.get_program(leg.id).unwrap();
+        let by_name: HashMap<String, _> = leg_detail
+            .slots
+            .into_iter()
+            .map(|s| (s.name.clone(), s))
+            .collect();
+        assert!(by_name["PodEnd"].soft_end);
+        assert_eq!(
+            by_name["PodEnd"].fill_mode_for("ard_0630"),
+            PodcastFillMode::EndEarly
+        );
+        assert!(!by_name["MusicOnly"].soft_end);
+        assert!(!by_name["PodLoop"].soft_end);
+        assert_eq!(
+            by_name["PodLoop"].fill_mode_for("ard_0630"),
+            PodcastFillMode::PlayAnother
+        );
 
         let _ = std::fs::remove_file(path_a);
         let _ = std::fs::remove_file(path_b);

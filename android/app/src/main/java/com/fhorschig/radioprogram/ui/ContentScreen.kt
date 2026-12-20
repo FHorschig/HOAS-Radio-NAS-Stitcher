@@ -166,7 +166,12 @@ fun buildQuickSlotFromContent(content: Source, sortOrder: Int): ProgramSlotInput
         repeatHourly = win?.repeatHourly ?: false,
         repeatUntilMinute = if (win?.repeatHourly == true) win.repeatUntilMinute else null,
         weekdays = (win?.weekdays ?: listOf(0, 1, 2, 3, 4, 5, 6)).sorted(),
-        endOnEpisodeConclude = false,
+        softEnd = true,
+        sourceFillModes = if (content.sourceType == SourceType.PODCAST) {
+            mapOf(content.id to uniffi.radio_core.PodcastFillMode.NEXT_SOURCE)
+        } else {
+            emptyMap()
+        },
         sortOrder = sortOrder,
         sourceIds = listOf(content.id),
     )

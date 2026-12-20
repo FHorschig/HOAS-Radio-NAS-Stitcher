@@ -93,7 +93,8 @@ def make_slot(
         end_minute=end_min,
         repeat_hourly=repeat_hourly,
         weekdays=[0, 1, 2, 3, 4, 5, 6],
-        end_on_episode_conclude=True,
+        soft_end=True,
+        source_fill_modes={},
         sort_order=0,
         source_ids=source_ids,
     )

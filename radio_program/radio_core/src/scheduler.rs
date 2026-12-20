@@ -288,7 +288,8 @@ mod tests {
             repeat_hourly: hourly,
             repeat_until_minute: until,
             weekdays: vec![0, 1, 2, 3, 4, 5, 6],
-            end_on_episode_conclude: true,
+            soft_end: true,
+            source_fill_modes: std::collections::HashMap::new(),
             sort_order: 0,
             source_ids: vec!["s1".into()],
         }

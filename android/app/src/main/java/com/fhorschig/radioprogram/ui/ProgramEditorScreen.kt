@@ -72,7 +72,8 @@ internal fun buildEmptySlotDraft(sortOrder: Int): ProgramSlotInput = ProgramSlot
     repeatHourly = false,
     repeatUntilMinute = null,
     weekdays = listOf(0, 1, 2, 3, 4, 5, 6),
-    endOnEpisodeConclude = true,
+    softEnd = true,
+    sourceFillModes = emptyMap(),
     sortOrder = sortOrder,
     sourceIds = emptyList(),
 )
@@ -311,8 +312,9 @@ fun ProgramEditorScreen(
                                 else -> " · ${strings.windowHourly}"
                             }
                             val mode = if (slot.selectionMode == SelectionMode.RANDOM) strings.modeRandom else strings.modeQueue
+                            val softSuffix = if (slot.softEnd) " · ${strings.softEndBadge}" else ""
                             Text(
-                                text = "$timeRange$freq · $mode",
+                                text = "$timeRange$freq · $mode$softSuffix",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -406,10 +408,19 @@ private fun SlotEditorDialog(
     var repeatUntilText by remember {
         mutableStateOf(initial.repeatUntilMinute?.let(::formatEditorMinutes).orEmpty())
     }
-    var endOnConclude by remember { mutableStateOf(initial.endOnEpisodeConclude) }
+    var softEnd by remember { mutableStateOf(initial.softEnd) }
     var mode by remember { mutableStateOf(initial.selectionMode) }
     val selectedDays = remember { mutableStateListOf<Int>().apply { addAll(initial.weekdays) } }
     val selectedSources = remember { mutableStateListOf<String>().apply { addAll(initial.sourceIds) } }
+    val fillModes = remember {
+        androidx.compose.runtime.mutableStateMapOf<String, uniffi.radio_core.PodcastFillMode>().apply {
+            putAll(initial.sourceFillModes)
+        }
+    }
+    val sourceById = remember(sources) { sources.associateBy { it.id } }
+    val currentFillModes = selectedSources
+        .filter { sourceById[it]?.sourceType == uniffi.radio_core.SourceType.PODCAST }
+        .associateWith { fillModes[it] ?: uniffi.radio_core.PodcastFillMode.NEXT_SOURCE }
     var showDiscardConfirm by remember { mutableStateOf(false) }
 
     val startMin = parseEditorTimeMinutes(startText)
@@ -432,10 +443,11 @@ private fun SlotEditorDialog(
         endText = endText,
         repeatHourly = repeatHourly,
         repeatUntilText = repeatUntilText,
-        endOnConclude = endOnConclude,
+        softEnd = softEnd,
         mode = mode,
         selectedDays = selectedDays.toList(),
         selectedSources = selectedSources.toList(),
+        sourceFillModes = currentFillModes,
     )
     val requestClose = {
         if (dirty) showDiscardConfirm = true else onDismiss()
@@ -512,8 +524,15 @@ private fun SlotEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(strings.endOnEpisodeConclude)
-                    Switch(checked = endOnConclude, onCheckedChange = { endOnConclude = it })
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(strings.softEnd)
+                        Text(
+                            text = strings.softEndHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = softEnd, onCheckedChange = { softEnd = it })
                 }
                 Text(strings.selectionMode, style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -550,6 +569,8 @@ private fun SlotEditorDialog(
                     collapsiblePicker = true,
                     initialPickerExpanded = initial.sourceIds.isEmpty(),
                     pickerToggleKey = initial.id ?: "new-slot",
+                    podcastFillModes = fillModes,
+                    onPodcastFillModeChange = { sid, fillMode -> fillModes[sid] = fillMode },
                 )
             }
         },
@@ -568,7 +589,8 @@ private fun SlotEditorDialog(
                             repeatHourly = repeatHourly,
                             repeatUntilMinute = if (repeatHourly) untilMin else null,
                             weekdays = selectedDays.sorted(),
-                            endOnEpisodeConclude = endOnConclude,
+                            softEnd = softEnd,
+                            sourceFillModes = currentFillModes,
                             sortOrder = initial.sortOrder,
                             sourceIds = selectedSources.toList(),
                         )

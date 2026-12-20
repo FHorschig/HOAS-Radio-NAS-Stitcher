@@ -104,3 +104,29 @@ def test_unsaved_guards_wired_across_views() -> None:
     for name in modules:
         src = (STATIC / name).read_text(encoding="utf-8")
         assert '"./unsaved.js"' in src, f"{name} missing ./unsaved.js import"
+
+
+SLOT_FILL_KEYS = (
+    "slot_soft_end",
+    "slot_soft_end_badge",
+    "slot_podcast_after",
+    "fill_next_source",
+    "fill_play_another",
+    "fill_end_early",
+)
+
+
+def test_slot_fill_i18n_and_unsaved_snapshot() -> None:
+    """Verify DE/EN slot fill keys, no legacy key, and unsaved snapshot."""
+    de_cache = (STATIC / "i18n_de_cache.js").read_text(encoding="utf-8")
+    en_cache = (STATIC / "i18n_en_cache.js").read_text(encoding="utf-8")
+    de_js = (STATIC / "i18n_de.js").read_text(encoding="utf-8")
+    en_js = (STATIC / "i18n_en.js").read_text(encoding="utf-8")
+    unsaved_js = (STATIC / "unsaved.js").read_text(encoding="utf-8")
+    assert "slot_end_on_ep" not in de_js and "slot_end_on_ep" not in en_js
+    for key in SLOT_FILL_KEYS:
+        assert f"{key}:" in de_cache, f"Missing {key} in DE"
+        assert f"{key}:" in en_cache, f"Missing {key} in EN"
+    assert "soft_end:" in unsaved_js
+    assert "source_fill_modes:" in unsaved_js
+    assert "end_on_episode_conclude" not in unsaved_js

@@ -23,7 +23,18 @@ export function buildSourceOrderList(opts) {
   const byId = new Map(sources.map((s) => [s.id, s]));
   const orderEl = el("div", { className: "order-list" });
   const listEl = el("div", { className: "picker-list" });
-  const ctx = { ids, sources, filter, byId, showRoleBadges, orderEl, listEl };
+  const ctx = {
+    ids,
+    sources,
+    filter,
+    byId,
+    showRoleBadges,
+    orderEl,
+    listEl,
+    renderRowExtra: opts.renderRowExtra || null,
+    onAdd: opts.onAdd || null,
+    onRemove: opts.onRemove || null,
+  };
   ctx.onChange = onChange || (() => {});
   ctx.sync = (changed) => {
     renderSelected(ctx);
@@ -109,12 +120,13 @@ function roleMeta(pos, showRoleBadges) {
 
 function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
   const meta = roleMeta(pos, ctx.showRoleBadges);
+  const extra = ctx.renderRowExtra ? ctx.renderRowExtra(id) : null;
   const handle = el("span", {
     className: "drag-handle",
     text: "⋮⋮",
     title: t("drag_to_reorder"),
   });
-  const row = el("div", { className: "list-item order-item" }, [
+  const head = el("div", { className: "order-item-head" }, [
     el("div", { className: "list-item-main order-row-main" }, [
       handle,
       el("span", {
@@ -128,9 +140,7 @@ function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
           })
         : null,
       el("strong", { text: label }),
-      typeText
-        ? el("span", { className: "muted", text: typeText })
-        : null,
+      typeText ? el("span", { className: "muted", text: typeText }) : null,
     ]),
     el(
       "button",
@@ -142,6 +152,7 @@ function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
           const idx = ctx.ids.indexOf(id);
           if (idx >= 0) {
             ctx.ids.splice(idx, 1);
+            if (ctx.onRemove) ctx.onRemove(id);
             ctx.sync(true);
           }
         },
@@ -149,6 +160,10 @@ function buildOrderRow(ctx, id, pos, label, typeText, isContent) {
       [closeIcon()]
     ),
   ]);
+  const cls = extra
+    ? "list-item order-item order-item-wrap"
+    : "list-item order-item";
+  const row = el("div", { className: cls }, extra ? [head, extra] : [head]);
   row.dataset.sourceId = id;
   row.classList.toggle("order-item-default", ctx.showRoleBadges && pos === 0);
   row.addEventListener("pointerdown", (e) =>
@@ -203,6 +218,7 @@ function buildCandidateRow(src, isAdded, ctx) {
         onClick: () => {
           if (!ctx.ids.includes(src.id)) {
             ctx.ids.push(src.id);
+            if (ctx.onAdd) ctx.onAdd(src.id);
             ctx.sync(true);
           }
         },

@@ -11,7 +11,6 @@ from app.engine_proc import InputWorker, SubprocessFactory
 from app.engine_resolve import PlanOutcome
 from app.engine_state import (
     ActivePlayback,
-    ManualQueueItem,
     PlaybackTrackers,
     TrackPlan,
     TransitionMode,
@@ -23,9 +22,9 @@ from app.engine_transitions import (
 )
 from app.manual_queue import pop_manual_outcome
 from app.models import ProgramDetail
-from app.models_api import FadeSettingsPayload
 from app.pcm import CHUNK_BYTES, FRAME_BYTES, SAMPLE_RATE, ReadyThresholds
 from app.proc_utils import build_file_input_cmd, build_http_input_cmd
+from app.slot_policy import apply_slot_eof_policy, eof_fade_ms_for_slot
 
 LOGGER = logging.getLogger(__name__)
 EOF_PREROLL_MS = 2500
@@ -77,23 +76,6 @@ def eof_ready_for_switch(worker: InputWorker, crossfade_ms: int) -> bool:
     return worker.buffered_bytes <= lead_bytes
 
 
-def _eof_fade_ms(
-    active: ActivePlayback,
-    manual: list[ManualQueueItem],
-    fade: FadeSettingsPayload,
-) -> int:
-    """Return expected crossfade duration for active track at EOF."""
-    if manual:
-        return resolve_crossfade_ms(active, manual[0].source, fade)
-    if active.plan.source.type != "file":
-        return 0
-    return (
-        max(fade.crossfade_ms, fade.same_source_crossfade_ms)
-        if active.plan.details.is_manual
-        else fade.same_source_crossfade_ms
-    )
-
-
 async def is_eof_ready(
     deps: ControllerDeps,
     active: ActivePlayback,
@@ -106,9 +88,8 @@ async def is_eof_ready(
         return False
     fade = await deps.db.run(deps.db.get_fade_settings)
     manual = runtime.manual_queue_for(active.program_id) if runtime else []
-    return eof_ready_for_switch(
-        active.worker, _eof_fade_ms(active, manual, fade)
-    )
+    lead = eof_fade_ms_for_slot(active, manual, fade, deps.clocks.now_fn())
+    return eof_ready_for_switch(active.worker, lead)
 
 
 def handoff_worker(
@@ -214,13 +195,19 @@ async def resolve_eof_next(
 ) -> tuple[PlanOutcome, TransitionMode]:
     """Resolve next track after clean EOF (manual queue takes precedence)."""
     mode = TransitionMode(crossfade=True, preserve_eof_tail=True)
-    engine_actions.mark_podcast_slot_done(runtime, program.id, active)
+    slot_ended = apply_slot_eof_policy(
+        runtime, program.id, active, deps.clocks.now_fn()
+    )
     manual = await pop_manual_outcome(
         deps.db, deps.planner.resolver, runtime, program.id
     )
     if manual is not None:
         return manual, mode
-    if active.plan.source.type == "file" and not active.plan.details.is_manual:
+    if (
+        active.plan.source.type == "file"
+        and not active.plan.details.is_manual
+        and not slot_ended
+    ):
         return await resolve_same_source(deps, program.id, active), mode
     return await resolve_planned_next(deps, runtime, program), mode
 

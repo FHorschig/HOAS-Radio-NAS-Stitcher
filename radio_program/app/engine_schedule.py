@@ -7,27 +7,6 @@ from app.models_api import FadeSettingsPayload
 from app.scheduler import SlotMatch, active_slot_matches
 
 
-def is_overrunning_podcast(
-    active: ActivePlayback,
-    now: datetime,
-    mono_now: float,
-    overrun_cap_sec: float,
-) -> bool:
-    """Return True if a podcast slot is actively overrunning within cap."""
-    match = active.plan.details.slot_match
-    if (
-        match is None
-        or active.plan.details.on_fallback
-        or active.plan.source.type != "podcast"
-    ):
-        return False
-    if not match.slot.end_on_episode_conclude or now < match.window_end:
-        return False
-    if active.trackers.overrun_started_mono is None:
-        active.trackers.overrun_started_mono = mono_now
-    return (mono_now - active.trackers.overrun_started_mono) < overrun_cap_sec
-
-
 def _is_timed_radio_active(src: Source | None, now: datetime) -> bool:
     """Return True if src is a Radio Content whose time window is open now."""
     if src is None or src.type != "radio" or src.content_config is None:

@@ -10,17 +10,17 @@ use crate::db_podcast_cache;
 use crate::db_queries::{
     backfill_fade_settings_in_tx, backfill_program_sources, backfill_seed_urls,
     ensure_sources_exist, fetch_program_detail_conn, fetch_program_sources, fetch_source_conn,
-    is_constraint_err, migrate_slot_repeat_until, migrate_source_content_columns,
-    normalize_program_sources, open_connection, replace_program_sources,
-    resolve_and_validate_source_input, row_to_source, seed_if_empty, utc_now_iso,
-    validate_slot_input, SOURCE_SELECT_SQL,
+    is_constraint_err, migrate_slot_fill_and_soft_end, migrate_slot_repeat_until,
+    migrate_source_content_columns, normalize_program_sources, open_connection,
+    replace_program_sources, resolve_and_validate_source_input, row_to_source, seed_if_empty,
+    utc_now_iso, validate_slot_input, SOURCE_SELECT_SQL,
 };
 use crate::db_schema::{DEFAULT_PROGRAM_ID, SCHEMA_SQL};
 use crate::error::CoreError;
 use crate::models::{
     BulkRatingResult, CachedPodcastEpisode, FadeSettings, FileMetadataRow, MusicPlayStats,
-    PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramSummary,
-    ProgramUpdateInput, ProgramsList, Source, SourceInput, TrackVoteState,
+    PodcastCacheKey, PodcastFillMode, ProgramCreateInput, ProgramDetail, ProgramHistory,
+    ProgramSummary, ProgramUpdateInput, ProgramsList, Source, SourceInput, TrackVoteState,
 };
 
 pub const DEFAULT_CROSSFADE_MS: i32 = 500;
@@ -37,6 +37,7 @@ fn init_schema_conn(conn: &mut Connection) -> Result<(), CoreError> {
     tx.execute_batch(SCHEMA_SQL)?;
     migrate_source_content_columns(&tx)?;
     migrate_slot_repeat_until(&tx)?;
+    migrate_slot_fill_and_soft_end(&tx)?;
     db_history::migrate_song_votes_global_in_tx(&tx)?;
     let now = utc_now_iso();
     seed_if_empty(&tx, &now)?;
@@ -520,8 +521,8 @@ impl RadioDb {
             tx.execute(
                 "INSERT INTO program_slots (id, program_id, name, enabled, \
                  selection_mode, start_minute, end_minute, repeat_hourly, \
-                 repeat_until_minute, weekdays, end_on_episode_conclude, sort_order) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 repeat_until_minute, weekdays, end_on_episode_conclude, soft_end, sort_order) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     slot_id,
                     program_id,
@@ -537,7 +538,8 @@ impl RadioDb {
                         None
                     },
                     weekdays_json,
-                    i32::from(slot.end_on_episode_conclude),
+                    i32::from(slot.soft_end),
+                    i32::from(slot.soft_end),
                     sort_order
                 ],
             )?;
@@ -545,10 +547,16 @@ impl RadioDb {
             let mut pos = 0i32;
             for src_id in &slot.source_ids {
                 if seen_src.insert(src_id.clone()) {
+                    let fill_mode = slot
+                        .source_fill_modes
+                        .get(src_id)
+                        .copied()
+                        .unwrap_or(PodcastFillMode::NextSource);
                     tx.execute(
-                        "INSERT INTO program_slot_sources (slot_id, source_id, position) \
-                         VALUES (?1, ?2, ?3)",
-                        params![slot_id, src_id, pos],
+                        "INSERT INTO program_slot_sources \
+                         (slot_id, source_id, position, podcast_fill_mode) \
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![slot_id, src_id, pos, fill_mode.as_str()],
                     )?;
                     pos += 1;
                 }
@@ -1045,7 +1053,8 @@ mod tests {
                         repeat_hourly: false,
                         repeat_until_minute: None,
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 0,
                         source_ids: vec!["ard_0630".into()],
                     }],
@@ -2144,7 +2153,8 @@ mod tests {
                         repeat_hourly: true,
                         repeat_until_minute: Some(18 * 60),
                         weekdays: vec![0, 1, 2, 3, 4],
-                        end_on_episode_conclude: true,
+                        soft_end: true,
+                        source_fill_modes: HashMap::new(),
                         sort_order: 0,
                         source_ids: vec!["br3_live".into()],
                     }],
@@ -2200,6 +2210,82 @@ mod tests {
             assert_eq!(mode.to_ascii_lowercase(), "wal");
             assert_eq!(fk, 1);
         }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn migrates_legacy_end_on_episode_conclude_losslessly() {
+        let (path, _) = temp_db("migrate_slot_fill");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE program_slot_sources;
+                 DROP TABLE program_slots;
+                 CREATE TABLE program_slots (
+                     id TEXT PRIMARY KEY,
+                     program_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
+                     name TEXT NOT NULL,
+                     enabled INTEGER NOT NULL DEFAULT 1,
+                     selection_mode TEXT NOT NULL DEFAULT 'queue',
+                     start_minute INTEGER NOT NULL,
+                     end_minute INTEGER NOT NULL,
+                     repeat_hourly INTEGER NOT NULL DEFAULT 0,
+                     repeat_until_minute INTEGER,
+                     weekdays TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]',
+                     end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,
+                     sort_order INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE program_slot_sources (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     slot_id TEXT NOT NULL REFERENCES program_slots(id) ON DELETE CASCADE,
+                     source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+                     position INTEGER NOT NULL DEFAULT 0,
+                     UNIQUE (slot_id, source_id)
+                 );
+                 INSERT INTO sources (id, name, type, parent_source_id, created_at, updated_at)
+                 VALUES ('pod_subset', 'Subset', 'podcast', 'ard_0630', '2026-01-01', '2026-01-01');
+                 INSERT INTO program_slots VALUES
+                     ('s_pod_end', 'standardprogramm', 'PodEnd', 1, 'queue', 480, 495, 0, NULL, '[0,1,2,3,4]', 1, 0),
+                     ('s_pod_content', 'standardprogramm', 'PodContent', 1, 'queue', 500, 515, 0, NULL, '[0,1,2,3,4]', 1, 1),
+                     ('s_music_end', 'standardprogramm', 'MusicOnly', 1, 'queue', 520, 535, 0, NULL, '[0,1,2,3,4]', 1, 2),
+                     ('s_pod_multi', 'standardprogramm', 'PodMulti', 1, 'queue', 540, 555, 0, NULL, '[0,1,2,3,4]', 0, 3);
+                 INSERT INTO program_slot_sources (slot_id, source_id, position) VALUES
+                     ('s_pod_end', 'ard_0630', 0),
+                     ('s_pod_end', 'nas_default', 1),
+                     ('s_pod_content', 'pod_subset', 0),
+                     ('s_music_end', 'nas_default', 0),
+                     ('s_pod_multi', 'ard_0630', 0);",
+            )
+            .unwrap();
+        }
+        let db = RadioDb::open(path.to_string_lossy().to_string()).unwrap();
+        let prog = db.get_program("standardprogramm".into()).unwrap();
+        let by_id: HashMap<String, _> = prog.slots.into_iter().map(|s| (s.id.clone(), s)).collect();
+
+        assert!(by_id["s_pod_end"].soft_end);
+        assert_eq!(
+            by_id["s_pod_end"].fill_mode_for("ard_0630"),
+            PodcastFillMode::EndEarly
+        );
+
+        assert!(by_id["s_pod_content"].soft_end);
+        assert_eq!(
+            by_id["s_pod_content"].fill_mode_for("pod_subset"),
+            PodcastFillMode::EndEarly
+        );
+
+        assert!(!by_id["s_music_end"].soft_end);
+        assert_eq!(
+            by_id["s_music_end"].fill_mode_for("nas_default"),
+            PodcastFillMode::EndEarly
+        );
+
+        assert!(!by_id["s_pod_multi"].soft_end);
+        assert_eq!(
+            by_id["s_pod_multi"].fill_mode_for("ard_0630"),
+            PodcastFillMode::PlayAnother
+        );
+
         let _ = std::fs::remove_file(path);
     }
 }

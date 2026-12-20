@@ -122,6 +122,8 @@ fun ReorderableSourceList(
     collapsiblePicker: Boolean = false,
     initialPickerExpanded: Boolean = !collapsiblePicker,
     pickerToggleKey: Any? = Unit,
+    podcastFillModes: Map<String, uniffi.radio_core.PodcastFillMode>? = null,
+    onPodcastFillModeChange: ((String, uniffi.radio_core.PodcastFillMode) -> Unit)? = null,
 ) {
     val sourceById = remember(allSources) { allSources.associateBy { it.id } }
     var pickerExpanded by remember(pickerToggleKey, collapsiblePicker, initialPickerExpanded) {
@@ -194,6 +196,7 @@ fun ReorderableSourceList(
                                 },
                             ),
                         ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -329,6 +332,18 @@ fun ReorderableSourceList(
                                         tint = RoseErr,
                                     )
                                 }
+                            }
+                            if (podcastFillModes != null &&
+                                onPodcastFillModeChange != null &&
+                                src?.sourceType == SourceType.PODCAST
+                            ) {
+                                PodcastFillModeRow(
+                                    strings = strings,
+                                    selected = podcastFillModes[id]
+                                        ?: uniffi.radio_core.PodcastFillMode.NEXT_SOURCE,
+                                    onSelect = { mode -> onPodcastFillModeChange(id, mode) },
+                                )
+                            }
                             }
                         }
                     }

@@ -65,7 +65,6 @@ export const EN = {
   slot_add_source_pick: "Add source to slot",
   slot_repeat_hourly: "Repeat every hour",
   slot_weekdays: "Weekdays",
-  slot_end_on_ep: "End slot when episode concludes",
   slot_delete: "Delete Slot",
   slot_time_invalid: "Invalid time (00:00–24:00, end > start).",
   slot_hourly_invalid: "Hourly slot cannot exceed 60 minutes.",

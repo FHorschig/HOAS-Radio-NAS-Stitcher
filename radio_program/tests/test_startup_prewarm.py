@@ -40,7 +40,7 @@ from app.engine_state import (
     TrackDetails,
     TrackPlan,
 )
-from app.engine_switch import EOF_PREROLL_MS, _eof_fade_ms, is_eof_ready
+from app.engine_switch import EOF_PREROLL_MS, is_eof_ready
 from app.engine_transitions import EngineRuntime
 from app.engine_wiring import prepare_pump_tick, run_pump_tick
 from app.main import create_ingress_app
@@ -55,6 +55,7 @@ from app.models_upcoming import QueueManualAddRequest, QueueManualRemoveRequest
 from app.pcm import CHUNK_BYTES, TICK_FRAMES
 from app.proc_utils import AsyncProcess, build_file_input_cmd, build_output_cmd
 from app.routes.deps import AppServices
+from app.slot_policy import eof_fade_ms_for_slot
 from app.sources import SourceResolver
 from app.sources_media import ProbeResult, ffprobe_media
 from tests.helpers import (
@@ -552,12 +553,15 @@ async def test_eof_preroll_constants_and_manual_lead_fade() -> None:
     act_n = ActivePlayback(
         _DEF_ID, TrackPlan(file_src, "/m/b.mp3", False, "b"), worker, 1.0
     )
+    now = berlin_dt(2026, 3, 2, 10, 0)
     assert (
-        _eof_fade_ms(act_n, [ManualQueueItem("m1", rad_src, "R")], fade)
+        eof_fade_ms_for_slot(
+            act_n, [ManualQueueItem("m1", rad_src, "R")], fade, now
+        )
         == _FADE_LONG
     )
-    assert _eof_fade_ms(act_man, [], fade) == _FADE_LONG
-    assert _eof_fade_ms(act_n, [], fade) == _FADE_SAME
+    assert eof_fade_ms_for_slot(act_man, [], fade, now) == _FADE_LONG
+    assert eof_fade_ms_for_slot(act_n, [], fade, now) == _FADE_SAME
     await worker.stop()
 
 

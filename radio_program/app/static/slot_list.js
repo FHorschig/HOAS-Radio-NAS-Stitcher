@@ -71,6 +71,9 @@ function renderSlotCard(entry, srcMap, opts) {
         }),
         el("strong", { text: slot.name }),
         hourly ? el("span", { className: "badge", text: hourly }) : null,
+        slot.soft_end
+          ? el("span", { className: "badge", text: t("slot_soft_end_badge") })
+          : null,
         slot.enabled
           ? null
           : el("span", {

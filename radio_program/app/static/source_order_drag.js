@@ -12,7 +12,7 @@ export function refreshRowBadges(ctx, roleMetaFn) {
 }
 
 export function startRowDrag(evt, row, itemId, ctx, roleMetaFn) {
-  if (evt.target?.closest("button")) {
+  if (evt.target?.closest("button, select, input, label")) {
     return;
   }
   const onHandle = Boolean(evt.target?.closest(".drag-handle"));

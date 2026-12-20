@@ -125,7 +125,6 @@ class PlaybackEngine(
 ) {
     companion object {
         private const val TAG = "PlaybackEngine"
-        private const val OVERRUN_CAP_SEC = 1800.0
         internal const val FALLBACK_RETRY_MS = 30_000L
         internal const val MAX_FALLBACK_RETRY_MS = 300_000L
         internal const val EMPTY_PRIMARY_RETRY_MS = 120_000L
@@ -611,6 +610,21 @@ class PlaybackEngine(
         }
         if (cur.source.sourceType != SourceType.FILE && !cur.isManual) return
         scope.launch {
+            val expiredSlot = if (!cur.isManual) {
+                cur.slotMatch?.takeIf { SlotPolicy.slotWindowEndedAtEof(cur, ZonedDateTime.now(), 0L) }
+            } else {
+                null
+            }
+            if (expiredSlot != null) {
+                val progId = activeProgram?.id
+                if (progId != null) {
+                    withContext(Dispatchers.IO) {
+                        core.markSlotCompleted(progId, expiredSlot.slot.id, expiredSlot.windowStart)
+                    }
+                }
+                switchToPlanned(crossfade = true)
+                return@launch
+            }
             val usePlanned = cur.isManual || (
                 activeProgram?.id?.let { core.hasManualQueueFor(it) }
                     ?: withContext(Dispatchers.IO) {
@@ -792,7 +806,14 @@ class PlaybackEngine(
             )
         ) {
             val nextManual = progId?.let { core.peekManualQueueFor(it) }
-            val leadFadeMs = ManualQueuePolicy.eofLeadFadeMs(cur.source, nextManual, fadeSettings)
+            val remainingMs = (deckDurMs - deckPosMs).coerceAtLeast(0L)
+            val leadFadeMs = SlotPolicy.eofLeadFadeMs(
+                cur,
+                nextManual,
+                fadeSettings,
+                ZonedDateTime.now(),
+                remainingMs,
+            )
             if (leadFadeMs > 0 && CrossfadeMath.shouldPreTriggerEof(
                     cur.source.sourceType,
                     deckDurMs,
@@ -817,7 +838,14 @@ class PlaybackEngine(
         val prog = loadedProg ?: return
         activeProgram = prog
 
-        if (isOverrunningPodcast(cur, nowMs)) {
+        val (overrunning, updatedStart) = SlotPolicy.isOverrunningSlot(
+            cur,
+            ZonedDateTime.now(),
+            nowMs,
+            overrunStartMs,
+        )
+        overrunStartMs = updatedStart
+        if (overrunning) {
             return
         }
 
@@ -858,19 +886,6 @@ class PlaybackEngine(
     private fun playerDurationSec(): Double? {
         val d = activeDeck.duration
         return if (d != C.TIME_UNSET && d > 0L) d / 1000.0 else null
-    }
-
-    private fun isOverrunningPodcast(cur: PlaybackItem, nowMs: Long): Boolean {
-        val sm = cur.slotMatch ?: return false
-        if (cur.onFallback || cur.source.sourceType != SourceType.PODCAST || !sm.slot.endOnEpisodeConclude) {
-            return false
-        }
-        val winEnd = runCatching { ZonedDateTime.parse(sm.windowEnd) }.getOrNull() ?: return false
-        if (ZonedDateTime.now().isBefore(winEnd)) {
-            return false
-        }
-        val start = overrunStartMs ?: nowMs.also { overrunStartMs = it }
-        return (nowMs - start) / 1000.0 < OVERRUN_CAP_SEC
     }
 
     private suspend fun flushActivePodcastProgressNow() {
@@ -1003,8 +1018,27 @@ class PlaybackEngine(
             } else if (!preTriggered) {
                 finalizeHistory(cleanEof = true)
             }
+            val remainingMs = if (preTriggered && activeDeck.duration != C.TIME_UNSET) {
+                (activeDeck.duration - activeDeck.currentPosition).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val eofAction = SlotPolicy.decideSlotEofAction(cur, ZonedDateTime.now(), remainingMs)
+            cur.slotMatch?.let { sm ->
+                when (eofAction) {
+                    SlotEofAction.COMPLETE_SLOT -> withContext(Dispatchers.IO) {
+                        core.markSlotCompleted(prog.id, sm.slot.id, sm.windowStart)
+                    }
+                    SlotEofAction.CONSUME_SOURCE -> withContext(Dispatchers.IO) {
+                        core.markSlotSourceConsumed(prog.id, sm.slot.id, sm.windowStart, cur.source.id)
+                    }
+                    SlotEofAction.NONE -> Unit
+                }
+            }
             if (cur.source.sourceType == SourceType.FILE) {
-                val usePlanned = cur.isManual || core.hasManualQueueFor(prog.id)
+                val usePlanned = cur.isManual ||
+                    eofAction == SlotEofAction.COMPLETE_SLOT ||
+                    core.hasManualQueueFor(prog.id)
                 if (!usePlanned) {
                     if (switchLock) return
                     switchLock = true
@@ -1028,13 +1062,6 @@ class PlaybackEngine(
                         switchLock = false
                     }
                     return
-                }
-            }
-            cur.slotMatch?.let { sm ->
-                if (!cur.onFallback && cur.source.sourceType == SourceType.PODCAST && sm.slot.endOnEpisodeConclude) {
-                    withContext(Dispatchers.IO) {
-                        core.markSlotCompleted(prog.id, sm.slot.id, sm.windowStart)
-                    }
                 }
             }
             if (!transitions.isTokenCurrent(startToken)) return

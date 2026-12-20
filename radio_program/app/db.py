@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterator, TypeVar
 
 from app import (
+    db_migrations,
     db_programs,
     db_queries,
     db_schema,
@@ -44,7 +45,7 @@ def _apply_schema(conn: sqlite3.Connection, now: str) -> None:
     conn.execute("BEGIN IMMEDIATE")
     apply_schema_ddl(conn, db_schema.SCHEMA_SQL)
     db_sources.migrate_source_content_columns(conn)
-    db_queries.migrate_slot_repeat_until(conn)
+    db_migrations.migrate_slots(conn)
     db_votes.migrate_song_votes_global(conn)
     db_programs.bootstrap_schema(conn, now)
 

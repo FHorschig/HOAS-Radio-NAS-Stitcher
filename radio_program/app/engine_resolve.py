@@ -5,7 +5,14 @@ from datetime import datetime
 from app import engine_plan_builder as pb
 from app.db import Database
 from app.engine_standalone import StandaloneSourceResolver
-from app.engine_state import PlanOutcome, merge_fallback_outcome
+from app.engine_state import (
+    PlanOutcome,
+    SlotFilterSets,
+    filters_for_slot,
+    merge_fallback_outcome,
+    merge_slot_default_outcome,
+    unpack_slot_filters,
+)
 from app.models import ProgramDetail
 from app.scheduler import SlotMatch, active_slot_matches
 from app.selector import TrackQueueManager
@@ -45,22 +52,20 @@ class PlaybackPlanner:
         program: ProgramDetail,
         now: datetime,
         skipped_keys: set[tuple[str, str]],
-        failed_sources: set[str],
+        failed_sources: set[str] | SlotFilterSets,
     ) -> PlanOutcome:
         """Choose the next TrackPlan from active slots, default, or fallback."""
         matches = active_slot_matches(program.slots, now, skipped_keys)
-        if matches:
-            outcome = await self._resolve_slot(
-                program, matches[0], now, failed_sources
-            )
-            if outcome.plan is not None or outcome.error_code is not None:
-                return outcome
-            deferred = None if outcome.completed_slot_key else matches[0]
-            return await self._resolve_default_with_note(
-                program, outcome, now, deferred
-            )
-        return await self.resolve_default_or_fallback(
-            program, failed_sources, now
+        if not matches:
+            failed, _ = unpack_slot_filters(failed_sources)
+            return await self.resolve_default_or_fallback(program, failed, now)
+        filters = filters_for_slot(failed_sources, matches[0].instance_key)
+        outcome = await self._resolve_slot(program, matches[0], now, filters)
+        if outcome.plan is not None or outcome.error_code is not None:
+            return outcome
+        deferred = None if outcome.completed_slot_key else matches[0]
+        return await self._resolve_default_with_note(
+            program, outcome, now, deferred
         )
 
     async def resolve_primary(
@@ -68,11 +73,16 @@ class PlaybackPlanner:
         program: ProgramDetail,
         now: datetime,
         skipped_keys: set[tuple[str, str]],
+        consumed_map: dict[tuple[str, str], set[str]] | None = None,
     ) -> PlanOutcome:
         """Probe active slot or default source without falling back."""
         matches = active_slot_matches(program.slots, now, skipped_keys)
         if matches:
-            return await self._resolve_slot_primary(program, matches[0], now)
+            key = matches[0].instance_key
+            flt = SlotFilterSets(set(), (consumed_map or {}).get(key, set()))
+            return await self._resolve_slot_primary(
+                program, matches[0], now, flt
+            )
         def_id = program.effective_source_ids()[0]
         return await self._standalone.resolve(
             program.id, def_id, False, (None, now)
@@ -83,9 +93,10 @@ class PlaybackPlanner:
         program: ProgramDetail,
         match: SlotMatch,
         now: datetime,
+        filters: SlotFilterSets,
     ) -> PlanOutcome:
         """Probe active slot without fallback, falling through to default."""
-        state = await self._eval.evaluate_slot(program.id, match, now, set())
+        state = await self._eval.evaluate_slot(program.id, match, now, filters)
         state.allow_fallback = False
         outcome = await self._pick_slot_plan(program, match, state, set())
         if outcome.plan is not None or outcome.error_code is not None:
@@ -94,13 +105,7 @@ class PlaybackPlanner:
         def_out = await self._standalone.resolve(
             program.id, def_id, False, (None, now)
         )
-        return PlanOutcome(
-            plan=def_out.plan,
-            completed_slot_key=outcome.completed_slot_key,
-            status_note_code=outcome.status_note_code,
-            error_code=def_out.error_code,
-            error_detail=def_out.error_detail,
-        )
+        return merge_slot_default_outcome(def_out, outcome)
 
     async def _resolve_default_with_note(
         self,
@@ -113,26 +118,18 @@ class PlaybackPlanner:
         default_out = await self.resolve_default_or_fallback(
             program, set(), now, deferred_match
         )
-        return PlanOutcome(
-            plan=default_out.plan,
-            completed_slot_key=slot_outcome.completed_slot_key,
-            status_note_code=slot_outcome.status_note_code,
-            error_code=default_out.error_code,
-            error_detail=default_out.error_detail,
-        )
+        return merge_slot_default_outcome(default_out, slot_outcome)
 
     async def _resolve_slot(
         self,
         program: ProgramDetail,
         match: SlotMatch,
         now: datetime,
-        failed_sources: set[str],
+        filters: SlotFilterSets,
     ) -> PlanOutcome:
         """Resolve one scheduled slot across its multi-source collection."""
-        state = await self._eval.evaluate_slot(
-            program.id, match, now, failed_sources
-        )
-        return await self._pick_slot_plan(program, match, state, failed_sources)
+        state = await self._eval.evaluate_slot(program.id, match, now, filters)
+        return await self._pick_slot_plan(program, match, state, filters.failed)
 
     async def _pick_slot_plan(
         self,
@@ -171,24 +168,21 @@ class PlaybackPlanner:
         if not state.had_error:
             if state.has_deferred_radio_window:
                 return PlanOutcome(status_note_code="outside_window")
+            note = None if state.had_consumed else "no_eligible_episodes"
             return PlanOutcome(
-                completed_slot_key=match.instance_key,
-                status_note_code="no_eligible_episodes",
+                completed_slot_key=match.instance_key, status_note_code=note
             )
         if not state.allow_fallback:
             return PlanOutcome(
-                error_code=state.error_code,
-                error_detail=state.error_detail,
+                error_code=state.error_code, error_detail=state.error_detail
             )
         fb = await self.resolve_fallback(
             program, slot_match=match, failed_sources=failed_sources
         )
-        return merge_fallback_outcome(
-            PlanOutcome(
-                error_code=state.error_code, error_detail=state.error_detail
-            ),
-            fb,
+        err = PlanOutcome(
+            error_code=state.error_code, error_detail=state.error_detail
         )
+        return merge_fallback_outcome(err, fb)
 
     async def _resolve_cascade(
         self,
@@ -216,9 +210,8 @@ class PlaybackPlanner:
         slot_match: SlotMatch | None = None,
     ) -> PlanOutcome:
         """Resolve program default source, falling back through chain."""
-        pairs = [
-            (s, i > 0) for i, s in enumerate(program.effective_source_ids())
-        ]
+        ids = program.effective_source_ids()
+        pairs = [(s, i > 0) for i, s in enumerate(ids)]
         return await self._resolve_cascade(
             program.id, pairs, failed_sources, (slot_match, now)
         )

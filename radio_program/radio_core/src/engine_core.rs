@@ -15,22 +15,24 @@ use crate::engine_resolve::{
 };
 use crate::error::CoreError;
 use crate::models::{
-    ActiveSnapshot, BulkRatingResult, CachedPodcastEpisode, EpisodeInfo, FadeSettings,
-    FileMetadataRow, ManualQueueEntry, ManualQueueInput, MusicPlayStats, NextPlayDecision,
-    PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory, ProgramUpdateInput,
-    ProgramsList, ProjectionData, ProjectionResult, SelectionMode, SlotCandidate, SlotInstanceKey,
-    SlotMatch, Source, SourceInput, SourceType, TrackVoteState, MAX_MANUAL_QUEUE,
+    ActiveSnapshot, BulkRatingResult, CachedPodcastEpisode, ConsumedSlotSource, EpisodeInfo,
+    FadeSettings, FileMetadataRow, ManualQueueEntry, ManualQueueInput, MusicPlayStats,
+    NextPlayDecision, PodcastCacheKey, ProgramCreateInput, ProgramDetail, ProgramHistory,
+    ProgramUpdateInput, ProgramsList, ProjectionData, ProjectionResult, SelectionMode,
+    SlotCandidate, SlotInstanceKey, SlotMatch, Source, SourceInput, SourceType, TrackVoteState,
+    MAX_MANUAL_QUEUE,
 };
 use crate::projector::project_upcoming_inner;
 use crate::projector_time::{count_future_skipped_set, remove_future_skipped_set};
 use crate::scheduler::{active_slot_matches_at, parse_dt};
 use crate::selector::TrackQueueManager;
 
-const DEFAULT_OVERRUN_CAP_SEC: f64 = 1800.0;
+const DEFAULT_OVERRUN_CAP_SEC: f64 = 3600.0;
 
 #[derive(Default)]
 struct RuntimeState {
     skipped_slots: HashMap<String, HashSet<(String, String)>>,
+    consumed_slot_sources: HashMap<String, HashMap<(String, String), HashSet<String>>>,
     failed_sources: HashSet<String>,
     manual_queue: HashMap<String, Vec<ManualQueueEntry>>,
 }
@@ -159,7 +161,13 @@ impl RadioCore {
         input: ProgramUpdateInput,
     ) -> Result<ProgramDetail, CoreError> {
         let prog = self.db.update_program(program_id.clone(), input)?;
-        self.picker.clear_slot_choices(program_id, None, None);
+        self.picker
+            .clear_slot_choices(program_id.clone(), None, None);
+        self.runtime
+            .lock()
+            .unwrap()
+            .consumed_slot_sources
+            .remove(&program_id);
         Ok(prog)
     }
 
@@ -171,6 +179,7 @@ impl RadioCore {
             let mut rt = self.runtime.lock().unwrap();
             rt.manual_queue.remove(&program_id);
             rt.skipped_slots.remove(&program_id);
+            rt.consumed_slot_sources.remove(&program_id);
         }
         if switched {
             self.on_program_changed();
@@ -488,6 +497,7 @@ impl RadioCore {
     pub fn on_program_changed(&self) {
         let mut rt = self.runtime.lock().unwrap();
         rt.failed_sources.clear();
+        rt.consumed_slot_sources.clear();
         self.picker.clear_all_slot_choices();
     }
 
@@ -503,14 +513,34 @@ impl RadioCore {
         self.runtime.lock().unwrap().failed_sources.clear();
     }
 
-    pub fn mark_slot_completed(&self, program_id: String, slot_id: String, window_start: String) {
+    pub fn mark_slot_source_consumed(
+        &self,
+        program_id: String,
+        slot_id: String,
+        window_start: String,
+        source_id: String,
+    ) {
         self.runtime
             .lock()
             .unwrap()
-            .skipped_slots
+            .consumed_slot_sources
             .entry(program_id)
             .or_default()
-            .insert((slot_id, window_start));
+            .entry((slot_id, window_start))
+            .or_default()
+            .insert(source_id);
+    }
+
+    pub fn mark_slot_completed(&self, program_id: String, slot_id: String, window_start: String) {
+        let key = (slot_id, window_start);
+        let mut rt = self.runtime.lock().unwrap();
+        rt.skipped_slots
+            .entry(program_id.clone())
+            .or_default()
+            .insert(key.clone());
+        if let Some(consumed_map) = rt.consumed_slot_sources.get_mut(&program_id) {
+            consumed_map.remove(&key);
+        }
     }
 
     pub fn skip_active_and_overlapping_slots(
@@ -522,11 +552,20 @@ impl RadioCore {
     ) -> Result<(), CoreError> {
         let program = self.db.get_program(program_id.clone())?;
         let mut rt = self.runtime.lock().unwrap();
-        let entry = rt.skipped_slots.entry(program_id).or_default();
-        entry.insert((active_slot_id, active_window_start));
+        let active_key = (active_slot_id, active_window_start);
+        let mut to_clear = vec![active_key.clone()];
+        let entry = rt.skipped_slots.entry(program_id.clone()).or_default();
+        entry.insert(active_key);
         if let Some(now) = parse_dt(&now_iso) {
             for m in active_slot_matches_at(&program.slots, now, entry) {
-                entry.insert((m.slot.id, m.window_start));
+                let k = (m.slot.id, m.window_start);
+                to_clear.push(k.clone());
+                entry.insert(k);
+            }
+        }
+        if let Some(consumed_map) = rt.consumed_slot_sources.get_mut(&program_id) {
+            for k in to_clear {
+                consumed_map.remove(&k);
             }
         }
         Ok(())
@@ -715,8 +754,23 @@ impl RadioCore {
                 });
             }
         }
-        let (skipped, manual_queue) = {
+        let (skipped, manual_queue, consumed_slot_sources) = {
             let rt = self.runtime.lock().unwrap();
+            let consumed = rt
+                .consumed_slot_sources
+                .get(&program.id)
+                .map(|m| {
+                    m.iter()
+                        .flat_map(|((slot_id, window_start), sids)| {
+                            sids.iter().map(|sid| ConsumedSlotSource {
+                                slot_id: slot_id.clone(),
+                                window_start: window_start.clone(),
+                                source_id: sid.clone(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             (
                 rt.skipped_slots
                     .get(&program.id)
@@ -726,6 +780,7 @@ impl RadioCore {
                     .get(&program.id)
                     .cloned()
                     .unwrap_or_default(),
+                consumed,
             )
         };
         let data = ProjectionData {
@@ -735,6 +790,7 @@ impl RadioCore {
             episodes_by_source,
             played_guids,
             manual_queue,
+            consumed_slot_sources,
         };
         Ok(project_upcoming_inner(
             &program,
@@ -1094,8 +1150,20 @@ impl RadioCore {
         let mut err_code: Option<String> = None;
         let mut err_detail: Option<String> = None;
         let slot_win_end = parse_dt(&m.window_end);
+        let consumed: HashSet<String> = self
+            .runtime
+            .lock()
+            .unwrap()
+            .consumed_slot_sources
+            .get(&program.id)
+            .and_then(|map| map.get(&(m.slot.id.clone(), m.window_start.clone())))
+            .cloned()
+            .unwrap_or_default();
 
         for sid in &m.slot.source_ids {
+            if consumed.contains(sid) {
+                continue;
+            }
             if failed.contains(sid) {
                 had_error = true;
                 continue;
@@ -1258,7 +1326,11 @@ impl RadioCore {
                 )
             };
             def.completed_slot_key = Some(key);
-            def.status_note_code = Some("no_eligible_episodes".into());
+            def.status_note_code = if consumed.is_empty() {
+                Some("no_eligible_episodes".into())
+            } else {
+                None
+            };
             return def;
         }
 
@@ -1376,7 +1448,8 @@ mod tests {
                     repeat_hourly: false,
                     repeat_until_minute: None,
                     weekdays: vec![0, 1, 2, 3, 4, 5, 6],
-                    end_on_episode_conclude: true,
+                    soft_end: true,
+                    source_fill_modes: HashMap::new(),
                     sort_order: 0,
                     source_ids: vec!["br24_live".into()],
                 }],
@@ -1506,7 +1579,8 @@ mod tests {
                     repeat_hourly: false,
                     repeat_until_minute: None,
                     weekdays: vec![0, 1, 2, 3, 4, 5, 6],
-                    end_on_episode_conclude: true,
+                    soft_end: true,
+                    source_fill_modes: HashMap::new(),
                     sort_order: 0,
                     source_ids: vec!["ard_0630".into()],
                 }],
@@ -2387,6 +2461,114 @@ mod tests {
             assert!((st.effective_weight - 1.0).abs() < 1e-6);
         }
 
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn consumed_slot_sources_chain_and_suppress_empty_note() {
+        use crate::models::{PodcastAgeFilter, PodcastFillMode, PodcastOrder, SourceInput};
+        let (path, core) = temp_core("consumed_chain");
+        let pod2 = core
+            .create_source(SourceInput {
+                name: "Sketch".into(),
+                source_type: SourceType::Podcast,
+                url: Some("https://example.com/sketch.rss".into()),
+                path: None,
+                podcast_order: PodcastOrder::NewestFirst,
+                podcast_age_filter: PodcastAgeFilter::All,
+                parent_source_id: None,
+                content_config: None,
+            })
+            .unwrap();
+        core.update_program(
+            "standardprogramm".into(),
+            ProgramUpdateInput {
+                name: "Standardprogramm".into(),
+                source_ids: vec!["br3_live".into()],
+                crossfade_ms: 500,
+                slots: vec![ProgramSlotInput {
+                    id: Some("s_chain".into()),
+                    name: "Chain".into(),
+                    enabled: true,
+                    selection_mode: SelectionMode::Queue,
+                    start_minute: 8 * 60,
+                    end_minute: 8 * 60 + 15,
+                    repeat_hourly: false,
+                    repeat_until_minute: None,
+                    weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+                    soft_end: true,
+                    source_fill_modes: HashMap::from([
+                        ("ard_0630".into(), PodcastFillMode::NextSource),
+                        (pod2.id.clone(), PodcastFillMode::NextSource),
+                    ]),
+                    sort_order: 0,
+                    source_ids: vec!["ard_0630".into(), pod2.id.clone()],
+                }],
+            },
+        )
+        .unwrap();
+        let eps = HashMap::from([
+            (
+                "ard_0630".into(),
+                vec![EpisodeInfo {
+                    guid: "n1".into(),
+                    title: "News".into(),
+                    url: "https://example.com/n1.mp3".into(),
+                    published_at: Some("2026-04-06T07:50:00+02:00".into()),
+                    duration_sec: Some(120.0),
+                }],
+            ),
+            (
+                pod2.id.clone(),
+                vec![EpisodeInfo {
+                    guid: "k1".into(),
+                    title: "Sketch".into(),
+                    url: "https://example.com/k1.mp3".into(),
+                    published_at: Some("2026-04-06T07:55:00+02:00".into()),
+                    duration_sec: Some(300.0),
+                }],
+            ),
+        ]);
+        let now = "2026-04-06T08:00:00+02:00".to_string();
+        let d1 = core
+            .resolve_next_item(
+                now.clone(),
+                HashMap::new(),
+                eps.clone(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        assert_eq!(d1.item.as_ref().unwrap().source.id, "ard_0630");
+        core.mark_slot_source_consumed(
+            "standardprogramm".into(),
+            "s_chain".into(),
+            now.clone(),
+            "ard_0630".into(),
+        );
+        let d2 = core
+            .resolve_next_item(
+                "2026-04-06T08:02:00+02:00".into(),
+                HashMap::new(),
+                eps.clone(),
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        assert_eq!(d2.item.as_ref().unwrap().source.id, pod2.id);
+        core.mark_slot_source_consumed("standardprogramm".into(), "s_chain".into(), now, pod2.id);
+        let d3 = core
+            .resolve_next_item(
+                "2026-04-06T08:07:00+02:00".into(),
+                HashMap::new(),
+                eps,
+                HashMap::new(),
+                HashMap::new(),
+            )
+            .unwrap();
+        assert_eq!(d3.item.as_ref().unwrap().source.id, "br3_live");
+        assert!(d3.completed_slot_key.is_some());
+        assert_eq!(d3.status_note_code, None);
         let _ = std::fs::remove_file(path);
     }
 }

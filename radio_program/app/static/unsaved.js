@@ -17,6 +17,14 @@ export function effectiveSourceIds(prog) {
   );
 }
 
+function canonicalFillModes(sourceIds, rawModes) {
+  const modes = rawModes || {};
+  const entries = [...(sourceIds || [])]
+    .sort()
+    .map((sid) => [sid, modes[sid] || "next_source"]);
+  return Object.fromEntries(entries);
+}
+
 function canonicalSlot(s) {
   return {
     id: s.id ?? null,
@@ -30,7 +38,8 @@ function canonicalSlot(s) {
       ? (s.repeat_until_minute ?? null)
       : null,
     weekdays: [...(s.weekdays || [])].sort((a, b) => a - b),
-    end_on_episode_conclude: Boolean(s.end_on_episode_conclude),
+    soft_end: s.soft_end !== false,
+    source_fill_modes: canonicalFillModes(s.source_ids, s.source_fill_modes),
     source_ids: [...(s.source_ids || [])],
   };
 }
@@ -81,7 +90,11 @@ export function slotDraftSnapshot(draft) {
       ? (draft.repeatUntilText ?? "")
       : "",
     weekdays: [...(draft.weekdays || [])].sort((a, b) => a - b),
-    end_on_episode_conclude: Boolean(draft.end_on_episode_conclude),
+    soft_end: draft.soft_end !== false,
+    source_fill_modes: canonicalFillModes(
+      draft.source_ids,
+      draft.source_fill_modes
+    ),
     source_ids: [...(draft.source_ids || [])],
   });
 }

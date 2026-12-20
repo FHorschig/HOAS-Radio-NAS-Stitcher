@@ -47,7 +47,8 @@ class UnsavedChangesTest {
         repeatHourly = repeatHourly,
         repeatUntilMinute = repeatUntilMinute,
         weekdays = weekdays,
-        endOnEpisodeConclude = true,
+        softEnd = true,
+        sourceFillModes = emptyMap(),
         sortOrder = 0,
         sourceIds = listOf("ard_0630"),
     )
@@ -108,7 +109,7 @@ class UnsavedChangesTest {
                 startText = "08:00",
                 endText = "08:15",
                 repeatHourly = false,
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(4, 0, 2),
                 selectedSources = listOf("ard_0630"),
@@ -122,7 +123,7 @@ class UnsavedChangesTest {
                 startText = "08:00",
                 endText = "08:15",
                 repeatHourly = false,
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(0, 2, 4),
                 selectedSources = listOf("ard_0630"),
@@ -136,7 +137,7 @@ class UnsavedChangesTest {
                 startText = "08:00",
                 endText = "08:20",
                 repeatHourly = false,
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(0, 2, 4),
                 selectedSources = listOf("ard_0630"),
@@ -286,7 +287,7 @@ class UnsavedChangesTest {
                 endText = "08:10",
                 repeatHourly = true,
                 repeatUntilText = "18:00",
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(0, 1, 2, 3, 4),
                 selectedSources = listOf("ard_0630"),
@@ -301,7 +302,7 @@ class UnsavedChangesTest {
                 endText = "08:10",
                 repeatHourly = true,
                 repeatUntilText = "",
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(0, 1, 2, 3, 4),
                 selectedSources = listOf("ard_0630"),
@@ -333,7 +334,7 @@ class UnsavedChangesTest {
                 endText = "24:00",
                 repeatHourly = false,
                 repeatUntilText = "",
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(0, 1, 2, 3, 4),
                 selectedSources = listOf("ard_0630"),
@@ -348,7 +349,7 @@ class UnsavedChangesTest {
                 endText = "23:59",
                 repeatHourly = false,
                 repeatUntilText = "",
-                endOnConclude = true,
+                softEnd = true,
                 mode = SelectionMode.QUEUE,
                 selectedDays = listOf(0, 1, 2, 3, 4),
                 selectedSources = listOf("ard_0630"),
@@ -361,6 +362,57 @@ class UnsavedChangesTest {
         val draft = buildEmptySlotDraft(sortOrder = 3)
         assertEquals("", draft.name)
         assertTrue(draft.sourceIds.isEmpty())
+        assertTrue(draft.softEnd)
+        assertTrue(draft.sourceFillModes.isEmpty())
         assertEquals(3, draft.sortOrder)
+    }
+
+    @Test
+    fun softEndAndFillModesTriggerDirtyChecks() {
+        val initial = mkSlot().toSlotInput()
+        assertTrue(
+            isSlotDraftDirty(
+                initial = initial,
+                name = "News",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:15",
+                repeatHourly = false,
+                softEnd = false,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+            )
+        )
+        assertFalse(
+            isSlotDraftDirty(
+                initial = initial,
+                name = "News",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:15",
+                repeatHourly = false,
+                softEnd = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+                sourceFillModes = mapOf("ard_0630" to uniffi.radio_core.PodcastFillMode.NEXT_SOURCE),
+            )
+        )
+        assertTrue(
+            isSlotDraftDirty(
+                initial = initial,
+                name = "News",
+                enabled = true,
+                startText = "08:00",
+                endText = "08:15",
+                repeatHourly = false,
+                softEnd = true,
+                mode = SelectionMode.QUEUE,
+                selectedDays = listOf(0, 1, 2, 3, 4),
+                selectedSources = listOf("ard_0630"),
+                sourceFillModes = mapOf("ard_0630" to uniffi.radio_core.PodcastFillMode.END_EARLY),
+            )
+        )
     }
 }

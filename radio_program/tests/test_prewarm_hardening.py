@@ -482,7 +482,7 @@ def _make_overrun_pod_active(
         start_minute=540,
         end_minute=600,
         source_ids=[pod.id],
-        end_on_episode_conclude=True,
+        soft_end=True,
     )
     update_program_slots(env.db, slot)
     prog = env.db.get_active_program()

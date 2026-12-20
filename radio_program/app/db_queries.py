@@ -2,6 +2,7 @@ import json
 import sqlite3
 import uuid
 
+from app.db_migrations import migrate_slot_repeat_until
 from app.db_settings import (
     DEFAULT_CROSSFADE_MS,
     MAX_CROSSFADE_MS,
@@ -16,6 +17,7 @@ from app.db_sources import (
 )
 from app.errors import ApiError
 from app.models import (
+    PodcastFillMode,
     ProgramDetail,
     ProgramSlot,
     ProgramSlotInput,
@@ -41,16 +43,6 @@ __all__ = [
 ]
 
 
-def migrate_slot_repeat_until(conn: sqlite3.Connection) -> None:
-    """Add program_slots.repeat_until_minute column idempotently."""
-    rows = conn.execute("PRAGMA table_info(program_slots)").fetchall()
-    cols = {str(r["name"]) for r in rows}
-    if "repeat_until_minute" not in cols:
-        conn.execute(
-            "ALTER TABLE program_slots ADD COLUMN repeat_until_minute INTEGER"
-        )
-
-
 def ensure_sources_exist(
     conn: sqlite3.Connection,
     source_ids: list[str],
@@ -68,14 +60,18 @@ def ensure_sources_exist(
         raise ApiError(400, "source_not_found")
 
 
-def _slot_sources(conn: sqlite3.Connection, slot_id: str) -> list[str]:
-    """Fetch ordered source IDs belonging to a slot."""
+def _slot_sources(
+    conn: sqlite3.Connection, slot_id: str
+) -> tuple[list[str], dict[str, PodcastFillMode]]:
+    """Fetch ordered source IDs and fill modes belonging to a slot."""
     rows = conn.execute(
-        "SELECT source_id FROM program_slot_sources "
+        "SELECT source_id, podcast_fill_mode FROM program_slot_sources "
         "WHERE slot_id = ? ORDER BY position ASC, id ASC",
         (slot_id,),
     ).fetchall()
-    return [str(row["source_id"]) for row in rows]
+    ids = [str(row["source_id"]) for row in rows]
+    modes = {str(row["source_id"]): row["podcast_fill_mode"] for row in rows}
+    return ids, modes
 
 
 def _row_to_slot(
@@ -87,6 +83,7 @@ def _row_to_slot(
     hourly = bool(row["repeat_hourly"])
     raw_until = row["repeat_until_minute"]
     until = int(raw_until) if hourly and raw_until is not None else None
+    source_ids, fill_modes = _slot_sources(conn, slot_id)
     return ProgramSlot(
         id=slot_id,
         name=str(row["name"]),
@@ -97,9 +94,10 @@ def _row_to_slot(
         repeat_hourly=hourly,
         repeat_until_minute=until,
         weekdays=json.loads(str(row["weekdays"])),
-        end_on_episode_conclude=bool(row["end_on_episode_conclude"]),
+        soft_end=bool(row["soft_end"]),
+        source_fill_modes=fill_modes,
         sort_order=int(row["sort_order"]),
-        source_ids=_slot_sources(conn, slot_id),
+        source_ids=source_ids,
     )
 
 
@@ -176,8 +174,8 @@ def _insert_slot(
     conn.execute(
         "INSERT INTO program_slots (id, program_id, name, enabled, "
         "selection_mode, start_minute, end_minute, repeat_hourly, "
-        "repeat_until_minute, weekdays, end_on_episode_conclude, sort_order) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "repeat_until_minute, weekdays, end_on_episode_conclude, soft_end, "
+        "sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             slot_id,
             program_id,
@@ -189,15 +187,17 @@ def _insert_slot(
             int(slot.repeat_hourly),
             until,
             json.dumps(slot.weekdays),
-            int(slot.end_on_episode_conclude),
+            int(slot.soft_end),
+            int(slot.soft_end),
             slot.sort_order if slot.sort_order else index,
         ),
     )
     for pos, src_id in enumerate(slot.source_ids):
         conn.execute(
-            "INSERT INTO program_slot_sources (slot_id, source_id, position) "
-            "VALUES (?, ?, ?)",
-            (slot_id, src_id, pos),
+            "INSERT INTO program_slot_sources "
+            "(slot_id, source_id, position, podcast_fill_mode) "
+            "VALUES (?, ?, ?, ?)",
+            (slot_id, src_id, pos, slot.fill_mode_for(src_id)),
         )
 
 

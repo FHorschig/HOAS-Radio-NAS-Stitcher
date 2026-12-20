@@ -31,6 +31,7 @@ from app.upcoming_loader import (
     peek_all,
     require_file_source,
     require_source_exists,
+    snapshot_consumed,
 )
 
 __all__ = ["EngineHooks", "UpcomingContext", "UpcomingService"]
@@ -116,14 +117,14 @@ class UpcomingService:
             self._ctx.hooks.active_fn(), program.id, self._ctx.clocks.mono_fn()
         )
         skipped = set(self._ctx.runtime.skipped_for(program.id))
-        manual = list(self._ctx.runtime.manual_queue_for(program.id))
         data = ProjectionData(
             inputs.sources,
             peeked,
             durations,
             inputs.episodes_by_src,
             inputs.played_by_src,
-            manual,
+            list(self._ctx.runtime.manual_queue_for(program.id)),
+            snapshot_consumed(self._ctx.runtime, program.id),
         )
         rt = ProjectionRuntime(
             now, limit, skipped, snap, self._ctx.hooks.overrun_cap_sec

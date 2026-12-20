@@ -170,6 +170,32 @@ pub struct SourceInput {
     pub content_config: Option<ContentConfig>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum PodcastFillMode {
+    NextSource,
+    PlayAnother,
+    EndEarly,
+}
+
+impl PodcastFillMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::NextSource => "next_source",
+            Self::PlayAnother => "play_another",
+            Self::EndEarly => "end_early",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "play_another" => Self::PlayAnother,
+            "end_early" => Self::EndEarly,
+            _ => Self::NextSource,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ProgramSlot {
     pub id: String,
@@ -181,9 +207,19 @@ pub struct ProgramSlot {
     pub repeat_hourly: bool,
     pub repeat_until_minute: Option<i32>,
     pub weekdays: Vec<i32>,
-    pub end_on_episode_conclude: bool,
+    pub soft_end: bool,
+    pub source_fill_modes: HashMap<String, PodcastFillMode>,
     pub sort_order: i32,
     pub source_ids: Vec<String>,
+}
+
+impl ProgramSlot {
+    pub fn fill_mode_for(&self, source_id: &str) -> PodcastFillMode {
+        self.source_fill_modes
+            .get(source_id)
+            .copied()
+            .unwrap_or(PodcastFillMode::NextSource)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -197,7 +233,8 @@ pub struct ProgramSlotInput {
     pub repeat_hourly: bool,
     pub repeat_until_minute: Option<i32>,
     pub weekdays: Vec<i32>,
-    pub end_on_episode_conclude: bool,
+    pub soft_end: bool,
+    pub source_fill_modes: HashMap<String, PodcastFillMode>,
     pub sort_order: i32,
     pub source_ids: Vec<String>,
 }
@@ -417,6 +454,13 @@ pub struct UpcomingEntry {
     pub can_skip_slot: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct ConsumedSlotSource {
+    pub slot_id: String,
+    pub window_start: String,
+    pub source_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ProjectionData {
     pub sources: HashMap<String, Source>,
@@ -425,6 +469,7 @@ pub struct ProjectionData {
     pub episodes_by_source: HashMap<String, Vec<EpisodeInfo>>,
     pub played_guids: HashMap<String, Vec<String>>,
     pub manual_queue: Vec<ManualQueueEntry>,
+    pub consumed_slot_sources: Vec<ConsumedSlotSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

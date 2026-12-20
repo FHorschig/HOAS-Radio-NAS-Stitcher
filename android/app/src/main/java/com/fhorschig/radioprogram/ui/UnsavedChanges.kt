@@ -35,6 +35,14 @@ internal fun initialProgramSources(program: ProgramDetail): List<String> =
             .distinct()
     }
 
+internal fun normalizedFillModes(
+    sourceIds: List<String>,
+    rawModes: Map<String, uniffi.radio_core.PodcastFillMode>,
+): Map<String, uniffi.radio_core.PodcastFillMode> =
+    sourceIds.sorted().associateWith {
+        rawModes[it] ?: uniffi.radio_core.PodcastFillMode.NEXT_SOURCE
+    }
+
 internal fun ProgramSlot.toSlotInput(sortOrderOverride: Int = sortOrder): ProgramSlotInput =
     ProgramSlotInput(
         id = id,
@@ -46,7 +54,8 @@ internal fun ProgramSlot.toSlotInput(sortOrderOverride: Int = sortOrder): Progra
         repeatHourly = repeatHourly,
         repeatUntilMinute = repeatUntilMinute,
         weekdays = weekdays.sorted(),
-        endOnEpisodeConclude = endOnEpisodeConclude,
+        softEnd = softEnd,
+        sourceFillModes = sourceFillModes.filterKeys { it in sourceIds },
         sortOrder = sortOrderOverride,
         sourceIds = sourceIds,
     )
@@ -68,9 +77,17 @@ internal fun isProgramEditorDirty(
     if (name != program.name) return true
     if (crossfade != program.crossfadeMs.toString()) return true
     if (programSources != initialProgramSources(program)) return true
-    val baselineSlots = program.slots.mapIndexed { idx, s -> s.toSlotInput(sortOrderOverride = idx) }
+    val baselineSlots = program.slots.mapIndexed { idx, s ->
+        s.toSlotInput(sortOrderOverride = idx).copy(
+            sourceFillModes = normalizedFillModes(s.sourceIds, s.sourceFillModes),
+        )
+    }
     val normalizedCurrent = slots.mapIndexed { idx, s ->
-        s.copy(sortOrder = idx, weekdays = s.weekdays.sorted())
+        s.copy(
+            sortOrder = idx,
+            weekdays = s.weekdays.sorted(),
+            sourceFillModes = normalizedFillModes(s.sourceIds, s.sourceFillModes),
+        )
     }
     return normalizedCurrent != baselineSlots
 }
@@ -83,10 +100,11 @@ internal fun isSlotDraftDirty(
     endText: String,
     repeatHourly: Boolean,
     repeatUntilText: String = "",
-    endOnConclude: Boolean,
+    softEnd: Boolean,
     mode: SelectionMode,
     selectedDays: List<Int>,
     selectedSources: List<String>,
+    sourceFillModes: Map<String, uniffi.radio_core.PodcastFillMode> = emptyMap(),
 ): Boolean {
     val initUntil = if (initial.repeatHourly) {
         initial.repeatUntilMinute?.let(::formatEditorMinutes).orEmpty()
@@ -100,10 +118,12 @@ internal fun isSlotDraftDirty(
         endText != formatEditorMinutes(initial.endMinute) ||
         repeatHourly != initial.repeatHourly ||
         curUntil != initUntil ||
-        endOnConclude != initial.endOnEpisodeConclude ||
+        softEnd != initial.softEnd ||
         mode != initial.selectionMode ||
         selectedDays.sorted() != initial.weekdays.sorted() ||
-        selectedSources != initial.sourceIds
+        selectedSources != initial.sourceIds ||
+        normalizedFillModes(selectedSources, sourceFillModes) !=
+        normalizedFillModes(initial.sourceIds, initial.sourceFillModes)
 }
 
 internal fun isSourceDraftDirty(

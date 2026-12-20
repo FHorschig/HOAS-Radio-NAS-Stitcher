@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::Utc;
@@ -12,8 +12,8 @@ use crate::db_schema::{
 };
 use crate::error::CoreError;
 use crate::models::{
-    ContentConfig, PodcastAgeFilter, PodcastOrder, ProgramDetail, ProgramSlot, ProgramSlotInput,
-    SelectionMode, Source, SourceInput, SourceType,
+    ContentConfig, PodcastAgeFilter, PodcastFillMode, PodcastOrder, ProgramDetail, ProgramSlot,
+    ProgramSlotInput, SelectionMode, Source, SourceInput, SourceType,
 };
 
 pub const SOURCE_SELECT_SQL: &str = "SELECT s.id, s.name, \
@@ -96,6 +96,53 @@ pub fn migrate_slot_repeat_until(conn: &Connection) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, CoreError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols: HashSet<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    Ok(cols)
+}
+
+pub fn migrate_slot_fill_and_soft_end(conn: &Connection) -> Result<(), CoreError> {
+    let slot_cols = table_columns(conn, "program_slots")?;
+    if !slot_cols.contains("soft_end") {
+        conn.execute(
+            "ALTER TABLE program_slots ADD COLUMN soft_end INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE program_slots SET soft_end = CASE \
+             WHEN end_on_episode_conclude = 1 AND EXISTS (\
+                 SELECT 1 FROM program_slot_sources pss \
+                 JOIN sources s ON s.id = pss.source_id \
+                 LEFT JOIN sources p ON s.parent_source_id = p.id \
+                 WHERE pss.slot_id = program_slots.id \
+                   AND COALESCE(p.type, s.type) = 'podcast'\
+             ) THEN 1 ELSE 0 END",
+            [],
+        )?;
+    }
+    let src_cols = table_columns(conn, "program_slot_sources")?;
+    if !src_cols.contains("podcast_fill_mode") {
+        conn.execute(
+            "ALTER TABLE program_slot_sources ADD COLUMN podcast_fill_mode TEXT \
+             NOT NULL DEFAULT 'next_source' \
+             CHECK (podcast_fill_mode IN ('next_source', 'play_another', 'end_early'))",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE program_slot_sources SET podcast_fill_mode = CASE \
+             WHEN COALESCE((\
+                 SELECT ps.end_on_episode_conclude FROM program_slots ps \
+                 WHERE ps.id = program_slot_sources.slot_id\
+             ), 1) = 1 THEN 'end_early' ELSE 'play_another' END",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn row_to_source(row: &Row<'_>) -> rusqlite::Result<Source> {
     let raw_type: String = row.get("type")?;
     let raw_order: String = row.get("podcast_order")?;
@@ -129,17 +176,25 @@ pub fn fetch_source_conn(conn: &Connection, source_id: &str) -> Result<Option<So
     Ok(res)
 }
 
-fn fetch_slot_sources(conn: &Connection, slot_id: &str) -> Result<Vec<String>, CoreError> {
+fn fetch_slot_sources(
+    conn: &Connection,
+    slot_id: &str,
+) -> Result<(Vec<String>, HashMap<String, PodcastFillMode>), CoreError> {
     let mut stmt = conn.prepare(
-        "SELECT source_id FROM program_slot_sources \
+        "SELECT source_id, podcast_fill_mode FROM program_slot_sources \
          WHERE slot_id = ?1 ORDER BY position ASC, id ASC",
     )?;
-    let rows = stmt.query_map(params![slot_id], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map(params![slot_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     let mut out = Vec::new();
+    let mut fill_modes = HashMap::new();
     for item in rows {
-        out.push(item?);
+        let (sid, raw_fill) = item?;
+        fill_modes.insert(sid.clone(), PodcastFillMode::parse(&raw_fill));
+        out.push(sid);
     }
-    Ok(out)
+    Ok((out, fill_modes))
 }
 
 pub fn normalize_program_sources(source_ids: &[String]) -> Result<Vec<String>, CoreError> {
@@ -269,7 +324,7 @@ pub fn fetch_program_detail_conn(
 
     let mut slot_stmt = conn.prepare(
         "SELECT id, name, enabled, selection_mode, start_minute, end_minute, \
-         repeat_hourly, repeat_until_minute, weekdays, end_on_episode_conclude, sort_order \
+         repeat_hourly, repeat_until_minute, weekdays, soft_end, sort_order \
          FROM program_slots WHERE program_id = ?1 \
          ORDER BY sort_order ASC, start_minute ASC, id ASC",
     )?;
@@ -300,12 +355,12 @@ pub fn fetch_program_detail_conn(
             repeat_hourly,
             repeat_until_minute,
             weekdays_raw,
-            end_on_ep,
+            soft_end,
             sort_order,
         ) = row?;
         let weekdays: Vec<i32> =
             serde_json::from_str(&weekdays_raw).unwrap_or_else(|_| vec![0, 1, 2, 3, 4, 5, 6]);
-        let slot_source_ids = fetch_slot_sources(conn, &slot_id)?;
+        let (slot_source_ids, source_fill_modes) = fetch_slot_sources(conn, &slot_id)?;
         slots.push(ProgramSlot {
             id: slot_id,
             name: slot_name,
@@ -320,7 +375,8 @@ pub fn fetch_program_detail_conn(
                 None
             },
             weekdays,
-            end_on_episode_conclude: end_on_ep != 0,
+            soft_end: soft_end != 0,
+            source_fill_modes,
             sort_order,
             source_ids: slot_source_ids,
         });

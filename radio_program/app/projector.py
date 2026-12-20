@@ -56,8 +56,13 @@ def _slot_candidates(
     state: SimState,
     match: SlotMatch,
 ) -> list[SlotCandidate]:
-    """Evaluate all sources configured in match."""
-    sources = [inp.data.sources.get(sid) for sid in match.slot.source_ids]
+    """Evaluate non-consumed sources configured in match."""
+    consumed = state.consumed_slot_sources.get(match.instance_key, set())
+    sources = [
+        inp.data.sources.get(sid)
+        for sid in match.slot.source_ids
+        if sid not in consumed
+    ]
     return [_eval_sim_source(inp, state, s) for s in sources if s is not None]
 
 
@@ -74,7 +79,7 @@ def _emit_slot_chosen(
     src = chosen.source
     ctx = EntryContext(state.cursor, boundary, src, match, False)
     if src.type == "file":
-        return emit_file(state, inp.data, ctx, boundary)
+        return emit_file(inp, state, ctx, boundary)
     if src.type == "podcast" and chosen.episode is not None:
         return emit_podcast(inp, state, ctx, chosen.episode, boundary)
     return emit_radio(state, ctx)
@@ -90,6 +95,7 @@ def _step_slot(
     chosen = inp.picker.choose_slot_candidate(inp.program.id, match, cands)
     if chosen is None:
         state.skipped.add(match.instance_key)
+        state.consumed_slot_sources.pop(match.instance_key, None)
         return True
     return _emit_slot_chosen(inp, state, match, chosen)
 
@@ -107,7 +113,7 @@ def _try_emit_bg(
         return False
     ctx = EntryContext(state.cursor, boundary, src, None, on_fb)
     if src.type == "file":
-        return emit_file(state, inp.data, ctx, boundary)
+        return emit_file(inp, state, ctx, boundary)
     if src.type == "podcast":
         cand = _eval_sim_source(inp, state, src)
         return (
@@ -133,10 +139,12 @@ def _init_sim_state(
     inp: ProjectionInput,
 ) -> tuple[UpcomingEntry | None, SimState]:
     """Initialize SimState and optional active entry."""
+    cmap = {k: set(v) for k, v in inp.data.consumed_slot_sources.items()}
     state = SimState(
         cursor=inp.now,
         skipped=set(inp.skipped_keys),
         played_guids={k: set(v) for k, v in inp.data.played_guids.items()},
+        consumed_slot_sources=cmap,
     )
     if inp.active is None:
         return None, state

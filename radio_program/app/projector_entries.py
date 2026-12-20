@@ -32,6 +32,9 @@ class ProjectionData:
     episodes_by_source: dict[str, list[EpisodeInfo]]
     played_guids: dict[str, set[str]]
     manual_queue: list[ManualQueueItem] = field(default_factory=list)
+    consumed_slot_sources: dict[tuple[str, str], set[str]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,9 @@ class SimState:
     skipped: set[tuple[str, str]]
     played_guids: dict[str, set[str]]
     deck_offsets: dict[str, int] = field(default_factory=dict)
+    consumed_slot_sources: dict[tuple[str, str], set[str]] = field(
+        default_factory=dict
+    )
     items: list[UpcomingEntry] = field(default_factory=list)
 
 

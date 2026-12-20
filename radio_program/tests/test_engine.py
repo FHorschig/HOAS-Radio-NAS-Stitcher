@@ -188,7 +188,11 @@ def _configure_podcast_slot(db: Database) -> str:
         start_minute=SLOT_START,
         end_minute=SLOT_END,
         source_ids=[empty.id, pod.id],
-        end_on_episode_conclude=True,
+        soft_end=True,
+        source_fill_modes={
+            empty.id: "next_source",
+            pod.id: "end_early",
+        },
     )
     db.update_program(
         prog.id,
@@ -318,7 +322,7 @@ async def test_stall_watchdog_triggers_fallback(tmp_path: Path) -> None:
 
 
 async def test_podcast_queue_overrun_and_completion(tmp_path: Path) -> None:
-    """Queue skips empty podcast; end_on_episode_conclude=1 overruns cleanly."""
+    """Queue skips empty podcast; soft_end=True overruns cleanly."""
     spawned: list[FakeProcess] = []
     _seed_nas(tmp_path, ["bg.mp3"])
     clock = _Clock(berlin_dt(2026, 3, 2, 8, 5))

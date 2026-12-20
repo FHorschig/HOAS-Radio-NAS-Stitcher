@@ -46,10 +46,13 @@ fn step_slot(
     state: &mut SimState,
     slot_match: &SlotMatch,
 ) -> bool {
+    let slot_key = (slot_match.slot.id.clone(), slot_match.window_start.clone());
+    let consumed = state.consumed_slot_sources.get(&slot_key);
     let cands: Vec<SlotCandidate> = slot_match
         .slot
         .source_ids
         .iter()
+        .filter(|sid| !consumed.is_some_and(|set| set.contains(*sid)))
         .filter_map(|sid| data.sources.get(sid))
         .map(|src| eval_sim_source(data, state, src))
         .collect();
@@ -62,30 +65,33 @@ fn step_slot(
             );
             return step_default_bounded(program, data, overrun_cap_sec, state, lim);
         }
-        state
-            .skipped
-            .insert((slot_match.slot.id.clone(), slot_match.window_start.clone()));
+        state.skipped.insert(slot_key);
         return true;
     };
     let mut boundary =
         next_interrupt_time(&program.slots, state.cursor, slot_match, &state.skipped);
-    if slot_match.slot.selection_mode == SelectionMode::Queue {
-        let higher = next_higher_radio_window_start(
+    let higher = if slot_match.slot.selection_mode == SelectionMode::Queue {
+        next_higher_radio_window_start(
             &data.sources,
             &slot_match.slot.source_ids,
             Some(&chosen.source.id),
             state.cursor,
-        );
-        boundary = earliest_dt(boundary, higher);
-    }
+        )
+    } else {
+        None
+    };
+    boundary = earliest_dt(boundary, higher);
     match chosen.source.source_type {
         SourceType::File => emit_file(
+            program,
+            overrun_cap_sec,
             state,
             data,
             &chosen.source,
             Some(slot_match),
             false,
             boundary,
+            higher,
         ),
         SourceType::Podcast => match chosen.episode.as_ref() {
             Some(ep) => emit_podcast(
@@ -97,6 +103,7 @@ fn step_slot(
                 false,
                 ep,
                 boundary,
+                higher,
             ),
             None => false,
         },
@@ -117,7 +124,17 @@ fn try_emit_bg(
         return false;
     };
     match src.source_type {
-        SourceType::File => emit_file(state, data, src, None, on_fb, boundary),
+        SourceType::File => emit_file(
+            program,
+            overrun_cap_sec,
+            state,
+            data,
+            src,
+            None,
+            on_fb,
+            boundary,
+            None,
+        ),
         SourceType::Podcast => {
             let cand = eval_sim_source(data, state, src);
             match cand.episode.as_ref() {
@@ -130,6 +147,7 @@ fn try_emit_bg(
                     on_fb,
                     ep,
                     boundary,
+                    None,
                 ),
                 None => false,
             }
@@ -195,9 +213,17 @@ pub fn project_upcoming_inner(
     active: Option<&ActiveSnapshot>,
     overrun_cap_sec: f64,
 ) -> ProjectionResult {
+    let mut consumed_map: HashMap<(String, String), HashSet<String>> = HashMap::new();
+    for entry in &data.consumed_slot_sources {
+        consumed_map
+            .entry((entry.slot_id.clone(), entry.window_start.clone()))
+            .or_default()
+            .insert(entry.source_id.clone());
+    }
     let mut state = SimState {
         cursor: now,
         skipped: skipped_keys.clone(),
+        consumed_slot_sources: consumed_map,
         played_guids: data
             .played_guids
             .iter()
@@ -336,7 +362,8 @@ mod tests {
             repeat_hourly: hourly,
             repeat_until_minute: None,
             weekdays: vec![0, 1, 2, 3, 4, 5, 6],
-            end_on_episode_conclude: true,
+            soft_end: true,
+            source_fill_modes: HashMap::new(),
             sort_order: 0,
             source_ids: sids.iter().map(|s| (*s).to_string()).collect(),
         }
@@ -387,6 +414,7 @@ mod tests {
             )]),
             played_guids: HashMap::new(),
             manual_queue: vec![],
+            consumed_slot_sources: vec![],
         };
 
         let res = project_upcoming(
@@ -439,6 +467,7 @@ mod tests {
             episodes_by_source: HashMap::new(),
             played_guids: HashMap::new(),
             manual_queue: vec![],
+            consumed_slot_sources: vec![],
         };
         let radio_res = project_upcoming(
             prog.clone(),
@@ -512,6 +541,7 @@ mod tests {
             episodes_by_source: HashMap::new(),
             played_guids: HashMap::new(),
             manual_queue: vec![],
+            consumed_slot_sources: vec![],
         };
         let res = project_upcoming(
             prog,
@@ -563,6 +593,7 @@ mod tests {
             episodes_by_source: HashMap::new(),
             played_guids: HashMap::new(),
             manual_queue: vec![],
+            consumed_slot_sources: vec![],
         };
         let res = project_upcoming(
             prog,
@@ -635,6 +666,7 @@ mod tests {
                 episode: None,
                 duration_sec: Some(240.0),
             }],
+            consumed_slot_sources: vec![],
         };
         let snap = ActiveSnapshot {
             source: nas,
@@ -713,6 +745,7 @@ mod tests {
                 episode: None,
                 duration_sec: Some(180.0),
             }],
+            consumed_slot_sources: vec![],
         };
         let snap = ActiveSnapshot {
             source: radio,
@@ -745,5 +778,406 @@ mod tests {
         assert!(res.items[0].starts_at.starts_with("2026-04-06T08:01:00"));
         assert_eq!(res.items[1].source_type, SourceType::Radio);
         assert!(res.items[1].starts_at.starts_with("2026-04-06T08:04:00"));
+    }
+
+    #[test]
+    fn projects_chained_podcasts_music_and_soft_end_overrun() {
+        use crate::models::{ConsumedSlotSource, PodcastFillMode};
+        let radio = mk_source("radio", SourceType::Radio);
+        let news = mk_source("news", SourceType::Podcast);
+        let sketch = mk_source("sketch", SourceType::Podcast);
+        let music = mk_source("music", SourceType::File);
+        let slot = ProgramSlot {
+            id: "s_news_block".into(),
+            name: "News Block".into(),
+            enabled: true,
+            selection_mode: SelectionMode::Queue,
+            start_minute: 8 * 60,
+            end_minute: 8 * 60 + 15,
+            repeat_hourly: false,
+            repeat_until_minute: None,
+            weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+            soft_end: true,
+            source_fill_modes: HashMap::from([
+                ("news".into(), PodcastFillMode::NextSource),
+                ("sketch".into(), PodcastFillMode::NextSource),
+            ]),
+            sort_order: 0,
+            source_ids: vec!["news".into(), "sketch".into(), "music".into()],
+        };
+        let prog = ProgramDetail {
+            id: "p1".into(),
+            name: "RadioWithNews".into(),
+            default_source_id: "radio".into(),
+            fallback_source_id: "radio".into(),
+            source_ids: vec!["radio".into()],
+            crossfade_ms: 500,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+            slots: vec![slot.clone()],
+        };
+        let picker = Arc::new(TrackQueueManager::new(Some(1)));
+        let songs = vec![
+            "s1.mp3".into(),
+            "s2.mp3".into(),
+            "s3.mp3".into(),
+            "s4.mp3".into(),
+        ];
+        let data = ProjectionData {
+            sources: HashMap::from([
+                ("radio".into(), radio),
+                ("news".into(), news),
+                ("sketch".into(), sketch.clone()),
+                ("music".into(), music.clone()),
+            ]),
+            peeked_decks: HashMap::from([("music".into(), songs.clone())]),
+            durations: songs.into_iter().map(|s| (s, 180.0)).collect(),
+            episodes_by_source: HashMap::from([
+                (
+                    "news".into(),
+                    vec![
+                        EpisodeInfo {
+                            guid: "n1".into(),
+                            title: "Short News".into(),
+                            url: "https://example.com/n1.mp3".into(),
+                            published_at: Some("2026-04-06T07:50:00+02:00".into()),
+                            duration_sec: Some(120.0),
+                        },
+                        EpisodeInfo {
+                            guid: "n2".into(),
+                            title: "Older News".into(),
+                            url: "https://example.com/n2.mp3".into(),
+                            published_at: Some("2026-04-06T07:00:00+02:00".into()),
+                            duration_sec: Some(120.0),
+                        },
+                    ],
+                ),
+                (
+                    "sketch".into(),
+                    vec![EpisodeInfo {
+                        guid: "k1".into(),
+                        title: "Morning Sketch".into(),
+                        url: "https://example.com/k1.mp3".into(),
+                        published_at: Some("2026-04-06T07:55:00+02:00".into()),
+                        duration_sec: Some(300.0),
+                    }],
+                ),
+            ]),
+            played_guids: HashMap::new(),
+            manual_queue: vec![],
+            consumed_slot_sources: vec![],
+        };
+
+        // Full slot from 08:00: 2' news -> 5' sketch -> 3x3' music (ends 08:16) -> default radio
+        let res = project_upcoming(
+            prog.clone(),
+            Arc::clone(&picker),
+            data.clone(),
+            "2026-04-06T08:00:00+02:00".into(),
+            6,
+            vec![],
+            None,
+            3600.0,
+        );
+        assert_eq!(res.items.len(), 6);
+        assert_eq!(res.items[0].source_id, "news");
+        assert!(res.items[0]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:02:00"));
+        assert_eq!(res.items[1].source_id, "sketch");
+        assert!(res.items[1]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:07:00"));
+        assert_eq!(res.items[2].source_id, "music");
+        assert!(res.items[2]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:10:00"));
+        assert_eq!(res.items[3].source_id, "music");
+        assert!(res.items[3]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:13:00"));
+        assert_eq!(res.items[4].source_id, "music");
+        assert!(!res.items[4].truncated);
+        assert!(res.items[4]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:16:00"));
+        assert_eq!(res.items[5].source_id, "radio");
+        assert!(res.items[5].starts_at.starts_with("2026-04-06T08:16:00"));
+
+        // Mid-slot during Sketch (news already consumed): remaining 3 songs + radio at 08:16
+        let mut mid_data = data.clone();
+        mid_data.consumed_slot_sources = vec![ConsumedSlotSource {
+            slot_id: slot.id.clone(),
+            window_start: "2026-04-06T08:00:00+02:00".into(),
+            source_id: "news".into(),
+        }];
+        let sketch_snap = ActiveSnapshot {
+            source: sketch,
+            title: "Morning Sketch".into(),
+            file_path: None,
+            episode: Some(EpisodeInfo {
+                guid: "k1".into(),
+                title: "Morning Sketch".into(),
+                url: "https://example.com/k1.mp3".into(),
+                published_at: Some("2026-04-06T07:55:00+02:00".into()),
+                duration_sec: Some(300.0),
+            }),
+            slot_match: Some(SlotMatch {
+                slot: slot.clone(),
+                window_start: "2026-04-06T08:00:00+02:00".into(),
+                window_end: "2026-04-06T08:15:00+02:00".into(),
+                is_hourly: false,
+            }),
+            on_fallback: false,
+            is_manual: false,
+            elapsed_sec: 120.0,
+            duration_sec: Some(300.0),
+            overrun_elapsed_sec: 0.0,
+        };
+        let mid_res = project_upcoming(
+            prog.clone(),
+            Arc::clone(&picker),
+            mid_data,
+            "2026-04-06T08:04:00+02:00".into(),
+            4,
+            vec![],
+            Some(sketch_snap),
+            3600.0,
+        );
+        assert_eq!(mid_res.items.len(), 4);
+        assert_eq!(mid_res.items[0].source_id, "music");
+        assert!(mid_res.items[0]
+            .starts_at
+            .starts_with("2026-04-06T08:07:00"));
+        assert_eq!(mid_res.items[2].source_id, "music");
+        assert!(mid_res.items[2]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:16:00"));
+        assert_eq!(mid_res.items[3].source_id, "radio");
+
+        // Mid-slot during overrunning song 3 at 08:15:30 -> finishes 08:16:00 then radio
+        let song_snap = ActiveSnapshot {
+            source: music,
+            title: "s3".into(),
+            file_path: Some("s3.mp3".into()),
+            episode: None,
+            slot_match: Some(SlotMatch {
+                slot: slot.clone(),
+                window_start: "2026-04-06T08:00:00+02:00".into(),
+                window_end: "2026-04-06T08:15:00+02:00".into(),
+                is_hourly: false,
+            }),
+            on_fallback: false,
+            is_manual: false,
+            elapsed_sec: 150.0,
+            duration_sec: Some(180.0),
+            overrun_elapsed_sec: 30.0,
+        };
+        let ov_res = project_upcoming(
+            prog.clone(),
+            Arc::clone(&picker),
+            data.clone(),
+            "2026-04-06T08:15:30+02:00".into(),
+            1,
+            vec![],
+            Some(song_snap),
+            3600.0,
+        );
+        assert!(ov_res
+            .current
+            .as_ref()
+            .unwrap()
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:16:00"));
+        assert_eq!(ov_res.items.len(), 1);
+        assert_eq!(ov_res.items[0].source_id, "radio");
+        assert!(ov_res.items[0].starts_at.starts_with("2026-04-06T08:16:00"));
+
+        // With soft_end=false, song 3 is hard-cut at 08:15:00
+        let mut hard_prog = prog;
+        hard_prog.slots[0].soft_end = false;
+        let hard_res = project_upcoming(
+            hard_prog,
+            picker,
+            data,
+            "2026-04-06T08:00:00+02:00".into(),
+            10,
+            vec![],
+            None,
+            3600.0,
+        );
+        assert_eq!(hard_res.items[4].source_id, "music");
+        assert!(hard_res.items[4].truncated);
+        assert!(hard_res.items[4]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:15:00"));
+        assert_eq!(hard_res.items[5].source_id, "radio");
+    }
+
+    #[test]
+    fn projects_mixed_podcast_fill_modes_and_radio_hard_end() {
+        use crate::models::PodcastFillMode;
+        let radio = mk_source("radio", SourceType::Radio);
+        let pod1 = mk_source("pod1", SourceType::Podcast);
+        let pod2 = mk_source("pod2", SourceType::Podcast);
+        let music = mk_source("music", SourceType::File);
+        let slot = ProgramSlot {
+            id: "s_mix".into(),
+            name: "Mix".into(),
+            enabled: true,
+            selection_mode: SelectionMode::Queue,
+            start_minute: 8 * 60,
+            end_minute: 8 * 60 + 20,
+            repeat_hourly: false,
+            repeat_until_minute: None,
+            weekdays: vec![0, 1, 2, 3, 4, 5, 6],
+            soft_end: true,
+            source_fill_modes: HashMap::from([
+                ("pod1".into(), PodcastFillMode::NextSource),
+                ("pod2".into(), PodcastFillMode::PlayAnother),
+            ]),
+            sort_order: 0,
+            source_ids: vec!["pod1".into(), "pod2".into(), "music".into()],
+        };
+        let prog = ProgramDetail {
+            id: "p1".into(),
+            name: "Mix".into(),
+            default_source_id: "radio".into(),
+            fallback_source_id: "radio".into(),
+            source_ids: vec!["radio".into()],
+            crossfade_ms: 500,
+            created_at: "2026-01-01T00:00:00+00:00".into(),
+            updated_at: "2026-01-01T00:00:00+00:00".into(),
+            slots: vec![slot],
+        };
+        let picker = Arc::new(TrackQueueManager::new(Some(1)));
+        let data = ProjectionData {
+            sources: HashMap::from([
+                ("radio".into(), radio),
+                ("pod1".into(), pod1),
+                ("pod2".into(), pod2),
+                ("music".into(), music),
+            ]),
+            peeked_decks: HashMap::from([("music".into(), vec!["m1.mp3".into()])]),
+            durations: HashMap::from([("m1.mp3".into(), 900.0)]),
+            episodes_by_source: HashMap::from([
+                (
+                    "pod1".into(),
+                    vec![
+                        EpisodeInfo {
+                            guid: "p1a".into(),
+                            title: "P1 A".into(),
+                            url: "https://example.com/p1a.mp3".into(),
+                            published_at: Some("2026-04-06T07:50:00+02:00".into()),
+                            duration_sec: Some(120.0),
+                        },
+                        EpisodeInfo {
+                            guid: "p1b".into(),
+                            title: "P1 B".into(),
+                            url: "https://example.com/p1b.mp3".into(),
+                            published_at: Some("2026-04-06T07:00:00+02:00".into()),
+                            duration_sec: Some(120.0),
+                        },
+                    ],
+                ),
+                (
+                    "pod2".into(),
+                    vec![
+                        EpisodeInfo {
+                            guid: "p2a".into(),
+                            title: "P2 A".into(),
+                            url: "https://example.com/p2a.mp3".into(),
+                            published_at: Some("2026-04-06T07:55:00+02:00".into()),
+                            duration_sec: Some(180.0),
+                        },
+                        EpisodeInfo {
+                            guid: "p2b".into(),
+                            title: "P2 B".into(),
+                            url: "https://example.com/p2b.mp3".into(),
+                            published_at: Some("2026-04-06T07:45:00+02:00".into()),
+                            duration_sec: Some(180.0),
+                        },
+                    ],
+                ),
+            ]),
+            played_guids: HashMap::new(),
+            manual_queue: vec![],
+            consumed_slot_sources: vec![],
+        };
+        // pod1 plays 1 ep (next_source) -> pod2 plays 2 eps (play_another) -> music fills -> radio
+        let res = project_upcoming(
+            prog.clone(),
+            Arc::clone(&picker),
+            data.clone(),
+            "2026-04-06T08:00:00+02:00".into(),
+            5,
+            vec![],
+            None,
+            3600.0,
+        );
+        let ids: Vec<&str> = res.items.iter().map(|i| i.source_id.as_str()).collect();
+        assert_eq!(ids, vec!["pod1", "pod2", "pod2", "music", "radio"]);
+
+        // Switching pod2 to end_early ends the slot after pod2's first episode
+        let mut early_prog = prog.clone();
+        early_prog.slots[0]
+            .source_fill_modes
+            .insert("pod2".into(), PodcastFillMode::EndEarly);
+        let early_res = project_upcoming(
+            early_prog,
+            Arc::clone(&picker),
+            data.clone(),
+            "2026-04-06T08:00:00+02:00".into(),
+            3,
+            vec![],
+            None,
+            3600.0,
+        );
+        let early_ids: Vec<&str> = early_res
+            .items
+            .iter()
+            .map(|i| i.source_id.as_str())
+            .collect();
+        assert_eq!(early_ids, vec!["pod1", "pod2", "radio"]);
+
+        // Live radio inside a soft_end=true slot still ends at window_end
+        let mut rad_prog = prog;
+        let rad2 = mk_source("rad2", SourceType::Radio);
+        let mut rad_data = data;
+        rad_data.sources.insert("rad2".into(), rad2);
+        rad_prog.slots[0].source_ids = vec!["rad2".into()];
+        let rad_res = project_upcoming(
+            rad_prog,
+            picker,
+            rad_data,
+            "2026-04-06T08:00:00+02:00".into(),
+            5,
+            vec![],
+            None,
+            3600.0,
+        );
+        assert_eq!(rad_res.items[0].source_id, "rad2");
+        assert!(rad_res.items[0]
+            .ends_at
+            .as_deref()
+            .unwrap()
+            .starts_with("2026-04-06T08:20:00"));
+        assert_eq!(rad_res.items[1].source_id, "radio");
     }
 }

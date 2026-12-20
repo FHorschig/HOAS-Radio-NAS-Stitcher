@@ -223,3 +223,11 @@ async def require_source_exists(
     src = await ctx.db.run(ctx.db.get_source, source_id)
     if src is None:
         raise ApiError(404, "source_not_found")
+
+
+def snapshot_consumed(
+    runtime: EngineRuntime, program_id: str
+) -> dict[tuple[str, str], set[str]]:
+    """Copy per-slot consumed source sets for lock-safe projection."""
+    cmap = runtime.consumed_map_for(program_id)
+    return {k: set(v) for k, v in cmap.items()}

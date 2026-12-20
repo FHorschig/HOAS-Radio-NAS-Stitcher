@@ -39,7 +39,7 @@ The HAOS add-on lives in `radio_program/` (for manual local installs, copy `radi
 .github/workflows/
 └── build-haos-addon.yaml    # Multi-arch (amd64 + aarch64) GHCR add-on build workflow
 radio_program/
-├── config.yaml              # HAOS add-on manifest (v0.7.2, Ingress + Port 8000 + /media + HA API)
+├── config.yaml              # HAOS add-on manifest (v0.8.0, Ingress + Port 8000 + /media + HA API)
 ├── Dockerfile               # Multi-stage rust:1-slim (cached Cargo deps + strip) -> python:3.12-slim + ffmpeg
 ├── pyproject.toml           # Ruff, Pylint (jobs = 0, max 8/15 stmts), Mypy, and Pytest rules
 ├── requirements.txt         # HAOS runtime deps: fastapi, uvicorn[standard], httpx, pydantic
@@ -64,7 +64,7 @@ radio_program/
     ├── upcoming.py          # 30-entry projection, manual Queue Now catalog & mutations
     ├── podcast_cache.py     # Local podcast episode pre-caching & auto-delete sweep
     └── static/              # Vanilla ES modules (<=250 lines/file, dom.js textContent only, i18n_de/en, modals)
-android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.9.0+, see Section 8)
+android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.10.0+, see Section 8)
 ```
 
 ### Docker, Runtime & Environment Variables (`Dockerfile` & `requirements*.txt`)
@@ -85,7 +85,7 @@ android/                     # Standalone Kotlin/Compose/Media3 Android app (v1.
 ```yaml
 name: "Radio Program Stitcher"
 description: "Multi-program radio, NAS music, and podcast stitcher with timeline GUI and Cast control"
-version: "0.7.2"
+version: "0.8.0"
 image: "ghcr.io/fhorschig/{arch}-addon-radio_program"
 slug: "radio_program"
 init: true
@@ -222,16 +222,19 @@ CREATE TABLE program_slots (
     repeat_hourly           INTEGER NOT NULL DEFAULT 0,   -- if 1, requires duration 1..60; repeats hourly until repeat_until_minute
     repeat_until_minute     INTEGER,                      -- optional cutoff minute (0..1440, >= start_minute) when repeat_hourly = 1
     weekdays                TEXT NOT NULL DEFAULT '[0,1,2,3,4,5,6]', -- JSON array of 0=Mon..6=Sun
-    end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,   -- podcasts: 1=play 1 episode to completion (early end OR overrun allowed); 0=keep picking eligible items until end_minute
+    end_on_episode_conclude INTEGER NOT NULL DEFAULT 1,   -- legacy migration column (kept synced with soft_end on write)
+    soft_end                INTEGER NOT NULL DEFAULT 1,   -- 1=never cut off playing song or podcast at end_minute (3600s cap); 0=hard cut at end_minute
     sort_order              INTEGER NOT NULL DEFAULT 0
 );
 
 -- Ordered, deduplicated collection of sources belonging to a slot (≥1 source required per slot)
 CREATE TABLE program_slot_sources (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    slot_id    TEXT NOT NULL REFERENCES program_slots(id) ON DELETE CASCADE,
-    source_id  TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
-    position   INTEGER NOT NULL DEFAULT 0,
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id           TEXT NOT NULL REFERENCES program_slots(id) ON DELETE CASCADE,
+    source_id         TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT,
+    position          INTEGER NOT NULL DEFAULT 0,
+    podcast_fill_mode TEXT NOT NULL DEFAULT 'next_source'
+                          CHECK (podcast_fill_mode IN ('next_source', 'play_another', 'end_early')),
     UNIQUE (slot_id, source_id)
 );
 
@@ -293,6 +296,7 @@ CREATE TABLE song_votes (
 ```
 
 - **Legacy Per-Program `song_votes` Migration:** On startup (`bootstrap_schema` / `init_schema`), if an existing `song_votes` table has a `program_id` column (`PRIMARY KEY (program_id, file_path)`), an atomic transaction migrates it to the global `file_path TEXT PRIMARY KEY` schema by collapsing rows per `file_path`: ordered by `updated_at DESC, program_id ASC`, the latest non-zero vote wins; if `-1`, it becomes disliked (`vote = -1, like_count = 0, hotness = 0.0`); if `1`, `like_count = count(vote = 1)`, `hotness = min(4.0, like_count)`, and `hotness_updated_at` is the latest like timestamp; otherwise neutral (`vote = 0`). Deleting a program never removes global votes.
+- **Legacy Slot `end_on_episode_conclude` Migration:** On startup (and during JSON import of legacy exports lacking `soft_end` / `source_fill_modes`), migrate `program_slots.soft_end = 1` iff legacy `end_on_episode_conclude = 1` **and** the slot references at least one podcast source (resolving Content subsets via `COALESCE(p.type, s.type) = 'podcast'`), else `0`. Backfill `program_slot_sources.podcast_fill_mode = 'end_early'` when the parent slot had `end_on_episode_conclude = 1`, else `'play_another'`. Legacy column `end_on_episode_conclude` stays synced with `soft_end` on writes.
 
 #### Weighted Shuffling & Global Hotness System (`weights.rs`, `selector.rs`)
 - **Weekly Decay & Weight Math (Pure Core in `weights.rs`):**
@@ -420,11 +424,17 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   - **`queue` mode:** Walk `program_slot_sources` in `position` order and pick the first source with a playable entry (podcast with ≥1 unplayed episode matching its date filter, non-empty NAS folder, or any live radio station).
   - **`random` mode:** Gather all sources in the slot that currently have a playable entry and pick one randomly.
   - **Startup failure within a multi-source slot:** If a chosen source fails to connect/decode on startup (or an RSS feed fails with a network/XML error), record `last_error_code` and try the remaining eligible sources in the slot before falling back to `fallback_source_id`.
-  - **Clean 0-match vs. error:** Only mark `(program_id, slot_id, slot_start_datetime)` completed with `status_note_code = "no_eligible_episodes"` when all podcast feeds in the slot fetched cleanly with 0 matching unplayed episodes (staying on default music without triggering fallback). On temporary RSS network/XML errors, do **not** mark completed—retry later.
-  - **Source behavior inside a slot:**
-    - Once a **`file`** or **`radio`** source is selected for a slot, it plays until `end_minute` (NAS files advance track-to-track internally without re-rolling slot sources).
-    - For a **`podcast`** source with **`end_on_episode_conclude = 1`**: plays **one** episode to completion—ends early if shorter (marking the slot window completed), or **overruns cleanly past `end_minute`** without cutting off. An active overrun is never preempted by another scheduled slot (only by the 60-minute safety cap, `skip-slot`, or program switch); upon conclusion, immediately re-evaluate the schedule (entering any now-active slot for its remaining window, otherwise returning to default music).
-    - For a **`podcast`** source with **`end_on_episode_conclude = 0`**: when an episode finishes before `end_minute`, re-run the slot's `queue` or `random` selection to play the next eligible unplayed episode back-to-back until `end_minute` (or until all sources in the slot are exhausted).
+  - **Clean 0-match vs. error:** Only mark `(program_id, slot_id, slot_start_datetime)` completed with `status_note_code = "no_eligible_episodes"` when no podcast source in the slot was already consumed and all podcast feeds fetched cleanly with 0 matching unplayed episodes (staying on default music without triggering fallback). When all sources in a slot finish after at least one `next_source` podcast already played, complete the slot cleanly with `status_note_code = None`. On temporary RSS network/XML errors, do **not** mark completed—retry later.
+  - **Source behavior inside a slot (per-source `podcast_fill_mode` + slot-level `soft_end`):**
+    - **`file` (music) and `radio` sources:** Once selected for a slot, play until `end_minute` (`file` tracks advance track-to-track internally without re-rolling slot sources while before `end_minute`).
+    - **`podcast` per-source `podcast_fill_mode` (default `'next_source'`):** When an episode concludes before `end_minute` (when `!on_fallback && !is_manual`):
+      - **`next_source`:** Mark this podcast source consumed for `(program_id, slot_id, window_start)` and re-run slot selection so the next eligible source plays (chaining across multiple podcasts, e.g., Podcast 1 → Podcast 2 → Music/Radio). Once all sources are consumed, end the slot early cleanly (`status_note_code = None`).
+      - **`play_another`:** Keep this podcast source eligible so it plays another unplayed episode until exhausted (then falls through to the next eligible source) or until `end_minute`.
+      - **`end_early`:** Immediately mark the slot window completed and return to the default program (even if time and additional sources remain).
+    - **Slot-level `soft_end` (default `true` for new slots):**
+      - When **`soft_end = true`**: Any currently playing **podcast episode or local music (`file`) track** (when `!on_fallback && !is_manual`) that crosses `end_minute` is **never cut off**; it plays to completion (subject to the unified `3600 s` safety overrun cap, `skip-slot`, `skip-song`, or program switch). On conclusion (clean EOF, accounting for pre-roll/fade lead, or `skip-song`), the slot immediately ends without starting another item in the expired slot and playback transitions to the next active slot or default program. Live `radio` streams still end at `end_minute` (no natural EOF).
+      - When **`soft_end = false`**: Hard end at `end_minute` sharp (cutting/crossfading out any song, podcast, or radio).
+    - **Example (`15'` slot overriding default radio):** Default source is live radio; slot `08:00–08:15` (`queue`, `soft_end = true`) has `[ShortNews (2', next_source), Sketch (5', next_source), Music (3'/song)]`. Playback runs `ShortNews` (`08:00–08:02`) → `Sketch` (`08:02–08:07`) → `Music` song 1 (`08:07–08:10`) → song 2 (`08:10–08:13`) → song 3 (`08:13–08:16`, finishes past `08:15` via `soft_end`) → returns to default radio at `08:16` (16 min total). Matches identically in live playback and Next-30 projection.
 
 - **Skip Actions:**
   - **Skip Slot (`POST ./api/stream/skip-slot`):**
@@ -433,7 +443,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
     - Applies the **first-third rule** below, then crossfades immediately to the program's default music source.
   - **Skip Song (`POST ./api/stream/skip-song`):**
     - Returns `409 { "code": "no_active_song" }` if not currently playing a `file` (NAS music) source (`not can_skip_song`).
-    - Applies the **first-third rule** below, terminates the current track's FFmpeg worker, and immediately crossfades to the next shuffled track in the active `file` source.
+    - Applies the **first-third rule** below, terminates the current track's FFmpeg worker, and immediately crossfades to the next shuffled track in the active `file` source — or, if the song was in a slot whose `window_end` has already passed (during `soft_end` overrun), marks the slot completed and transitions to the next planned item/default program.
 
 - **Fallback & Recovery:** On source failure (or 0 files / 3 consecutive NAS decode failures), switch to `fallback_source_id` (`on_fallback = true`) and retry primary every 45 s (and immediately on schedule transition or program switch). If both fail, emit silent PCM while retrying every 5 s.
 
@@ -457,7 +467,7 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
 | `PUT ./api/settings/language` | Body `{ language: "de" \| "en" }` → persists in SQLite `settings` |
 | `GET ./api/programs` | `{ active_program_id, programs: [{ id, name, default_source_id, fallback_source_id, crossfade_ms, slot_count }] }` |
 | `POST ./api/programs` | Create program → returns created program + `slots: []` |
-| `GET ./api/programs/{id}` | Program object + `slots: [{ id, name, enabled, selection_mode, start_minute, end_minute, repeat_hourly, repeat_until_minute, weekdays, end_on_episode_conclude, sort_order, source_ids }]` |
+| `GET ./api/programs/{id}` | Program object + `slots: [{ id, name, enabled, selection_mode, start_minute, end_minute, repeat_hourly, repeat_until_minute, weekdays, soft_end, source_fill_modes: { [source_id]: "next_source" \| "play_another" \| "end_early" }, sort_order, source_ids }]` |
 | `PUT ./api/programs/{id}` | Updates program & slots atomically (preserves existing `slot.id`s; generates UUIDs only when `id` omitted; validates ≥1 unique `source_ids` per slot & `repeat_hourly` / `repeat_until_minute` constraints; reloads engine if active) |
 | `DELETE ./api/programs/{id}` | Delete program (`400 { code: "cannot_delete_last_program" }` if only 1 left; if deleting active, auto-switches to another program and notifies the engine to crossfade/reload immediately) |
 | `POST ./api/programs/{id}/activate` | Set active program (immediately crossfades live stream, cuts pre-warmed track, or pre-warms dormant engine) |
@@ -542,10 +552,10 @@ Use one shared browser-compatible `USER_AGENT = "Mozilla/5.0 (compatible; RadioP
   - **Slot Inspector modal (`slot_modal.js` + `slot_time.js`, Android `TimePickerField` + `SlotEditorDialog`):**
     - Canonical native 24h time pickers: HTML5 `<input type="time">` on Web and Material 3 built-in `TimePicker` dialogs (`is24Hour = true`) on Android, paired with a `"24:00"` end-of-day toggle for end times (start and `repeat_until` pickers stay within `00:00`–`23:59`).
     - Slot Name, Enabled toggle, Start & End time pickers.
-    - **Source Collection & Mode:** **Queue** (`queue`) vs. **Random** (`random`) multi-source ordered list (`≥1` unique source; search/filter/candidate list collapsible behind `+` / `×`).
+    - **Source Collection & Mode:** **Queue** (`queue`) vs. **Random** (`random`) multi-source ordered list (`≥1` unique source; search/filter/candidate list collapsible behind `+` / `×`). Each **podcast** row in the slot source list includes a per-source **After episode** fill-mode selector (`next_source` default, `play_another`, `end_early`).
     - **Repeat every hour** (`Stündlich wiederholen`) checkbox (enforces duration `1..60` min) + optional **Repeat until** (`Wiederholen bis (optional)`, `repeat_until_minute`) time picker with a clear button (`×`).
     - Weekday pills (`Mo`–`So` / `Mon`–`Sun`).
-    - **End slot when episode concludes** (`end_on_episode_conclude`, shown when at least one Podcast source is selected).
+    - **Soft end** (`soft_end`, default ON, visible on all slots; finishes the currently playing song or podcast episode past `end_minute` up to the `3600 s` safety cap instead of cutting off; shown as a badge on slot cards).
     - Delete Slot button.
 
 #### 4. Shared Add / Edit Source & Content Modals
@@ -676,7 +686,7 @@ ruff format --check . \
    - **Dormancy:** 0 listeners → 0 `ffmpeg` processes; connect client → MP3 bytes in <1 s; disconnect → all `ffmpeg` processes exit after 15 s.
    - **i18n (DE default + EN toggle):** Fresh load renders 100% in German (including test previews & errors); clicking `EN` switches immediately and persists across reload.
    - **Program switching, history & votes:** Switch active program while streaming → seamless crossfade; verify `radio_history`, `music_play_counts`, `podcast_played_episodes`, and global music-only `song_votes` (`+1` stacking hotness/`-1` non-skipping dislike/`0` clear) in `radio.db`.
-   - **Multi-source slots (`queue` vs `random`) & podcast modes:** Queue skips empty podcast to next source; random picks only from eligible sources; `end_on_episode_conclude=1` allows clean overrun past `end_minute` and re-evaluates schedule on finish; `0` chains eligible episodes until `end_minute`.
+   - **Multi-source slots (`queue` vs `random`), per-source podcast fill modes & `soft_end`:** Queue skips empty or consumed podcasts to the next source (e.g., `2'` news + `5'` sketch + `3×3'` music → `16'` soft end back to default radio); random picks only from eligible unconsumed sources; `next_source` advances after 1 episode, `play_another` repeats while eligible, `end_early` ends the slot immediately; `soft_end = true` lets playing podcasts and music finish past `end_minute` (3600 s cap) while live radio ends at `end_minute`; `soft_end = false` hard-cuts at `end_minute`.
    - **Skip Slot & Skip Song + first-third rule:**
      - When no slot is active, Skip Slot button is hidden and `POST ./api/stream/skip-slot` returns `409`.
      - When playing NAS music, Skip Song button is shown; clicking `< 1/3` advances track without incrementing `music_play_counts`; clicking `≥ 1/3` keeps it counted.
@@ -795,7 +805,7 @@ The Android application (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`) run
   - Release builds enable `isMinifyEnabled = true` and `isShrinkResources = true` with JNA `Structure` (`-keepattributes RuntimeVisibleAnnotations,InnerClasses,EnclosingMethod,Signature`) and `uniffi.radio_core.**` keep rules, shrinking DEX payload from 8 files (`62.91 MB` uncompressed) to 1 `classes.dex` (`4.30 MB` uncompressed / `2.06 MB` compressed) and total release APK size to `~13.8 MB` (down from `~32–36 MB` debug APKs).
   - Bundles stripped `arm64-v8a` and `x86_64` `libradio_core.so` (`lto = "thin"`, `codegen-units = 1`, stripped post-bindgen via NDK `llvm-strip --strip-unneeded`).
   - JVM unit tests (`gradle testDebugUnitTest`) load the host release `libradio_core.so` via `jna.library.path` with `RADIO_DB_SYNC_OFF=1`.
-- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`, current `v1.9.0` / `versionCode = 31`):**
+- **Release Signing & Upgrade Path (`v1.8.0` / `versionCode = 29`, current `v1.10.0` / `versionCode = 32`):**
   - Out-of-repo release signing reads `ANDROID_KEYSTORE_PATH` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` env vars or `~/.android/radio_program_signing.properties` (falling back to debug signing on unconfigured dev machines; `*.jks` and `*.keystore` are gitignored).
   - Release APKs are published to the `android-apk` branch (`RadioProgram-v<versionName>-release.apk` + `latest.json`) and verified with `apksigner verify` (`CN=RadioProgram`).
   - `v1.8.1` (`versionCode = 30`) preserves local music folders, Music Contents, and local-music slots across JSON export/import while stripping device-local SAF `content://` URIs (so custom folders imported onto a new device only need their folder re-picked once).

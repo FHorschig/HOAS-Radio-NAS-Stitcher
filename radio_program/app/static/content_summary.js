@@ -124,7 +124,9 @@ export function buildQuickSlotFromContent(content, sortOrder = 0) {
       ? (w.repeat_until_minute ?? null)
       : null,
     weekdays: w?.weekdays?.length ? [...w.weekdays] : [0, 1, 2, 3, 4, 5, 6],
-    end_on_episode_conclude: true,
+    soft_end: true,
+    source_fill_modes:
+      content.type === "podcast" ? { [content.id]: "next_source" } : {},
     sort_order: sortOrder,
     source_ids: [content.id],
   };

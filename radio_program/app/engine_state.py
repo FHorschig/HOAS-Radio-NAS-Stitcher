@@ -138,10 +138,52 @@ def merge_fallback_outcome(
     )
 
 
+def merge_slot_default_outcome(
+    default_out: PlanOutcome, slot_out: PlanOutcome
+) -> PlanOutcome:
+    """Play default source while preserving slot completion key and note."""
+    return PlanOutcome(
+        plan=default_out.plan,
+        completed_slot_key=slot_out.completed_slot_key,
+        status_note_code=slot_out.status_note_code,
+        error_code=default_out.error_code,
+        error_detail=default_out.error_detail,
+    )
+
+
 def to_plan_outcome(result: PlanResult) -> PlanOutcome:
     """Convert TrackPlanBuilder result tuple to PlanOutcome."""
     plan, err = result
     return PlanOutcome(plan=plan, error_code=err[0], error_detail=err[1])
+
+
+@dataclass(frozen=True)
+class SlotFilterSets:
+    """Source IDs excluded from a slot due to failure or consumption."""
+
+    failed: set[str]
+    consumed: set[str] = field(default_factory=set)
+    consumed_map: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+
+
+def unpack_slot_filters(
+    filters: set[str] | SlotFilterSets,
+) -> tuple[set[str], set[str]]:
+    """Return (failed_sources, consumed_sources) tuple."""
+    if isinstance(filters, SlotFilterSets):
+        return filters.failed, filters.consumed
+    return filters, set()
+
+
+def filters_for_slot(
+    filters: set[str] | SlotFilterSets,
+    slot_key: tuple[str, str],
+) -> SlotFilterSets:
+    """Narrow resolve_next filter argument to a specific slot key."""
+    if isinstance(filters, SlotFilterSets):
+        consumed = filters.consumed_map.get(slot_key, filters.consumed)
+        return SlotFilterSets(filters.failed, consumed)
+    return SlotFilterSets(filters)
 
 
 @dataclass
@@ -150,6 +192,7 @@ class SlotEvalState:
 
     candidates: list[SlotCandidate] = field(default_factory=list)
     had_error: bool = False
+    had_consumed: bool = False
     has_deferred_radio_window: bool = False
     error_code: str | None = None
     error_detail: str | None = None

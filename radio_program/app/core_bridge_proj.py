@@ -54,6 +54,15 @@ def to_rc_active(snap: ActiveSnapshot) -> Any:
     )
 
 
+def _to_rc_consumed(data: ProjectionData) -> list[Any]:
+    """Flatten consumed slot source sets into Rust ConsumedSlotSource list."""
+    return [
+        rc.ConsumedSlotSource(slot_id=slot_id, window_start=ws, source_id=sid)
+        for (slot_id, ws), sids in data.consumed_slot_sources.items()
+        for sid in sids
+    ]
+
+
 def to_rc_proj_data(data: ProjectionData) -> Any:
     """Convert Python ProjectionData to Rust UniFFI ProjectionData."""
     return rc.ProjectionData(
@@ -68,6 +77,7 @@ def to_rc_proj_data(data: ProjectionData) -> Any:
         },
         played_guids={k: list(v) for k, v in data.played_guids.items()},
         manual_queue=[to_rc_manual(m) for m in data.manual_queue],
+        consumed_slot_sources=_to_rc_consumed(data),
     )
 
 

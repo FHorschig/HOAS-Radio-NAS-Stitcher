@@ -8,7 +8,7 @@ from app.engine_history import HistoryRecorder
 from app.engine_mixer import PcmMixer
 from app.engine_proc import SubprocessFactory
 from app.engine_resolve import PlanOutcome, PlaybackPlanner
-from app.engine_state import ActivePlayback, EngineConfig
+from app.engine_state import ActivePlayback, EngineConfig, SlotFilterSets
 from app.engine_transitions import EngineRuntime
 from app.errors import ApiError
 from app.manual_queue import peek_manual_outcome, pop_manual_outcome
@@ -52,22 +52,6 @@ def should_retry_nas(
     return runtime.nas_errors < max_errors
 
 
-def mark_podcast_slot_done(
-    runtime: EngineRuntime,
-    program_id: str,
-    active: ActivePlayback,
-) -> None:
-    """Mark podcast slot completed when end_on_episode_conclude is True."""
-    det = active.plan.details
-    if (
-        active.plan.source.type == "podcast"
-        and not det.on_fallback
-        and det.slot_match is not None
-        and det.slot_match.slot.end_on_episode_conclude
-    ):
-        runtime.skipped_for(program_id).add(det.slot_match.instance_key)
-
-
 def record_outcome_meta(
     runtime: EngineRuntime,
     program_id: str,
@@ -77,7 +61,7 @@ def record_outcome_meta(
 ) -> None:
     """Persist completed slot key, transient status note, and error."""
     if outcome.completed_slot_key is not None:
-        runtime.skipped_for(program_id).add(outcome.completed_slot_key)
+        runtime.mark_slot_completed(program_id, outcome.completed_slot_key)
     runtime.set_note(outcome.status_note_code, mono, ttl_sec)
     if outcome.error_code:
         runtime.set_error(outcome.error_code, outcome.error_detail)
@@ -119,11 +103,12 @@ def mark_overlapping_skipped(
     now_dt: object,
 ) -> None:
     """Mark active slot and all overlapping slots at now as skipped."""
-    skipped = runtime.skipped_for(program.id)
     if active.plan.details.slot_match is not None:
-        skipped.add(active.plan.details.slot_match.instance_key)
+        runtime.mark_slot_completed(
+            program.id, active.plan.details.slot_match.instance_key
+        )
     for match in matching_slots(program.slots, now_dt):  # type: ignore[arg-type]
-        skipped.add(match.instance_key)
+        runtime.mark_slot_completed(program.id, match.instance_key)
 
 
 async def prepare_slot_skip(
@@ -172,9 +157,27 @@ async def resolve_planned_next(
     if manual is not None:
         return manual
     now, skipped = deps.clocks.now_fn(), runtime.skipped_for(program.id)
-    return await deps.planner.resolve_next(
-        program, now, skipped, runtime.failed_sources
+    filters = SlotFilterSets(
+        runtime.failed_sources,
+        consumed_map=runtime.consumed_map_for(program.id),
     )
+    return await deps.planner.resolve_next(program, now, skipped, filters)
+
+
+def _complete_expired_slot_on_skip(
+    deps: ControllerDeps,
+    runtime: EngineRuntime,
+    program_id: str,
+    cur: ActivePlayback,
+) -> bool:
+    """Complete soft-end overrunning slot when user skips its song."""
+    det = cur.plan.details
+    if det.slot_match is None or det.is_manual:
+        return False
+    if deps.clocks.now_fn() < det.slot_match.window_end:
+        return False
+    runtime.mark_slot_completed(program_id, det.slot_match.instance_key)
+    return True
 
 
 async def _resolve_after_song_skip(
@@ -185,7 +188,9 @@ async def _resolve_after_song_skip(
 ) -> PlanOutcome:
     """Resolve replacement after skipping a song or manual item."""
     det = cur.plan.details
-    if det.is_manual:
+    if det.is_manual or _complete_expired_slot_on_skip(
+        deps, runtime, program.id, cur
+    ):
         return await resolve_planned_next(deps, runtime, program)
     manual = await pop_manual_outcome(
         deps.db, deps.planner.resolver, runtime, program.id

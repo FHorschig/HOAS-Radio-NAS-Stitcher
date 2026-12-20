@@ -841,6 +841,31 @@ body.is-dragging, body.is-dragging * {
   text-align: right;
   word-break: break-word;
 }
+.order-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.order-item-wrap {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.slot-fill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0 0 26px;
+  font-size: 0.85rem;
+}
+.slot-fill-select {
+  max-width: 190px;
+  padding: 4px 8px;
+  font-size: 0.84rem;
+}
 @media (max-width: 640px) {
   .app-header {
     padding: 8px 12px;
