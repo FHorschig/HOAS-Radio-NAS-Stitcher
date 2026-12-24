@@ -183,6 +183,16 @@ fun RadioApp(container: AppContainer) {
         onShowError = { errorHandlerRef[0]?.invoke(it) },
         onRefreshCatalog = { refreshCatalogRef[0]?.invoke() },
     )
+    val trackSongDetails = rememberTrackSongDetailsController(
+        core = core,
+        library = library,
+        engine = engine,
+        previewPlayer = previewPlayer,
+        snackbar = snackbar,
+        scope = scope,
+        strings = strings,
+        sources = sources,
+    )
 
     fun requestTabChange(targetTab: Int, onProceed: () -> Unit = { selectedTab = targetTab }) {
         val blockedByEditor = selectedTab == 1 && targetTab != 1 && editorDirty
@@ -198,7 +208,8 @@ fun RadioApp(container: AppContainer) {
         enabled = (selectedTab == 1 || selectedTab == 4) &&
             !showUpcoming &&
             !showQueueNow &&
-            !showUpdateDialog
+            !showUpdateDialog &&
+            trackSongDetails.target == null
     ) {
         requestTabChange(0)
     }
@@ -794,6 +805,9 @@ fun RadioApp(container: AppContainer) {
                 val ws = e.slotWindowStart ?: return@UpcomingSheet
                 engine.skipFutureSlot(sid, ws)
             },
+            onLongPressSong = { entry ->
+                trackSongTargetFromUpcoming(entry)?.let(trackSongDetails::open)
+            },
         )
     }
 
@@ -811,8 +825,18 @@ fun RadioApp(container: AppContainer) {
                     scope.launch { engine.refreshUpcoming() }
                 }
             },
+            onLongPressSong = { item ->
+                trackSongTargetFromQueueItem(item)?.let(trackSongDetails::open)
+            },
         )
     }
+
+    TrackSongDetailsHost(
+        controller = trackSongDetails,
+        strings = strings,
+        previewState = previewState,
+        manualQueueCount = manualQueueCount,
+    )
 
     if (showUpdateDialog) {
         UpdateDialog(

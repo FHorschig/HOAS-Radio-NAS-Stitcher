@@ -1,6 +1,8 @@
 package com.friedrichhauser.radio.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +76,7 @@ fun QueueNowSheet(
     onLoadCatalog: suspend (Boolean) -> List<QueueCatalogItem>,
     onQueueItem: suspend (QueueCatalogItem) -> Result<Unit>,
     onDismiss: () -> Unit,
+    onLongPressSong: (QueueCatalogItem) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<QueueCatalogItem>>(emptyList()) }
@@ -220,6 +225,7 @@ fun QueueNowSheet(
                             strings = strings,
                             item = item,
                             enabled = !isFull && !busy,
+                            onLongPress = { onLongPressSong(item) },
                             onAdd = {
                                 scope.launch {
                                     busy = true
@@ -250,13 +256,17 @@ fun QueueNowSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QueueCatalogRow(
     strings: AppStrings,
     item: QueueCatalogItem,
     enabled: Boolean,
+    onLongPress: () -> Unit,
     onAdd: () -> Unit,
 ) {
+    val canInspectSong = isTrackSongDetailsSupported(item.sourceType, item.filePath)
+    val haptics = LocalHapticFeedback.current
     val typeLabel = if (item.sourceType == SourceType.PODCAST) strings.typePodcast else strings.typeFile
     val dur = formatCatalogDur(item.durationSec)
     val meta = buildString {
@@ -271,7 +281,19 @@ private fun QueueCatalogRow(
         border = BorderStroke(1.dp, SlateBorder),
     ) {
         Row(
-            modifier = Modifier
+            modifier = (
+                if (canInspectSong) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPress()
+                        },
+                    )
+                } else {
+                    Modifier
+                }
+                )
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

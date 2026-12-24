@@ -1,7 +1,9 @@
 package com.friedrichhauser.radio.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -785,6 +789,7 @@ private fun SongFolderListRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SongEntryListRow(
     strings: AppStrings,
@@ -796,6 +801,7 @@ private fun SongEntryListRow(
     onOpenRate: () -> Unit,
     onQueue: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val e = row.entry
     val lvl = displayRatingLevel(e)
     val dur = formatSongDuration(e.durationSec)
@@ -825,7 +831,13 @@ private fun SongEntryListRow(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(onClick = onOpenDetails)
+                    .combinedClickable(
+                        onClick = onOpenDetails,
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onOpenDetails()
+                        },
+                    )
                     .padding(horizontal = 2.dp),
             ) {
                 Text(

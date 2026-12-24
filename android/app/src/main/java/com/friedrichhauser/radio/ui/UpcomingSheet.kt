@@ -1,6 +1,8 @@
 package com.friedrichhauser.radio.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,6 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,6 +84,7 @@ fun UpcomingSheet(
     onMoveDown: (UpcomingEntry) -> Unit,
     onRemove: (UpcomingEntry) -> Unit,
     onSkipSlot: (UpcomingEntry) -> Unit,
+    onLongPressSong: (UpcomingEntry) -> Unit = {},
 ) {
     val skippedCount = projection?.skippedSlotCount ?: 0
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -150,6 +155,7 @@ fun UpcomingSheet(
                             onMoveDown = {},
                             onRemove = {},
                             onSkipSlot = {},
+                            onLongPress = { onLongPressSong(cur) },
                         )
                     }
                 }
@@ -175,6 +181,7 @@ fun UpcomingSheet(
                             onMoveDown = { onMoveDown(entry) },
                             onRemove = { onRemove(entry) },
                             onSkipSlot = { onSkipSlot(entry) },
+                            onLongPress = { onLongPressSong(entry) },
                         )
                     }
                 }
@@ -183,6 +190,7 @@ fun UpcomingSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UpcomingRow(
     strings: AppStrings,
@@ -193,7 +201,10 @@ private fun UpcomingRow(
     onMoveDown: () -> Unit,
     onRemove: () -> Unit,
     onSkipSlot: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
+    val canInspectSong = isTrackSongDetailsSupported(entry.sourceType, entry.filePath)
+    val haptics = LocalHapticFeedback.current
     val durText = formatDuration(
         entry.durationSec,
         entry.durationEstimated,
@@ -209,7 +220,19 @@ private fun UpcomingRow(
         ),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = (
+                if (canInspectSong) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPress()
+                        },
+                    )
+                } else {
+                    Modifier
+                }
+                ).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(

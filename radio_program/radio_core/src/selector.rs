@@ -232,7 +232,7 @@ impl TrackQueueManager {
             let mut dis_deck = guard.disliked_decks.remove(&key).unwrap_or_default();
             let last = guard.last_track.get(&key).cloned();
             let before = queue.len();
-            queue.retain(|f| !guard.votes.get(f).is_some_and(|v| v.vote == -1));
+            queue.retain(|f| guard.votes.get(f).is_none_or(|v| v.vote != -1));
             if queue.len() != before {
                 repair_queue_after_bulk_strip(&mut queue, last.as_deref(), &mut guard.rng);
             }

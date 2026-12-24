@@ -160,6 +160,7 @@ fun SongDetailsSheet(
     onQueue: () -> Unit,
     onRateLevel: (Int) -> Unit,
     onDismiss: () -> Unit,
+    previewEnabled: Boolean = true,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -212,7 +213,7 @@ fun SongDetailsSheet(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onTogglePreview) {
+                    Button(onClick = onTogglePreview, enabled = previewEnabled) {
                         Icon(
                             if (isPlayingPreview) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = null,
