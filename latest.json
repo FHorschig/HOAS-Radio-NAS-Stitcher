@@ -1,9 +1,9 @@
 {
-  "versionCode": 30,
-  "versionName": "1.8.1",
-  "apkFile": "RadioProgram-v1.8.1-release.apk",
-  "sha256": "c7df11145d9473f8c36d8ed875123a8fdb5f3e1307cb5d7db4cf187c37314f22",
-  "sizeBytes": 14495090,
-  "commit": "4d0ab9c",
-  "notes": "Preserves local music folders (with device SAF URIs / OS paths sanitized), Music Contents, and local-music slots across JSON export and import. Upgrades in place from v1.8.0 (one-time uninstall required only if upgrading from <= v1.7.2 debug APKs)."
+  "versionCode": 33,
+  "versionName": "1.10.1",
+  "apkFile": "RadioProgram-v1.10.1-release.apk",
+  "sha256": "bde5de1628db1f6db83bbf737ab2e75390060d563e1b60aa7806798540bca8af",
+  "sizeBytes": 14819798,
+  "commit": "a187d69",
+  "notes": "Release build signed with dedicated release keystore under package com.friedrichhauser.radio; includes per-source podcast fill modes, slot soft_end, Songs browser, and folder rerate toggle. Installs alongside older com.fhorschig.radioprogram builds (export/import JSON config to migrate); future com.friedrichhauser.radio releases upgrade in-place."
 }
