@@ -1,9 +1,9 @@
 {
-  "versionCode": 33,
-  "versionName": "1.10.1",
-  "apkFile": "RadioProgram-v1.10.1-release.apk",
-  "sha256": "bde5de1628db1f6db83bbf737ab2e75390060d563e1b60aa7806798540bca8af",
+  "versionCode": 34,
+  "versionName": "1.10.2",
+  "apkFile": "RadioProgram-v1.10.2-release.apk",
+  "sha256": "5cea5d34c939065bb9562f6a48b3ffa5ecdf7161b7c62bdb52a11f0888f6377a",
   "sizeBytes": 14819798,
-  "commit": "a187d69",
-  "notes": "Release build signed with dedicated release keystore under package com.friedrichhauser.radio; includes per-source podcast fill modes, slot soft_end, Songs browser, and folder rerate toggle. Installs alongside older com.fhorschig.radioprogram builds (export/import JSON config to migrate); future com.friedrichhauser.radio releases upgrade in-place."
+  "commit": "ec0c112",
+  "notes": "Show song details sheet (metadata, preview, rating, queue) when long-pressing a song in the Upcoming / Queue Now track lists (and Songs tab). Upgrades in-place from v1.10.1."
 }
