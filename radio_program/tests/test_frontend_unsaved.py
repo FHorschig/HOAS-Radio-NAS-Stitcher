@@ -11,8 +11,8 @@ STRINGS_KT = (
     / "main"
     / "java"
     / "com"
-    / "fhorschig"
-    / "radioprogram"
+    / "friedrichhauser"
+    / "radio"
     / "i18n"
     / "Strings.kt"
 )

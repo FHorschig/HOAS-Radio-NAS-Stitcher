@@ -12,45 +12,64 @@ val hostCoreLibDir: String = layout.projectDirectory
     .asFile
     .canonicalPath
 
-val signingPropsFile = File(
+val localSigningPropsFile = rootProject.file("keystore.properties")
+val homeSigningPropsFile = File(
     providers.systemProperty("user.home").get(),
     ".android/radio_program_signing.properties",
 )
-val signingPropsText = providers.fileContents(
-    objects.fileProperty().fileValue(signingPropsFile),
+val localSigningPropsText = providers.fileContents(
+    objects.fileProperty().fileValue(localSigningPropsFile),
 ).asText.orNull
+val homeSigningPropsText = if (localSigningPropsText.isNullOrBlank()) {
+    providers.fileContents(
+        objects.fileProperty().fileValue(homeSigningPropsFile),
+    ).asText.orNull
+} else {
+    null
+}
+val activeSigningPropsFile = if (!localSigningPropsText.isNullOrBlank()) {
+    localSigningPropsFile
+} else {
+    homeSigningPropsFile
+}
+val signingPropsText = localSigningPropsText?.takeIf { it.isNotBlank() } ?: homeSigningPropsText
 val releaseSigningProps = Properties().apply {
     if (!signingPropsText.isNullOrBlank()) {
         load(signingPropsText.reader())
     }
 }
-val releaseStorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
-    ?: releaseSigningProps.getProperty("storeFile")
+val envStorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+val propStorePath = releaseSigningProps.getProperty("storeFile")
 val releaseStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
     ?: releaseSigningProps.getProperty("storePassword")
 val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
     ?: releaseSigningProps.getProperty("keyAlias")
 val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
     ?: releaseSigningProps.getProperty("keyPassword")
-val releaseStoreFile = releaseStorePath
-    ?.takeIf { it.isNotBlank() }
-    ?.let(::File)
-    ?.takeIf { it.isFile }
+val releaseStoreFile = when {
+    !envStorePath.isNullOrBlank() ->
+        File(envStorePath).let { if (it.isAbsolute) it else rootProject.file(envStorePath) }
+    !propStorePath.isNullOrBlank() ->
+        File(propStorePath).let {
+            if (it.isAbsolute) it else File(activeSigningPropsFile.parentFile, propStorePath)
+        }
+    else -> null
+}?.takeIf { it.isFile }
 val hasReleaseSigning = releaseStoreFile != null &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
 android {
-    namespace = "com.fhorschig.radioprogram"
+    namespace = "com.friedrichhauser.radio"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.fhorschig.radioprogram"
+        applicationId = "com.friedrichhauser.radio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "1.10.0"
+        versionCode = 33
+        versionName = "1.10.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -65,6 +84,9 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
+                if (releaseStoreFile?.extension.equals("p12", ignoreCase = true)) {
+                    storeType = "PKCS12"
+                }
             }
         }
     }
